@@ -187,9 +187,3 @@ VIDEO_SUBTITLES_TEST_API_URL=http://gpu-server:8000
 
 Both the unit tests and `verify_video_subtitles.py` use this variable. Without it, the remote tests are skipped.
 
----
-
-## Code Quality & Technical Debt
-
-This codebase was audited by `atcr` (10 heterogeneous review agents) and an independent adversarial code review. All **CRITICAL** and **HIGH** severity issues have been remediated in code. Deferred **MEDIUM** and **LOW** improvements are tracked separately.
-
