@@ -21,9 +21,13 @@ def log_step(name: str):
     print(f"\n{'='*70}\n[STEP] {name}\n{'='*70}")
 
 
-def run_cmd(cmd: list[str]) -> subprocess.CompletedProcess:
+def run_cmd(cmd: list[str], timeout: float = 600.0) -> subprocess.CompletedProcess:
     print(f"Running: {' '.join(str(c) for c in cmd)}")
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"Command timed out after {timeout}s: {' '.join(str(c) for c in cmd)}") from e
+
     if result.returncode != 0:
         print(f"STDOUT:\n{result.stdout}", file=sys.stderr)
         print(f"STDERR:\n{result.stderr}", file=sys.stderr)

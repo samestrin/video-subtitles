@@ -66,14 +66,24 @@ logging.basicConfig(
 logger = logging.getLogger("video_subtitles")
 
 
+def _safe_float(val, default: float = 0.0) -> float:
+    """Safely converts a value to float with a fallback default."""
+    if val is None:
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return default
+
+
 class SubtitleCue:
     """Represents a single subtitle card/cue."""
 
     def __init__(self, index: int, start: float, end: float, lines: Sequence[str]):
-        self.index = index
-        self.start = max(0.0, float(start))
-        self.end = max(self.start, float(end))
-        self.lines = [line.strip() for line in lines if line.strip()]
+        self.index = int(index)
+        self.start = max(0.0, _safe_float(start, 0.0))
+        self.end = max(self.start, _safe_float(end, self.start))
+        self.lines = [str(line).strip() for line in lines if line and str(line).strip()]
 
     @property
     def text(self) -> str:
@@ -87,10 +97,10 @@ class WordTiming:
     """Represents word-level timing from Whisper."""
 
     def __init__(self, word: str, start: float, end: float, probability: float = 1.0):
-        self.word = word.strip()
-        self.start = float(start)
-        self.end = float(end)
-        self.probability = float(probability)
+        self.word = str(word).strip() if word is not None else ""
+        self.start = max(0.0, _safe_float(start, 0.0))
+        self.end = max(self.start, _safe_float(end, self.start))
+        self.probability = _safe_float(probability, 1.0)
 
 
 class TranscriptionResult:
@@ -153,6 +163,7 @@ def extract_audio_track(video_path: Path) -> Generator[Path, None, None]:
         cmd = [
             "ffmpeg",
             "-y",
+            "-nostdin",
             "-v",
             "error",
             "-i",
@@ -166,7 +177,13 @@ def extract_audio_track(video_path: Path) -> Generator[Path, None, None]:
             "1",
             str(temp_wav),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True)
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600.0)
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(
+                f"FFmpeg timed out extracting audio from '{video_path.name}'."
+            ) from e
+
         if proc.returncode != 0:
             err_msg = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
             raise RuntimeError(
@@ -217,6 +234,26 @@ def split_long_word(word: str, max_line_len: int = 42, max_len: Optional[int] = 
     return [word[i : i + limit] for i in range(0, len(word), limit)]
 
 
+def join_words_clean(words: Sequence[str]) -> str:
+    """
+    Joins tokens while correctly attaching punctuation and contractions
+    without inserting ungrammatical spaces (e.g. 'Hello, world!' instead of 'Hello , world !').
+    """
+    result: List[str] = []
+    for w in words:
+        w_str = str(w).strip()
+        if not w_str:
+            continue
+        # Attach trailing punctuation or contraction suffix to previous word
+        if result and re.match(r"^([,.:;!?'’\)\}\]>%]|-(?!\w)|--)", w_str):
+            result[-1] = result[-1] + w_str
+        elif result and result[-1].endswith(("'", "’")) and re.match(r"^[a-zA-Z]+$", w_str):
+            result[-1] = result[-1] + w_str
+        else:
+            result.append(w_str)
+    return " ".join(result)
+
+
 def can_fit_in_cue(
     words: Sequence[str], max_line_len: int = 42, max_lines: int = 2
 ) -> bool:
@@ -232,7 +269,7 @@ def can_fit_in_cue(
     for w in words:
         flattened.extend(split_long_word(w, max_line_len))
 
-    text = " ".join(flattened).strip()
+    text = join_words_clean(flattened).strip()
     if not text:
         return True
     if len(text) <= max_line_len:
@@ -242,8 +279,8 @@ def can_fit_in_cue(
 
     if max_lines == 2:
         for i in range(1, len(flattened)):
-            line1 = " ".join(flattened[:i])
-            line2 = " ".join(flattened[i:])
+            line1 = join_words_clean(flattened[:i])
+            line2 = join_words_clean(flattened[i:])
             if len(line1) <= max_line_len and len(line2) <= max_line_len:
                 return True
         return False
@@ -263,7 +300,7 @@ def format_cue_lines(
     for w in words:
         flattened.extend(split_long_word(w, max_line_len))
 
-    text = " ".join(flattened).strip()
+    text = join_words_clean(flattened).strip()
     if not text:
         return []
     if len(text) <= max_line_len:
@@ -273,12 +310,12 @@ def format_cue_lines(
         best_split: Optional[List[str]] = None
         best_score = float("inf")
         for i in range(1, len(flattened)):
-            line1 = " ".join(flattened[:i])
-            line2 = " ".join(flattened[i:])
+            line1 = join_words_clean(flattened[:i])
+            line2 = join_words_clean(flattened[i:])
             if len(line1) <= max_line_len and len(line2) <= max_line_len:
                 diff = abs(len(line1) - len(line2))
                 # Slight preference for breaks at punctuation
-                if line1.endswith((",", ";", ":", "-", "--", ".", "?", "!")):
+                if line1.endswith((",", ";", ":", "-", "--", ".", "?", "!", "。", "！", "？")):
                     diff -= 4
                 if diff < best_score:
                     best_score = diff
@@ -309,6 +346,26 @@ def chunk_words_into_cues(
     if not words:
         return []
 
+    # Flatten any individual word timing that exceeds max_line_len
+    # so characters are never truncated or lost
+    flattened_words: List[WordTiming] = []
+    for wt in words:
+        if len(wt.word) > max_line_len:
+            sub_words = split_long_word(wt.word, max_line_len)
+            sub_dur = (wt.end - wt.start) / max(1, len(sub_words))
+            for i, sw in enumerate(sub_words):
+                flattened_words.append(
+                    WordTiming(
+                        word=sw,
+                        start=wt.start + i * sub_dur,
+                        end=wt.start + (i + 1) * sub_dur,
+                        probability=wt.probability,
+                    )
+                )
+        else:
+            flattened_words.append(wt)
+    words = flattened_words
+
     cues: List[SubtitleCue] = []
     current_words: List[WordTiming] = []
 
@@ -322,11 +379,16 @@ def chunk_words_into_cues(
             max_lines=max_lines,
         )
         if lines:
+            c_start = current_words[0].start
+            c_end = max(c_start + 0.1, current_words[-1].end)
+            if cues and c_start < cues[-1].end:
+                # Clamp previous cue end time to prevent non-monotonic overlaps
+                cues[-1].end = c_start
             cues.append(
                 SubtitleCue(
                     index=start_index + len(cues),
-                    start=current_words[0].start,
-                    end=current_words[-1].end,
+                    start=c_start,
+                    end=c_end,
                     lines=lines,
                 )
             )
@@ -350,15 +412,13 @@ def chunk_words_into_cues(
 
         # Check for sentence end punctuation with existing reasonable length
         sentence_end = (
-            prev_wt.word.endswith((".", "!", "?"))
-            and len(" ".join(w.word for w in current_words)) >= 28
+            prev_wt.word.endswith((".", "!", "?", "。", "！", "？"))
+            and len(join_words_clean([w.word for w in current_words])) >= 28
         )
 
         if not fits or gap > max_gap_duration or duration_with_next > max_cue_duration or sentence_end:
             commit_current_chunk()
-            current_words.append(wt)
-        else:
-            current_words.append(wt)
+        current_words.append(wt)
 
     commit_current_chunk()
     return cues
@@ -384,10 +444,15 @@ def chunk_segment_text_into_cues(
     if not raw_words:
         return []
 
+    # Flatten any word that individually exceeds max_line_len
+    flattened_words: List[str] = []
+    for w in raw_words:
+        flattened_words.extend(split_long_word(w, max_line_len))
+
     chunks: List[List[str]] = []
     current_chunk: List[str] = []
 
-    for w in raw_words:
+    for w in flattened_words:
         if current_chunk and not can_fit_in_cue(
             current_chunk + [w], max_line_len=max_line_len, max_lines=max_lines
         ):
@@ -402,23 +467,27 @@ def chunk_segment_text_into_cues(
         return []
 
     # Proportional timestamp interpolation
-    total_chars = sum(len(" ".join(c)) for c in chunks)
+    total_chars = sum(len(join_words_clean(c)) for c in chunks)
     seg_duration = max(0.1, end - start)
 
     cues: List[SubtitleCue] = []
     curr_start = start
 
     for idx, chunk in enumerate(chunks):
-        chunk_chars = len(" ".join(chunk))
+        chunk_chars = len(join_words_clean(chunk))
         chunk_dur = seg_duration * (chunk_chars / max(1, total_chars))
         curr_end = end if idx == len(chunks) - 1 else curr_start + chunk_dur
         lines = format_cue_lines(chunk, max_line_len=max_line_len, max_lines=max_lines)
         if lines:
+            c_start = curr_start
+            c_end = max(c_start + 0.1, curr_end)
+            if cues and c_start < cues[-1].end:
+                cues[-1].end = c_start
             cues.append(
                 SubtitleCue(
                     index=start_index + len(cues),
-                    start=curr_start,
-                    end=curr_end,
+                    start=c_start,
+                    end=c_end,
                     lines=lines,
                 )
             )
@@ -520,6 +589,16 @@ def load_whisper_model(
             raise
 
     if last_error:
+        if target_device == "cuda":
+            logger.warning(
+                f"All CUDA compute candidates failed ({last_error}). Falling back to CPU..."
+            )
+            return load_whisper_model(
+                model_size=model_size,
+                device="cpu",
+                compute_type="int8",
+                download_root=download_root,
+            )
         raise last_error
     raise RuntimeError(f"Unable to initialize model '{model_size}'.")
 
@@ -595,9 +674,18 @@ def request_remote_inference(
     logger.info(
         f"Submitting '{wav_path.name}' to remote server: {endpoint} (task={task}, model={model})..."
     )
-    with open(wav_path, "rb") as f:
-        files = {"file": (wav_path.name, f, "audio/wav")}
-        resp = httpx.post(endpoint, data=data, files=files, timeout=timeout)
+    try:
+        with open(wav_path, "rb") as f:
+            files = {"file": (wav_path.name, f, "audio/wav")}
+            resp = httpx.post(endpoint, data=data, files=files, timeout=timeout)
+    except httpx.TimeoutException as e:
+        raise RuntimeError(
+            f"Remote Whisper API request timed out after {timeout}s: {e}"
+        ) from e
+    except httpx.RequestError as e:
+        raise RuntimeError(
+            f"Remote Whisper API network error connecting to {endpoint}: {e}"
+        ) from e
 
     if resp.status_code != 200:
         raise RuntimeError(
@@ -624,6 +712,7 @@ def transcribe_video_file(
     max_lines: int = 2,
     show_progress: bool = True,
     remote_model: str = "large-v3",
+    api_timeout: float = 600.0,
 ) -> TranscriptionResult:
     """
     Extracts audio from video_path and performs Whisper transcription or translation,
@@ -652,8 +741,9 @@ def transcribe_video_file(
                 temperature=temperature,
                 vad_filter=vad_filter,
                 word_timestamps=word_timestamps,
+                timeout=api_timeout,
             )
-            duration = float(resp_data.get("duration", 0.0))
+            duration = _safe_float(resp_data.get("duration", 0.0), 0.0)
             detected_lang = resp_data.get("language") or (language or "und")
             raw_segments = resp_data.get("segments", [])
         else:
@@ -668,12 +758,10 @@ def transcribe_video_file(
                 word_timestamps=word_timestamps,
             )
 
-            duration = float(info.duration) if info.duration else 0.0
+            duration = _safe_float(info.duration if info.duration else 0.0, 0.0)
             detected_lang = info.language or "und"
-            lang_prob = (
-                float(info.language_probability)
-                if info.language_probability
-                else 1.0
+            lang_prob = _safe_float(
+                info.language_probability if info.language_probability else 1.0, 1.0
             )
 
             pbar = None
@@ -721,26 +809,36 @@ def transcribe_video_file(
     for seg in raw_segments:
         # Normalize segment attributes across local Whisper objects and remote API dicts
         if isinstance(seg, dict):
-            seg_start = float(seg.get("start", 0.0))
-            seg_end = float(seg.get("end", 0.0))
+            seg_start = _safe_float(seg.get("start"), 0.0)
+            seg_end = max(seg_start, _safe_float(seg.get("end"), seg_start))
             seg_text = str(seg.get("text", "")).strip()
             seg_words = seg.get("words")
         else:
-            seg_start = float(seg.start)
-            seg_end = float(seg.end)
-            seg_text = str(seg.text).strip()
+            seg_start = _safe_float(getattr(seg, "start", 0.0), 0.0)
+            seg_end = max(seg_start, _safe_float(getattr(seg, "end", seg_start), seg_start))
+            seg_text = str(getattr(seg, "text", "")).strip()
             seg_words = getattr(seg, "words", None)
 
         if word_timestamps and seg_words:
             word_objs = []
             for w in seg_words:
                 w_text = w.get("word") if isinstance(w, dict) else getattr(w, "word", "")
-                w_start = w.get("start") if isinstance(w, dict) else getattr(w, "start", 0.0)
-                w_end = w.get("end") if isinstance(w, dict) else getattr(w, "end", 0.0)
-                w_prob = (
+                w_start = _safe_float(
+                    w.get("start") if isinstance(w, dict) else getattr(w, "start", 0.0),
+                    0.0,
+                )
+                w_end = max(
+                    w_start,
+                    _safe_float(
+                        w.get("end") if isinstance(w, dict) else getattr(w, "end", w_start),
+                        w_start,
+                    ),
+                )
+                w_prob = _safe_float(
                     w.get("probability", 1.0)
                     if isinstance(w, dict)
-                    else getattr(w, "probability", 1.0)
+                    else getattr(w, "probability", 1.0),
+                    1.0,
                 )
                 if w_text and str(w_text).strip():
                     word_objs.append(
@@ -855,17 +953,23 @@ def embed_subtitles_into_container(
     subtitle_path: Path,
     output_path: Optional[Path] = None,
     language: Optional[str] = None,
+    timeout: float = 600.0,
 ) -> Optional[Path]:
     """
     Soft-embeds subtitle file into video container using FFmpeg copy:
     - MKV containers use '-c:s srt'
-    - MP4 / MOV containers use '-c:s mov_text'
+    - MP4 / M4V / MOV containers use '-c:s mov_text'
+    - WebM containers use '-c:s webvtt'
+    - Unsupported formats (.avi, .flv, .wmv, etc.) are skipped with a warning.
     """
     ensure_ffmpeg()
 
+    if not video_path.is_file():
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+
     if not subtitle_path.is_file() or subtitle_path.stat().st_size == 0:
         logger.warning(
-            f"Subtitle file '{subtitle_path.name}' is empty. Skipping subtitle embedding."
+            f"Subtitle file '{subtitle_path.name}' is empty or missing. Skipping subtitle embedding."
         )
         return None
 
@@ -874,14 +978,27 @@ def embed_subtitles_into_container(
         out_ext = video_path.suffix if video_path.suffix else ".mp4"
         output_path = video_path.parent / f"{video_path.stem}_subtitled{out_ext}"
 
+    if output_path.resolve() == video_path.resolve():
+        raise ValueError(
+            f"Output path '{output_path}' cannot be identical to input video path '{video_path}'."
+        )
+
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Determine container-compliant subtitle codec
     ext = output_path.suffix.lower()
     if ext in (".mp4", ".m4v", ".mov"):
         sub_codec = "mov_text"
-    else:
+    elif ext == ".mkv":
         sub_codec = "srt"
+    elif ext == ".webm":
+        sub_codec = "webvtt"
+    else:
+        logger.warning(
+            f"Soft-embedding subtitles is not supported for container format '{ext}'. "
+            "Skipping embedding (generated subtitle file(s) are preserved)."
+        )
+        return None
 
     logger.info(
         f"Soft-embedding subtitles into '{output_path.name}' (codec: {sub_codec})..."
@@ -890,25 +1007,46 @@ def embed_subtitles_into_container(
     cmd = [
         "ffmpeg",
         "-y",
+        "-nostdin",
         "-v",
         "error",
         "-i",
         str(video_path),
         "-i",
         str(subtitle_path),
+        "-map",
+        "0:v",
+        "-map",
+        "0:a?",
+        "-map",
+        "1:0",
         "-c",
         "copy",
         "-c:s",
         sub_codec,
+        "-disposition:s:0",
+        "default",
     ]
     if language:
         cmd.extend(["-metadata:s:s:0", f"language={language}"])
     cmd.append(str(output_path))
 
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            f"FFmpeg timed out while embedding subtitles into '{output_path.name}'. "
+            "Skipping container embedding (generated subtitle file(s) are preserved)."
+        )
+        return None
+
     if proc.returncode != 0:
         err = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
-        raise RuntimeError(f"Failed to embed subtitles into '{output_path.name}': {err}")
+        logger.warning(
+            f"Failed to embed subtitles into '{output_path.name}': {err}. "
+            "Skipping container embedding (generated subtitle file(s) are preserved)."
+        )
+        return None
 
     logger.info(f"Successfully embedded subtitles into: {output_path}")
     return output_path
@@ -924,13 +1062,19 @@ def discover_video_files(input_target: Path) -> List[Path]:
         raise FileNotFoundError(f"Input path does not exist: {input_target}")
 
     if input_target.is_file():
+        if input_target.name.startswith("._") or input_target.name.startswith("."):
+            return []
         return [input_target]
 
     if input_target.is_dir():
         found = [
             p
             for p in sorted(input_target.rglob("*"))
-            if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+            if p.is_file()
+            and not p.name.startswith("._")
+            and not p.name.startswith(".")
+            and not p.stem.endswith("_subtitled")
+            and p.suffix.lower() in VIDEO_EXTENSIONS
         ]
         return found
 
@@ -959,8 +1103,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--model",
         type=str,
-        default="medium",
-        help="Whisper model size ('tiny', 'base', 'small', 'medium', 'large-v3', etc.) or local path.",
+        default=None,
+        help="Whisper model size ('tiny', 'base', 'small', 'medium', 'large-v3', etc.) or local path "
+             "(default: 'medium' for local inference, 'large-v3' when --api-url is used).",
     )
     parser.add_argument(
         "--device",
@@ -1045,6 +1190,12 @@ def build_parser() -> argparse.ArgumentParser:
              "If specified, offloads inference to the remote server instead of executing locally.",
     )
     parser.add_argument(
+        "--api-timeout",
+        type=float,
+        default=600.0,
+        help="Timeout in seconds for remote API inference requests and FFmpeg tasks (default: 600.0).",
+    )
+    parser.add_argument(
         "--task",
         type=str,
         default="transcribe",
@@ -1093,7 +1244,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     logger.info(f"Discovered {len(video_files)} video file(s) to process.")
 
-    # 3. Initialize Engine: Local Model vs Remote API
+    # 3. Resolve model and initialize engine (Local vs Remote API)
+    if args.model is not None:
+        model_size = args.model
+    else:
+        model_size = "large-v3" if args.api_url else "medium"
+
     model = None
     if args.api_url:
         logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
@@ -1103,12 +1259,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "Please verify the host, port, and that faster-whisper-server is running."
             )
             return 1
-        logger.info(f"Successfully connected to remote Whisper server: {args.api_url}")
+        logger.info(
+            f"Successfully connected to remote Whisper server: {args.api_url} (model: {model_size})"
+        )
     else:
         # Load local Whisper model once for batch efficiency
         try:
             model, active_device, active_compute = load_whisper_model(
-                model_size=args.model,
+                model_size=model_size,
                 device=None if args.device == "auto" else args.device,
                 compute_type=args.compute_type,
             )
@@ -1119,11 +1277,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # 4. Process each video file
     successful_count = 0
     start_time = time.time()
-
-    remote_model = args.model
-    if args.api_url and parser.get_default("model") == args.model:
-        # Default to large-v3 for remote server if user left model as default
-        remote_model = "large-v3"
 
     for idx, video_path in enumerate(video_files, start=1):
         action_name = "Translating" if args.task == "translate" else "Transcribing"
@@ -1142,7 +1295,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 max_line_len=args.max_line_len,
                 max_lines=args.max_lines,
                 show_progress=True,
-                remote_model=remote_model,
+                remote_model=model_size,
+                api_timeout=args.api_timeout,
             )
 
             # Export SRT and/or VTT
@@ -1155,22 +1309,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # Soft-embed if requested
             if args.embed:
                 embed_src = saved_subs.get("srt") or saved_subs.get("vtt")
+                temp_created = False
                 if not embed_src:
                     # If neither was written, generate a temp SRT for embedding
                     target_dir = args.output_dir or video_path.parent
                     embed_src = target_dir / f"{video_path.stem}.srt"
                     embed_src.write_text(render_srt(result.cues), encoding="utf-8")
+                    temp_created = True
 
                 out_vid_path = None
                 if args.output_dir:
                     out_vid_path = args.output_dir / f"{video_path.stem}_subtitled{video_path.suffix}"
 
-                embed_subtitles_into_container(
-                    video_path=video_path,
-                    subtitle_path=embed_src,
-                    output_path=out_vid_path,
-                    language=result.language,
-                )
+                try:
+                    embed_subtitles_into_container(
+                        video_path=video_path,
+                        subtitle_path=embed_src,
+                        output_path=out_vid_path,
+                        language=result.language,
+                        timeout=args.api_timeout,
+                    )
+                finally:
+                    if temp_created and embed_src and embed_src.exists():
+                        try:
+                            embed_src.unlink()
+                        except OSError:
+                            pass
 
             successful_count += 1
         except Exception as e:

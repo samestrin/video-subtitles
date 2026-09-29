@@ -32,3 +32,7 @@ wheels/
 *.srt
 *.aiff
 !examples/
+
+# ATCR runtime data
+.atcr/*
+!.atcr/config.yaml

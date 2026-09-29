@@ -1,0 +1,48 @@
+# atcr project configuration — LOCAL ONLY, not committed.
+# Full 11-lens panel (restored 2026-07-01). max_parallel lowered to 6 so the panel
+# fires in two waves rather than all-at-once — mitigates the plan-limit stall risk
+# noted in the registry header (qwen-3.7-plus ~360s, deepseek-4 ~4 concurrent).
+# Bump max_parallel back to 10 if the proxy handles the full pool cleanly.
+agents:
+    - bruce # correctness + security
+    - greta # algorithmic correctness + refactor
+    - kai # architecture + design fit
+    - mira # production feasibility + edge cases
+    - dax # test coverage + error paths
+    - pace # performance
+    - vera # API-contract stability
+    - brad # adversarial / chaos
+    - archer # snippet-level bug detection
+    - ronin # author's advocate
+    - otto # style, naming, readability
+serial_agents: []
+payload_mode: blocks
+# review_strategy (2026-08-10): chunked bin-packs each persona's payload into
+#   max_context_lines-capped calls (1500 default) instead of one bulk prompt, to
+#   curb large-diff hallucination. Trades more requests for smaller per-call
+#   context — free here (flat-rate proxy), but it lengthens wall-clock.
+#   Safe alongside per-file escalation: the chunker splits on `=== FILE: ` and the
+#   deleted/binary markers as well as `diff --git` (internal/fanout/chunker.go:30).
+review_strategy: chunked
+# timeout_secs raised 1800 -> 3600 (2026-08-10): the tool loop (bruce/kai/dax/brad
+#   are now multi-turn) plus chunked fan-out makes a run substantially longer, and
+#   a timeout kill wastes the whole panel. Lower it back if runs land well under.
+timeout_secs: 3600
+payload_byte_budget: 524288
+# max_parallel deliberately LEFT at 6 despite the note above: the tool loop and
+#   chunking both multiply requests against the quota-limited providers
+#   (deepseek-v4-pro, qwen3.8-max), so raising concurrency in the same change
+#   would confound the measurement. Revisit after one clean run.
+max_parallel: 6
+# max_sprint_plan_bytes: byte ceiling for a --sprint-plan file's SCOPE CONSTRAINT
+#   injection into every reviewer's payload. Default 64 KiB; raise it to give
+#   larger-context models more sprint/epic plan detail. Must be > 0.
+max_sprint_plan_bytes: 65536
+# on_overflow: degradation policy (plan 19.10 F4) when a per-agent payload exceeds
+#   its per-model budget. One of: chunk (default — deliver the whole diff across
+#   window-sized chunks, no content dropped), truncate (drop lowest-priority tail,
+#   flagged), fallback, or fail. fallback/fail are recognized but their dispatch
+#   prerequisites (Task 04) may not yet be shipped.
+on_overflow: chunk
+fail_on: HIGH
+telemetry_notice_shown: true

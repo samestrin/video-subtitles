@@ -72,15 +72,16 @@ usage: video_subtitles.py [-h]
 | Argument | Description | Default |
 |---|---|---|
 | `input` | Path to video file or directory of videos (batch mode) | *(Required)* |
-| `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` |
+| `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` (local) / `large-v3` (remote) |
 | `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |
 | `--output-format` | Subtitle format to generate (`srt`, `vtt`, `both`) | `srt` |
 | `--output-dir`, `-o` | Output directory for subtitles and embedded videos | Same directory as input |
-| `--embed` | Soft-embed subtitles directly back into container | `False` |
+| `--embed` | Soft-embed subtitles directly back into container (MP4, MKV, WebM) | `False` |
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
 | `--api-url` | URL of remote faster-whisper server (e.g. `http://whisper.example.com:8082`) | `None` (local) |
+| `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
 | `--max-line-len` | Maximum characters per subtitle line | `42` |
 | `--max-lines` | Maximum lines per subtitle cue | `2` |
 | `--beam-size` | Beam size for decoding | `5` |
@@ -157,9 +158,17 @@ This tests:
 3. Spoken audio video testing word-level alignment, line wrapping (<= 2 lines, <= 42 chars/line), and MP4 container soft-embedding.
 4. Batch directory processing across multiple files.
 5. Temp file cleanup verification.
+6. French to English translation (via live `whisper.example.com:8082` when reachable, or local model fallback).
 
 ### Run Unit Tests
 ```bash
 python -m unittest test_video_subtitles.py -v
 ```
-All 17 unit tests verify timecode formatting, word chunking, text wrapping, and container embedding.
+All 22 unit tests verify timecode formatting, word chunking, text wrapping, MP4/MKV/WebM container embedding, collision guards, and directory filtering.
+
+---
+
+## Code Quality & Technical Debt
+
+This codebase was audited by `atcr` (10 heterogeneous review agents) and an independent adversarial code review. All **CRITICAL** and **HIGH** severity issues have been remediated in code. All deferred **MEDIUM** and **LOW** improvements are cataloged in [`TECH_DEBT.md`](./TECH_DEBT.md).
+
