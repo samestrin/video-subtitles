@@ -1,0 +1,1187 @@
+#!/usr/bin/env python3
+"""
+video_subtitles.py - Standalone CLI tool to extract audio from video files and
+generate accurate SRT/VTT subtitle files using local Whisper inference (faster-whisper).
+"""
+
+import argparse
+import contextlib
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+from typing import Generator, List, Optional, Sequence, Tuple
+
+# Third-party dependencies
+try:
+    import ctranslate2
+    from faster_whisper import WhisperModel
+except ImportError:
+    print(
+        "Error: 'faster-whisper' or 'ctranslate2' is not installed.\n"
+        "Please install requirements using: pip install -r requirements.txt",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+try:
+    from tqdm import tqdm
+except ImportError:
+    tqdm = None
+
+try:
+    import httpx
+except ImportError:
+    httpx = None
+
+
+
+# Supported video extensions for directory / batch scanning
+VIDEO_EXTENSIONS = {
+    ".mp4",
+    ".mkv",
+    ".avi",
+    ".mov",
+    ".flv",
+    ".wmv",
+    ".webm",
+    ".m4v",
+    ".ts",
+    ".mts",
+    ".m2ts",
+    ".ogv",
+}
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("video_subtitles")
+
+
+class SubtitleCue:
+    """Represents a single subtitle card/cue."""
+
+    def __init__(self, index: int, start: float, end: float, lines: Sequence[str]):
+        self.index = index
+        self.start = max(0.0, float(start))
+        self.end = max(self.start, float(end))
+        self.lines = [line.strip() for line in lines if line.strip()]
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.lines)
+
+    def __repr__(self) -> str:
+        return f"<SubtitleCue #{self.index} {self.start:.2f}->{self.end:.2f} lines={len(self.lines)}>"
+
+
+class WordTiming:
+    """Represents word-level timing from Whisper."""
+
+    def __init__(self, word: str, start: float, end: float, probability: float = 1.0):
+        self.word = word.strip()
+        self.start = float(start)
+        self.end = float(end)
+        self.probability = float(probability)
+
+
+class TranscriptionResult:
+    """Encapsulates transcription output for a video file."""
+
+    def __init__(
+        self,
+        video_path: Path,
+        language: str,
+        language_probability: float,
+        duration: float,
+        cues: List[SubtitleCue],
+    ):
+        self.video_path = video_path
+        self.language = language
+        self.language_probability = language_probability
+        self.duration = duration
+        self.cues = cues
+
+
+# ----------------------------------------------------------------------
+# Environment & Dependency Validation
+# ----------------------------------------------------------------------
+
+def check_ffmpeg_installed() -> bool:
+    """Verifies that ffmpeg is available on the system PATH."""
+    return shutil.which("ffmpeg") is not None
+
+
+def ensure_ffmpeg() -> None:
+    """Raises RuntimeError if ffmpeg is missing."""
+    if not check_ffmpeg_installed():
+        raise RuntimeError(
+            "ffmpeg binary was not found on your system PATH.\n"
+            "ffmpeg is required for audio extraction and subtitle embedding.\n"
+            "Please install ffmpeg (e.g. 'brew install ffmpeg' on macOS or "
+            "'sudo apt install ffmpeg' on Ubuntu) and ensure it is in your PATH."
+        )
+
+
+# ----------------------------------------------------------------------
+# Audio Extraction
+# ----------------------------------------------------------------------
+
+@contextlib.contextmanager
+def extract_audio_track(video_path: Path) -> Generator[Path, None, None]:
+    """
+    Extracts the primary audio track from video_path into a temporary 16kHz mono WAV file.
+    Cleans up the temporary audio file automatically via context manager.
+    """
+    ensure_ffmpeg()
+    if not video_path.is_file():
+        raise FileNotFoundError(f"Video file not found: {video_path}")
+
+    temp_wav: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+            temp_wav = Path(f.name)
+
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            str(video_path),
+            "-vn",
+            "-acodec",
+            "pcm_s16le",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            str(temp_wav),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True)
+        if proc.returncode != 0:
+            err_msg = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
+            raise RuntimeError(
+                f"Failed to extract audio track from '{video_path.name}': {err_msg}"
+            )
+
+        if not temp_wav.exists() or temp_wav.stat().st_size == 0:
+            raise RuntimeError(
+                f"Audio extraction produced an empty file for '{video_path.name}'. "
+                "The video might not contain an audio stream."
+            )
+
+        yield temp_wav
+    finally:
+        if temp_wav is not None and temp_wav.exists():
+            try:
+                temp_wav.unlink()
+            except OSError as e:
+                logger.debug(f"Failed to delete temp file {temp_wav}: {e}")
+
+
+# ----------------------------------------------------------------------
+# Timecode & Formatting Helpers
+# ----------------------------------------------------------------------
+
+def format_timestamp(seconds: float, decimal_sep: str = ",") -> str:
+    """
+    Converts seconds into standard timecode format HH:MM:SS,mmm or HH:MM:SS.mmm.
+    SRT uses ',' as decimal separator, VTT uses '.'.
+    """
+    if seconds < 0:
+        seconds = 0.0
+    total_millis = int(round(seconds * 1000.0))
+    millis = total_millis % 1000
+    total_secs = total_millis // 1000
+    secs = total_secs % 60
+    total_mins = total_secs // 60
+    mins = total_mins % 60
+    hours = total_mins // 60
+    return f"{hours:02d}:{mins:02d}:{secs:02d}{decimal_sep}{millis:03d}"
+
+
+def split_long_word(word: str, max_line_len: int = 42, max_len: Optional[int] = None) -> List[str]:
+    """Splits an abnormally long single token so it never exceeds max_line_len."""
+    limit = max_len if max_len is not None else max_line_len
+    if len(word) <= limit:
+        return [word]
+    return [word[i : i + limit] for i in range(0, len(word), limit)]
+
+
+def can_fit_in_cue(
+    words: Sequence[str], max_line_len: int = 42, max_lines: int = 2
+) -> bool:
+    """
+    Checks if a list of words can be arranged into at most max_lines lines,
+    with each line having at most max_line_len characters.
+    """
+    if not words:
+        return True
+
+    # Flatten any words that individually exceed max_line_len
+    flattened: List[str] = []
+    for w in words:
+        flattened.extend(split_long_word(w, max_line_len))
+
+    text = " ".join(flattened).strip()
+    if not text:
+        return True
+    if len(text) <= max_line_len:
+        return True
+    if max_lines <= 1:
+        return False
+
+    if max_lines == 2:
+        for i in range(1, len(flattened)):
+            line1 = " ".join(flattened[:i])
+            line2 = " ".join(flattened[i:])
+            if len(line1) <= max_line_len and len(line2) <= max_line_len:
+                return True
+        return False
+
+    wrapped = textwrap.wrap(text, width=max_line_len)
+    return len(wrapped) <= max_lines
+
+
+def format_cue_lines(
+    words: Sequence[str], max_line_len: int = 42, max_lines: int = 2
+) -> List[str]:
+    """
+    Arranges words into up to max_lines lines, striving for balanced lengths
+    and natural punctuation breakpoints while strictly respecting max_line_len.
+    """
+    flattened: List[str] = []
+    for w in words:
+        flattened.extend(split_long_word(w, max_line_len))
+
+    text = " ".join(flattened).strip()
+    if not text:
+        return []
+    if len(text) <= max_line_len:
+        return [text]
+
+    if max_lines == 2:
+        best_split: Optional[List[str]] = None
+        best_score = float("inf")
+        for i in range(1, len(flattened)):
+            line1 = " ".join(flattened[:i])
+            line2 = " ".join(flattened[i:])
+            if len(line1) <= max_line_len and len(line2) <= max_line_len:
+                diff = abs(len(line1) - len(line2))
+                # Slight preference for breaks at punctuation
+                if line1.endswith((",", ";", ":", "-", "--", ".", "?", "!")):
+                    diff -= 4
+                if diff < best_score:
+                    best_score = diff
+                    best_split = [line1, line2]
+        if best_split is not None:
+            return best_split
+
+    # Fallback to greedy textwrap
+    wrapped = textwrap.wrap(text, width=max_line_len)
+    return wrapped[:max_lines]
+
+
+def chunk_words_into_cues(
+    words: Sequence[WordTiming],
+    start_index: int = 1,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+    max_cue_duration: float = 6.0,
+    max_gap_duration: float = 0.8,
+) -> List[SubtitleCue]:
+    """
+    Groups word-level timings into clean, readable subtitle cues adhering to:
+    - At most max_lines (default: 2)
+    - At most max_line_len per line (default: 42)
+    - Natural pause splits (> max_gap_duration)
+    - Maximum duration per cue (default: 6.0s)
+    """
+    if not words:
+        return []
+
+    cues: List[SubtitleCue] = []
+    current_words: List[WordTiming] = []
+
+    def commit_current_chunk() -> None:
+        nonlocal current_words
+        if not current_words:
+            return
+        lines = format_cue_lines(
+            [w.word for w in current_words],
+            max_line_len=max_line_len,
+            max_lines=max_lines,
+        )
+        if lines:
+            cues.append(
+                SubtitleCue(
+                    index=start_index + len(cues),
+                    start=current_words[0].start,
+                    end=current_words[-1].end,
+                    lines=lines,
+                )
+            )
+        current_words = []
+
+    for wt in words:
+        if not wt.word:
+            continue
+
+        if not current_words:
+            current_words.append(wt)
+            continue
+
+        prev_wt = current_words[-1]
+        gap = wt.start - prev_wt.end
+        duration_with_next = wt.end - current_words[0].start
+        cand_words = [w.word for w in current_words] + [wt.word]
+        fits = can_fit_in_cue(
+            cand_words, max_line_len=max_line_len, max_lines=max_lines
+        )
+
+        # Check for sentence end punctuation with existing reasonable length
+        sentence_end = (
+            prev_wt.word.endswith((".", "!", "?"))
+            and len(" ".join(w.word for w in current_words)) >= 28
+        )
+
+        if not fits or gap > max_gap_duration or duration_with_next > max_cue_duration or sentence_end:
+            commit_current_chunk()
+            current_words.append(wt)
+        else:
+            current_words.append(wt)
+
+    commit_current_chunk()
+    return cues
+
+
+def chunk_segment_text_into_cues(
+    start: float,
+    end: float,
+    text: str,
+    start_index: int = 1,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+) -> List[SubtitleCue]:
+    """
+    Fallback chunker for segments without word-level timestamps.
+    Interpolates timestamps linearly across text chunks.
+    """
+    cleaned_text = re.sub(r"\s+", " ", text).strip()
+    if not cleaned_text:
+        return []
+
+    raw_words = cleaned_text.split()
+    if not raw_words:
+        return []
+
+    chunks: List[List[str]] = []
+    current_chunk: List[str] = []
+
+    for w in raw_words:
+        if current_chunk and not can_fit_in_cue(
+            current_chunk + [w], max_line_len=max_line_len, max_lines=max_lines
+        ):
+            chunks.append(current_chunk)
+            current_chunk = [w]
+        else:
+            current_chunk.append(w)
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    if not chunks:
+        return []
+
+    # Proportional timestamp interpolation
+    total_chars = sum(len(" ".join(c)) for c in chunks)
+    seg_duration = max(0.1, end - start)
+
+    cues: List[SubtitleCue] = []
+    curr_start = start
+
+    for idx, chunk in enumerate(chunks):
+        chunk_chars = len(" ".join(chunk))
+        chunk_dur = seg_duration * (chunk_chars / max(1, total_chars))
+        curr_end = end if idx == len(chunks) - 1 else curr_start + chunk_dur
+        lines = format_cue_lines(chunk, max_line_len=max_line_len, max_lines=max_lines)
+        if lines:
+            cues.append(
+                SubtitleCue(
+                    index=start_index + len(cues),
+                    start=curr_start,
+                    end=curr_end,
+                    lines=lines,
+                )
+            )
+        curr_start = curr_end
+
+    return cues
+
+
+# ----------------------------------------------------------------------
+# Model Loading & Device Management
+# ----------------------------------------------------------------------
+
+def detect_device_and_compute_type(
+    device_arg: Optional[str] = None,
+    compute_type_arg: Optional[str] = None,
+) -> Tuple[str, str]:
+    """
+    Determines optimal device and compute type.
+    Auto-detects CUDA availability with automatic float16 fallback to int8/float32.
+    """
+    # 1. Resolve device
+    if not device_arg or device_arg.lower() == "auto":
+        has_cuda = False
+        try:
+            has_cuda = ctranslate2.get_cuda_device_count() > 0
+        except Exception:
+            has_cuda = False
+        device = "cuda" if has_cuda else "cpu"
+    else:
+        device = device_arg.lower()
+
+    # 2. Resolve compute_type
+    if compute_type_arg:
+        compute_type = compute_type_arg
+    else:
+        if device == "cuda":
+            compute_type = "float16"
+        else:
+            compute_type = "int8"
+
+    return device, compute_type
+
+
+def load_whisper_model(
+    model_size: str = "medium",
+    device: Optional[str] = None,
+    compute_type: Optional[str] = None,
+    download_root: Optional[str] = None,
+) -> Tuple[WhisperModel, str, str]:
+    """
+    Loads WhisperModel with automatic fallback for compute types
+    (e.g. float16 -> float32/int8) and CUDA failure fallback to CPU.
+    """
+    target_device, target_compute = detect_device_and_compute_type(device, compute_type)
+
+    # Establish fallback candidates
+    candidates: List[str] = [target_compute]
+    if target_device == "cuda":
+        for fallback in ["float32", "int8_float16", "int8", "default"]:
+            if fallback not in candidates:
+                candidates.append(fallback)
+    else:
+        for fallback in ["int8", "float32", "int8_float32", "default"]:
+            if fallback not in candidates:
+                candidates.append(fallback)
+
+    last_error: Optional[Exception] = None
+
+    for ct in candidates:
+        try:
+            logger.info(
+                f"Loading Whisper model '{model_size}' on {target_device} (compute_type: {ct})..."
+            )
+            model = WhisperModel(
+                model_size,
+                device=target_device,
+                compute_type=ct,
+                download_root=download_root,
+            )
+            logger.info(f"Model '{model_size}' successfully initialized on {target_device} ({ct}).")
+            return model, target_device, ct
+        except ValueError as e:
+            last_error = e
+            logger.warning(
+                f"Compute type '{ct}' is not supported on {target_device}: {e}. Trying fallback..."
+            )
+        except Exception as e:
+            last_error = e
+            if target_device == "cuda":
+                logger.warning(
+                    f"CUDA execution failed for model initialization ({e}). Falling back to CPU..."
+                )
+                return load_whisper_model(
+                    model_size=model_size,
+                    device="cpu",
+                    compute_type="int8",
+                    download_root=download_root,
+                )
+            raise
+
+    if last_error:
+        raise last_error
+    raise RuntimeError(f"Unable to initialize model '{model_size}'.")
+
+
+# ----------------------------------------------------------------------
+# Remote API Integration (OpenAI-compatible / faster-whisper-server)
+# ----------------------------------------------------------------------
+
+def normalize_api_url(url: str) -> str:
+    """Normalizes the base API URL to include the /v1 path."""
+    url = url.rstrip("/")
+    if not url.endswith("/v1"):
+        url = f"{url}/v1"
+    return url
+
+
+def check_remote_api_health(api_url: str, timeout: float = 5.0) -> bool:
+    """Checks whether the remote faster-whisper server is reachable."""
+    if httpx is None:
+        raise RuntimeError(
+            "httpx is required for remote API calls. Install with: pip install httpx"
+        )
+    base_url = api_url.rstrip("/").removesuffix("/v1")
+    try:
+        resp = httpx.get(f"{base_url}/health", timeout=timeout)
+        if resp.status_code == 200:
+            return True
+    except Exception:
+        pass
+    try:
+        v1_url = normalize_api_url(api_url)
+        resp = httpx.get(f"{v1_url}/models", timeout=timeout)
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def request_remote_inference(
+    api_url: str,
+    wav_path: Path,
+    model: str = "large-v3",
+    task: str = "transcribe",
+    language: Optional[str] = None,
+    temperature: float = 0.0,
+    vad_filter: bool = True,
+    word_timestamps: bool = True,
+    timeout: float = 600.0,
+) -> dict:
+    """Sends audio to remote faster-whisper-server for transcription or translation."""
+    if httpx is None:
+        raise RuntimeError(
+            "httpx is required for remote API calls. Install with: pip install httpx"
+        )
+
+    v1_url = normalize_api_url(api_url)
+    endpoint = (
+        f"{v1_url}/audio/translations"
+        if task == "translate"
+        else f"{v1_url}/audio/transcriptions"
+    )
+
+    data: dict[str, str] = {
+        "model": model,
+        "response_format": "verbose_json",
+        "temperature": str(temperature),
+        "vad_filter": str(vad_filter).lower(),
+    }
+    if language:
+        data["language"] = language
+    if word_timestamps and task != "translate":
+        data["timestamp_granularities[]"] = "word"
+
+    logger.info(
+        f"Submitting '{wav_path.name}' to remote server: {endpoint} (task={task}, model={model})..."
+    )
+    with open(wav_path, "rb") as f:
+        files = {"file": (wav_path.name, f, "audio/wav")}
+        resp = httpx.post(endpoint, data=data, files=files, timeout=timeout)
+
+    if resp.status_code != 200:
+        raise RuntimeError(
+            f"Remote Whisper API request failed [{resp.status_code}]: {resp.text}"
+        )
+    return resp.json()
+
+
+# ----------------------------------------------------------------------
+# Transcription Core
+# ----------------------------------------------------------------------
+
+def transcribe_video_file(
+    video_path: Path,
+    model: Optional[WhisperModel] = None,
+    api_url: Optional[str] = None,
+    task: str = "transcribe",
+    language: Optional[str] = None,
+    vad_filter: bool = True,
+    word_timestamps: bool = True,
+    beam_size: int = 5,
+    temperature: float = 0.0,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+    show_progress: bool = True,
+    remote_model: str = "large-v3",
+) -> TranscriptionResult:
+    """
+    Extracts audio from video_path and performs Whisper transcription or translation,
+    either locally via faster-whisper or remotely via an OpenAI-compatible API (e.g. whisper.example.com).
+    """
+    if model is None and not api_url:
+        raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
+
+    action_label = "Translation (to English)" if task == "translate" else "Transcription"
+    logger.info(f"Processing audio track for '{video_path.name}' [{action_label}]...")
+
+    with extract_audio_track(video_path) as wav_path:
+        raw_segments = []
+        duration = 0.0
+        detected_lang = language or "und"
+        lang_prob = 1.0
+
+        if api_url:
+            # Remote API execution
+            resp_data = request_remote_inference(
+                api_url=api_url,
+                wav_path=wav_path,
+                model=remote_model,
+                task=task,
+                language=language,
+                temperature=temperature,
+                vad_filter=vad_filter,
+                word_timestamps=word_timestamps,
+            )
+            duration = float(resp_data.get("duration", 0.0))
+            detected_lang = resp_data.get("language") or (language or "und")
+            raw_segments = resp_data.get("segments", [])
+        else:
+            # Local faster-whisper execution
+            segments_gen, info = model.transcribe(
+                str(wav_path),
+                language=language,
+                task=task,
+                beam_size=beam_size,
+                temperature=temperature,
+                vad_filter=vad_filter,
+                word_timestamps=word_timestamps,
+            )
+
+            duration = float(info.duration) if info.duration else 0.0
+            detected_lang = info.language or "und"
+            lang_prob = (
+                float(info.language_probability)
+                if info.language_probability
+                else 1.0
+            )
+
+            pbar = None
+            if show_progress and tqdm is not None and duration > 0:
+                action_name = "Translating" if task == "translate" else "Transcribing"
+                pbar = tqdm(
+                    total=round(duration, 2),
+                    unit="s",
+                    desc=f"{action_name} {video_path.name[:22]}",
+                    dynamic_ncols=True,
+                )
+
+            last_pos = 0.0
+            try:
+                for segment in segments_gen:
+                    raw_segments.append(segment)
+                    if pbar is not None:
+                        delta = max(0.0, segment.end - last_pos)
+                        pbar.update(round(delta, 2))
+                        last_pos = segment.end
+                        snippet = segment.text.strip().replace("\n", " ")
+                        if len(snippet) > 28:
+                            snippet = snippet[:25] + "..."
+                        pbar.set_postfix(text=snippet)
+
+                if pbar is not None and last_pos < duration:
+                    pbar.update(round(duration - last_pos, 2))
+            finally:
+                if pbar is not None:
+                    pbar.close()
+
+    # Determine final subtitle language
+    # When translating, output subtitle text is in English
+    subtitle_lang = "en" if task == "translate" else detected_lang
+
+    logger.info(
+        f"Audio duration: {duration:.2f}s | Source Language: {detected_lang}"
+        + (f" -> Output Subtitles: {subtitle_lang}" if task == "translate" else "")
+    )
+
+    # Build formatted SubtitleCues
+    all_cues: List[SubtitleCue] = []
+    cue_index = 1
+
+    for seg in raw_segments:
+        # Normalize segment attributes across local Whisper objects and remote API dicts
+        if isinstance(seg, dict):
+            seg_start = float(seg.get("start", 0.0))
+            seg_end = float(seg.get("end", 0.0))
+            seg_text = str(seg.get("text", "")).strip()
+            seg_words = seg.get("words")
+        else:
+            seg_start = float(seg.start)
+            seg_end = float(seg.end)
+            seg_text = str(seg.text).strip()
+            seg_words = getattr(seg, "words", None)
+
+        if word_timestamps and seg_words:
+            word_objs = []
+            for w in seg_words:
+                w_text = w.get("word") if isinstance(w, dict) else getattr(w, "word", "")
+                w_start = w.get("start") if isinstance(w, dict) else getattr(w, "start", 0.0)
+                w_end = w.get("end") if isinstance(w, dict) else getattr(w, "end", 0.0)
+                w_prob = (
+                    w.get("probability", 1.0)
+                    if isinstance(w, dict)
+                    else getattr(w, "probability", 1.0)
+                )
+                if w_text and str(w_text).strip():
+                    word_objs.append(
+                        WordTiming(str(w_text), w_start, w_end, w_prob)
+                    )
+
+            if word_objs:
+                new_cues = chunk_words_into_cues(
+                    word_objs,
+                    start_index=cue_index,
+                    max_line_len=max_line_len,
+                    max_lines=max_lines,
+                )
+                all_cues.extend(new_cues)
+                cue_index = len(all_cues) + 1
+                continue
+
+        if seg_text:
+            new_cues = chunk_segment_text_into_cues(
+                start=seg_start,
+                end=seg_end,
+                text=seg_text,
+                start_index=cue_index,
+                max_line_len=max_line_len,
+                max_lines=max_lines,
+            )
+            all_cues.extend(new_cues)
+            cue_index = len(all_cues) + 1
+
+    # Ensure contiguous 1-based indexing
+    for idx, cue in enumerate(all_cues, start=1):
+        cue.index = idx
+
+    logger.info(
+        f"Processing complete: generated {len(all_cues)} subtitle cue(s) for '{video_path.name}'."
+    )
+
+    return TranscriptionResult(
+        video_path=video_path,
+        language=subtitle_lang,
+        language_probability=lang_prob,
+        duration=duration,
+        cues=all_cues,
+    )
+
+
+# ----------------------------------------------------------------------
+# Subtitle Rendering & Exporters
+# ----------------------------------------------------------------------
+
+def render_srt(cues: Sequence[SubtitleCue]) -> str:
+    """Formats subtitle cues into standard SRT format."""
+    blocks: List[str] = []
+    for cue in cues:
+        start_tc = format_timestamp(cue.start, decimal_sep=",")
+        end_tc = format_timestamp(cue.end, decimal_sep=",")
+        blocks.append(f"{cue.index}\n{start_tc} --> {end_tc}\n{cue.text}")
+    return "\n\n".join(blocks) + "\n" if blocks else ""
+
+
+def render_vtt(cues: Sequence[SubtitleCue]) -> str:
+    """Formats subtitle cues into standard WebVTT format."""
+    blocks: List[str] = ["WEBVTT\n"]
+    for cue in cues:
+        start_tc = format_timestamp(cue.start, decimal_sep=".")
+        end_tc = format_timestamp(cue.end, decimal_sep=".")
+        blocks.append(f"{cue.index}\n{start_tc} --> {end_tc}\n{cue.text}")
+    return "\n\n".join(blocks) + "\n"
+
+
+def export_subtitles(
+    result: TranscriptionResult,
+    output_format: str = "srt",
+    output_dir: Optional[Path] = None,
+) -> dict[str, Path]:
+    """
+    Writes subtitle file(s) (.srt, .vtt, or both) to disk.
+    Returns mapping of format to generated file Path.
+    """
+    target_dir = output_dir if output_dir is not None else result.video_path.parent
+    target_dir.mkdir(parents=True, exist_ok=True)
+    base_name = result.video_path.stem
+
+    exported_files: dict[str, Path] = {}
+
+    write_srt = output_format.lower() in ("srt", "both")
+    write_vtt = output_format.lower() in ("vtt", "both")
+
+    if write_srt:
+        srt_path = target_dir / f"{base_name}.srt"
+        srt_content = render_srt(result.cues)
+        srt_path.write_text(srt_content, encoding="utf-8")
+        exported_files["srt"] = srt_path
+        logger.info(f"Saved SRT: {srt_path}")
+
+    if write_vtt:
+        vtt_path = target_dir / f"{base_name}.vtt"
+        vtt_content = render_vtt(result.cues)
+        vtt_path.write_text(vtt_content, encoding="utf-8")
+        exported_files["vtt"] = vtt_path
+        logger.info(f"Saved VTT: {vtt_path}")
+
+    return exported_files
+
+
+# ----------------------------------------------------------------------
+# Container Embedding (Soft-Embedding)
+# ----------------------------------------------------------------------
+
+def embed_subtitles_into_container(
+    video_path: Path,
+    subtitle_path: Path,
+    output_path: Optional[Path] = None,
+    language: Optional[str] = None,
+) -> Optional[Path]:
+    """
+    Soft-embeds subtitle file into video container using FFmpeg copy:
+    - MKV containers use '-c:s srt'
+    - MP4 / MOV containers use '-c:s mov_text'
+    """
+    ensure_ffmpeg()
+
+    if not subtitle_path.is_file() or subtitle_path.stat().st_size == 0:
+        logger.warning(
+            f"Subtitle file '{subtitle_path.name}' is empty. Skipping subtitle embedding."
+        )
+        return None
+
+    if output_path is None:
+        # Default: <stem>_subtitled<ext> in video's directory
+        out_ext = video_path.suffix if video_path.suffix else ".mp4"
+        output_path = video_path.parent / f"{video_path.stem}_subtitled{out_ext}"
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Determine container-compliant subtitle codec
+    ext = output_path.suffix.lower()
+    if ext in (".mp4", ".m4v", ".mov"):
+        sub_codec = "mov_text"
+    else:
+        sub_codec = "srt"
+
+    logger.info(
+        f"Soft-embedding subtitles into '{output_path.name}' (codec: {sub_codec})..."
+    )
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(video_path),
+        "-i",
+        str(subtitle_path),
+        "-c",
+        "copy",
+        "-c:s",
+        sub_codec,
+    ]
+    if language:
+        cmd.extend(["-metadata:s:s:0", f"language={language}"])
+    cmd.append(str(output_path))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        err = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
+        raise RuntimeError(f"Failed to embed subtitles into '{output_path.name}': {err}")
+
+    logger.info(f"Successfully embedded subtitles into: {output_path}")
+    return output_path
+
+
+# ----------------------------------------------------------------------
+# Batch Processing & Discovery
+# ----------------------------------------------------------------------
+
+def discover_video_files(input_target: Path) -> List[Path]:
+    """Resolves input path into a list of target video files."""
+    if not input_target.exists():
+        raise FileNotFoundError(f"Input path does not exist: {input_target}")
+
+    if input_target.is_file():
+        return [input_target]
+
+    if input_target.is_dir():
+        found = [
+            p
+            for p in sorted(input_target.rglob("*"))
+            if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+        ]
+        return found
+
+    return []
+
+
+# ----------------------------------------------------------------------
+# CLI Interface
+# ----------------------------------------------------------------------
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="video_subtitles.py",
+        description=(
+            "Extract audio from video files and generate accurate SRT/VTT subtitle files "
+            "using local Whisper inference (faster-whisper)."
+        ),
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+
+    parser.add_argument(
+        "input",
+        type=Path,
+        help="Path to a video file or directory of videos (batch mode).",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default="medium",
+        help="Whisper model size ('tiny', 'base', 'small', 'medium', 'large-v3', etc.) or local path.",
+    )
+    parser.add_argument(
+        "--device",
+        type=str,
+        default="auto",
+        choices=["auto", "cuda", "cpu"],
+        help="Compute device ('cuda', 'cpu', or 'auto' for auto-detection).",
+    )
+    parser.add_argument(
+        "--compute-type",
+        type=str,
+        default=None,
+        help="Quantization compute type (e.g. 'float16', 'int8', 'float32'). Defaults to auto-selection with fallback.",
+    )
+    parser.add_argument(
+        "--output-format",
+        type=str,
+        default="srt",
+        choices=["srt", "vtt", "both"],
+        help="Subtitle output format.",
+    )
+    parser.add_argument(
+        "--output-dir",
+        "-o",
+        type=Path,
+        default=None,
+        help="Directory to save generated subtitle and embedded video files (defaults to input video's directory).",
+    )
+    parser.add_argument(
+        "--embed",
+        action="store_true",
+        default=False,
+        help="Soft-embed the generated subtitle track directly back into an output video container using FFmpeg copy.",
+    )
+    parser.add_argument(
+        "--language",
+        type=str,
+        default=None,
+        help="ISO 639-1 language code of the audio (e.g. 'en', 'es', 'fr', 'de'). Auto-detects by default.",
+    )
+    parser.add_argument(
+        "--max-line-len",
+        type=int,
+        default=42,
+        help="Maximum characters per subtitle line.",
+    )
+    parser.add_argument(
+        "--max-lines",
+        type=int,
+        default=2,
+        help="Maximum lines per subtitle cue.",
+    )
+    parser.add_argument(
+        "--beam-size",
+        type=int,
+        default=5,
+        help="Beam size for decoding.",
+    )
+    parser.add_argument(
+        "--temperature",
+        type=float,
+        default=0.0,
+        help="Sampling temperature.",
+    )
+    parser.add_argument(
+        "--no-vad",
+        action="store_true",
+        default=False,
+        help="Disable Silero VAD filtering.",
+    )
+    parser.add_argument(
+        "--no-word-timestamps",
+        action="store_true",
+        default=False,
+        help="Disable word-level timestamps.",
+    )
+    parser.add_argument(
+        "--api-url",
+        type=str,
+        default=None,
+        help="URL of remote faster-whisper server (e.g. 'http://whisper.example.com:8082' or 'http://whisper.example.com:8082/v1'). "
+             "If specified, offloads inference to the remote server instead of executing locally.",
+    )
+    parser.add_argument(
+        "--task",
+        type=str,
+        default="transcribe",
+        choices=["transcribe", "translate"],
+        help="Task to perform: 'transcribe' (speech-to-text in original language) or 'translate' "
+             "(translates foreign speech to English subtitles).",
+    )
+    parser.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=False,
+        help="Enable debug-level logging.",
+    )
+
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.verbose:
+        logger.setLevel(logging.DEBUG)
+
+    # 1. System prerequisites check
+    try:
+        ensure_ffmpeg()
+    except RuntimeError as e:
+        logger.error(str(e))
+        return 1
+
+    # 2. Discover video targets
+    try:
+        video_files = discover_video_files(args.input)
+    except FileNotFoundError as e:
+        logger.error(str(e))
+        return 1
+
+    if not video_files:
+        logger.error(
+            f"No compatible video files found at '{args.input}'. "
+            f"Supported extensions: {', '.join(sorted(VIDEO_EXTENSIONS))}"
+        )
+        return 1
+
+    logger.info(f"Discovered {len(video_files)} video file(s) to process.")
+
+    # 3. Initialize Engine: Local Model vs Remote API
+    model = None
+    if args.api_url:
+        logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
+        if not check_remote_api_health(args.api_url):
+            logger.error(
+                f"Failed to connect to remote Whisper server at '{args.api_url}'. "
+                "Please verify the host, port, and that faster-whisper-server is running."
+            )
+            return 1
+        logger.info(f"Successfully connected to remote Whisper server: {args.api_url}")
+    else:
+        # Load local Whisper model once for batch efficiency
+        try:
+            model, active_device, active_compute = load_whisper_model(
+                model_size=args.model,
+                device=None if args.device == "auto" else args.device,
+                compute_type=args.compute_type,
+            )
+        except Exception as e:
+            logger.error(f"Failed to load Whisper model: {e}")
+            return 1
+
+    # 4. Process each video file
+    successful_count = 0
+    start_time = time.time()
+
+    remote_model = args.model
+    if args.api_url and parser.get_default("model") == args.model:
+        # Default to large-v3 for remote server if user left model as default
+        remote_model = "large-v3"
+
+    for idx, video_path in enumerate(video_files, start=1):
+        action_name = "Translating" if args.task == "translate" else "Transcribing"
+        logger.info(f"\n[{idx}/{len(video_files)}] {action_name} '{video_path.name}'...")
+        try:
+            result = transcribe_video_file(
+                video_path=video_path,
+                model=model,
+                api_url=args.api_url,
+                task=args.task,
+                language=args.language,
+                vad_filter=not args.no_vad,
+                word_timestamps=not args.no_word_timestamps,
+                beam_size=args.beam_size,
+                temperature=args.temperature,
+                max_line_len=args.max_line_len,
+                max_lines=args.max_lines,
+                show_progress=True,
+                remote_model=remote_model,
+            )
+
+            # Export SRT and/or VTT
+            saved_subs = export_subtitles(
+                result=result,
+                output_format=args.output_format,
+                output_dir=args.output_dir,
+            )
+
+            # Soft-embed if requested
+            if args.embed:
+                embed_src = saved_subs.get("srt") or saved_subs.get("vtt")
+                if not embed_src:
+                    # If neither was written, generate a temp SRT for embedding
+                    target_dir = args.output_dir or video_path.parent
+                    embed_src = target_dir / f"{video_path.stem}.srt"
+                    embed_src.write_text(render_srt(result.cues), encoding="utf-8")
+
+                out_vid_path = None
+                if args.output_dir:
+                    out_vid_path = args.output_dir / f"{video_path.stem}_subtitled{video_path.suffix}"
+
+                embed_subtitles_into_container(
+                    video_path=video_path,
+                    subtitle_path=embed_src,
+                    output_path=out_vid_path,
+                    language=result.language,
+                )
+
+            successful_count += 1
+        except Exception as e:
+            logger.error(f"Error processing '{video_path.name}': {e}", exc_info=args.verbose)
+
+    elapsed = time.time() - start_time
+    logger.info(
+        f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s) in {elapsed:.1f}s."
+    )
+    return 0 if successful_count == len(video_files) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

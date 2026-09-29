@@ -1,0 +1,165 @@
+# Video Subtitles Generator (`video_subtitles.py`)
+
+A standalone, production-ready Python CLI tool that extracts audio from video files and generates accurate SRT and WebVTT subtitle files using local Whisper inference powered by [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (CTranslate2).
+
+---
+
+## Features
+
+- **High-Performance Whisper Inference:** Uses `faster-whisper` (CTranslate2) for 4x faster execution and lower memory usage compared to vanilla Whisper.
+- **Audio Extraction:** Direct demuxing of primary audio into a 16kHz mono PCM WAV temporary stream via FFmpeg, with automatic cleanup via context managers.
+- **Batch Processing:** Pass either a single video file or an entire directory of videos. In batch mode, the Whisper model is loaded once into memory and reused across all files.
+- **Automatic Device & Quantization Selection:** Automatically detects CUDA GPU availability. Falls back from `float16` to `int8` or `float32` if half-precision is not supported, and falls back to CPU if CUDA fails.
+- **Strict Formatting & Chunking:**
+  - Standard SRT numbering and timecode format (`00:00:00,000 --> 00:00:00,000`).
+  - Standard WebVTT format (`WEBVTT` header, `00:00:00.000 --> 00:00:00.000`).
+  - **Broadcast-standard line wrapping:** Subtitles never exceed **2 lines** or **~42 characters per line**, with balanced line lengths and natural punctuation breaks.
+- **Container Soft-Embedding:** `--embed` flag soft-embeds generated subtitles directly into an output MKV (`-c:s srt`) or MP4 (`-c:s mov_text`) container using stream copy without re-encoding video/audio tracks.
+- **Interactive Progress Bar:** Visual progress tracking via `tqdm` indicating processed audio duration in seconds, transcription speed, and active text snippet.
+
+---
+
+## Prerequisites
+
+1. **FFmpeg:** Must be installed and available on your system `PATH`.
+   - **macOS:** `brew install ffmpeg`
+   - **Ubuntu/Debian:** `sudo apt update && sudo apt install -y ffmpeg`
+   - **Windows:** `choco install ffmpeg` or `winget install Gyan.FFmpeg`
+2. **Python:** Python 3.9 through 3.12 (CPython recommended for CTranslate2 wheel support).
+
+---
+
+## Installation
+
+```bash
+# Clone repository
+git clone https://github.com/samestrin/video-subtitles.git
+cd video-subtitles
+
+# Create virtual environment (Python 3.11 or 3.12 recommended)
+python3 -m venv .venv
+source .venv/bin/activate
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+---
+
+## CLI Usage
+
+```text
+usage: video_subtitles.py [-h]
+                          [--model MODEL]
+                          [--device {auto,cuda,cpu}]
+                          [--compute-type COMPUTE_TYPE]
+                          [--output-format {srt,vtt,both}]
+                          [--output-dir OUTPUT_DIR]
+                          [--embed]
+                          [--language LANGUAGE]
+                          [--max-line-len MAX_LINE_LEN]
+                          [--max-lines MAX_LINES]
+                          [--beam-size BEAM_SIZE]
+                          [--temperature TEMPERATURE]
+                          [--no-vad]
+                          [--no-word-timestamps]
+                          [--verbose]
+                          input
+```
+
+### Options
+
+| Argument | Description | Default |
+|---|---|---|
+| `input` | Path to video file or directory of videos (batch mode) | *(Required)* |
+| `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` |
+| `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
+| `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |
+| `--output-format` | Subtitle format to generate (`srt`, `vtt`, `both`) | `srt` |
+| `--output-dir`, `-o` | Output directory for subtitles and embedded videos | Same directory as input |
+| `--embed` | Soft-embed subtitles directly back into container | `False` |
+| `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
+| `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
+| `--api-url` | URL of remote faster-whisper server (e.g. `http://whisper.example.com:8082`) | `None` (local) |
+| `--max-line-len` | Maximum characters per subtitle line | `42` |
+| `--max-lines` | Maximum lines per subtitle cue | `2` |
+| `--beam-size` | Beam size for decoding | `5` |
+| `--temperature` | Sampling temperature | `0.0` |
+| `--no-vad` | Disable Silero Voice Activity Detection (VAD) | `False` |
+| `--no-word-timestamps` | Disable word-level timing extraction | `False` |
+| `--verbose`, `-v` | Enable debug-level logging | `False` |
+
+---
+
+## Examples
+
+### 1. French to English Translation via `whisper.example.com` (Remote RTX 3090)
+Translate French speech directly into English subtitles and soft-embed into the MP4 container:
+```bash
+python video_subtitles.py french_film.mp4 \
+  --api-url http://whisper.example.com:8082 \
+  --task translate \
+  --language fr \
+  --output-format both \
+  --embed
+```
+
+### 2. French to English Translation on a Directory (Batch Mode)
+Translate an entire folder of French videos into English subtitles using the remote server:
+```bash
+python video_subtitles.py /path/to/french_videos/ \
+  --api-url http://whisper.example.com:8082 \
+  --task translate \
+  --language fr \
+  --output-format srt
+```
+
+### 3. Local French to English Translation (CPU or Local CUDA)
+Translate locally without any remote network server:
+```bash
+python video_subtitles.py french_clip.mp4 \
+  --task translate \
+  --language fr \
+  --model medium
+```
+
+### 4. Basic Transcription (Single File)
+Generate a standard `.srt` subtitle file for a video using the default `medium` model:
+```bash
+python video_subtitles.py /path/to/lecture.mp4
+```
+
+### 5. Generate Both SRT and VTT with Language Code
+Transcribe a Spanish video and generate both `.srt` and `.vtt` subtitles:
+```bash
+python video_subtitles.py interview.mkv --language es --output-format both
+```
+
+### 6. Batch Directory Mode
+Process all video files (`.mp4`, `.mkv`, `.mov`, `.webm`, etc.) in a folder, saving outputs to a dedicated subtitles folder:
+```bash
+python video_subtitles.py /path/to/videos/ --output-dir /path/to/subtitles/ --output-format both
+```
+
+---
+
+## Verification & Testing
+
+A verification script using synthetic FFmpeg audio/video generation is provided to verify all core components without requiring external media files.
+
+### Run Verification Script
+```bash
+python verify_video_subtitles.py
+```
+This tests:
+1. FFmpeg presence and compatibility.
+2. Synthetic 5-second beep/silence video end-to-end transcription and format checks.
+3. Spoken audio video testing word-level alignment, line wrapping (<= 2 lines, <= 42 chars/line), and MP4 container soft-embedding.
+4. Batch directory processing across multiple files.
+5. Temp file cleanup verification.
+
+### Run Unit Tests
+```bash
+python -m unittest test_video_subtitles.py -v
+```
+All 17 unit tests verify timecode formatting, word chunking, text wrapping, and container embedding.
