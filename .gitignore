@@ -34,6 +34,7 @@ wheels/
 *.aiff
 !examples/
 
-# Local review data and notes
+# Local settings, review data, and notes
+.env
 .atcr/
 TECH_DEBT.md

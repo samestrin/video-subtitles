@@ -181,6 +181,27 @@ logging.basicConfig(
 logger = logging.getLogger("video_subtitles")
 
 
+def load_env_file(path: Path = Path(__file__).resolve().parent / ".env") -> None:
+    """
+    Loads KEY=VALUE lines from a .env file next to this script into os.environ.
+    Variables already set in the environment win, so the shell can always override .env.
+    """
+    if not path.is_file():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        key, value = key.strip(), value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        os.environ.setdefault(key, value)
+
+
+load_env_file()
+
+
 def _safe_float(val, default: float = 0.0) -> float:
     """Safely converts a value to a finite float with a fallback default."""
     if val is None:
@@ -218,6 +239,10 @@ class WordTiming:
         self.start = max(0.0, _safe_float(start, 0.0))
         self.end = max(self.start, _safe_float(end, self.start))
         self.probability = _safe_float(probability, 1.0)
+
+
+class InferenceError(RuntimeError):
+    """Raised when local Whisper inference fails, as opposed to audio extraction or file I/O."""
 
 
 class TranscriptionResult:
@@ -852,7 +877,7 @@ def transcribe_video_file(
 ) -> TranscriptionResult:
     """
     Extracts audio from video_path and performs Whisper transcription or translation,
-    either locally via faster-whisper or remotely via an OpenAI-compatible API (e.g. whisper.example.com).
+    either locally via faster-whisper or remotely via an OpenAI-compatible speech-to-text API.
     """
     if model is None and not api_url:
         raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
@@ -898,15 +923,18 @@ def transcribe_video_file(
                 ]
         else:
             # Local faster-whisper execution
-            segments_gen, info = model.transcribe(
-                str(wav_path),
-                language=language,
-                task=task,
-                beam_size=beam_size,
-                temperature=temperature,
-                vad_filter=vad_filter,
-                word_timestamps=word_timestamps,
-            )
+            try:
+                segments_gen, info = model.transcribe(
+                    str(wav_path),
+                    language=language,
+                    task=task,
+                    beam_size=beam_size,
+                    temperature=temperature,
+                    vad_filter=vad_filter,
+                    word_timestamps=word_timestamps,
+                )
+            except Exception as e:
+                raise InferenceError(str(e)) from e
 
             duration = _safe_float(info.duration if info.duration else 0.0, 0.0)
             detected_lang = info.language or "und"
@@ -939,6 +967,9 @@ def transcribe_video_file(
 
                 if pbar is not None and last_pos < duration:
                     pbar.update(round(duration - last_pos, 2))
+            except Exception as e:
+                # Segments are decoded lazily, so most GPU failures surface here
+                raise InferenceError(str(e)) from e
             finally:
                 if pbar is not None:
                     pbar.close()
@@ -971,12 +1002,14 @@ def transcribe_video_file(
 
         if word_timestamps and seg_words:
             word_objs = []
-            # Whisper tokens mark new words with a leading space; servers such as OpenAI
-            # return plain words without one, and those must never be merged
+            # Fallback when a word cannot be found in the segment text: Whisper tokens mark new
+            # words with a leading space; servers such as OpenAI return plain words without one
             marks_boundaries = any(
                 str((w.get("word") if isinstance(w, dict) else getattr(w, "word", "")) or "")[:1].isspace()
                 for w in seg_words
             )
+            text_pos = 0
+            prev_text_end: Optional[int] = None
             for w in seg_words:
                 w_text = w.get("word") if isinstance(w, dict) else getattr(w, "word", "")
                 w_start = _safe_float(
@@ -997,9 +1030,18 @@ def transcribe_video_file(
                     1.0,
                 )
                 if w_text and str(w_text).strip():
-                    # Whisper marks word boundaries with a leading space; a token
-                    # without one continues the previous word (e.g. ' Q' + '&A')
-                    if marks_boundaries and word_objs and not str(w_text)[0].isspace():
+                    # A word that starts in the segment text exactly where the previous one
+                    # ended continues it (e.g. ' Q' + '&A', or CJK characters, which Whisper
+                    # emits without spaces); a space between them starts a new word
+                    piece = str(w_text).strip()
+                    found = seg_text.find(piece, text_pos) if seg_text else -1
+                    if found >= 0:
+                        continues_prev = found == prev_text_end
+                        text_pos = prev_text_end = found + len(piece)
+                    else:
+                        continues_prev = marks_boundaries and not str(w_text)[0].isspace()
+                        prev_text_end = None
+                    if word_objs and continues_prev:
                         prev = word_objs[-1]
                         word_objs[-1] = WordTiming(
                             prev.word + str(w_text).strip(),
@@ -1085,12 +1127,22 @@ def render_vtt(cues: Sequence[SubtitleCue]) -> str:
 
 def _write_text_atomic(path: Path, content: str) -> None:
     """Writes content via a temp file and rename, so a crash never leaves a partial file behind."""
+    path = path.resolve()  # write through symlinks instead of replacing them
+    if path.exists():
+        mode = path.stat().st_mode & 0o777
+    else:
+        umask = os.umask(0)
+        os.umask(umask)
+        mode = 0o666 & ~umask
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
     ) as f:
         temp_path = Path(f.name)
         f.write(content)
     try:
+        # NamedTemporaryFile creates owner-only (0600) files; media servers running
+        # as another user must still be able to read the subtitles
+        os.chmod(temp_path, mode)
         os.replace(temp_path, path)
     except OSError:
         temp_path.unlink(missing_ok=True)
@@ -1149,7 +1201,7 @@ def embed_subtitles_into_container(
     - MP4 / M4V / MOV containers use '-c:s mov_text'
     - WebM containers use '-c:s webvtt'
     - Unsupported formats (.avi, .flv, .wmv, etc.) are skipped with a warning.
-    - FFmpeg failures and timeouts raise RuntimeError after removing any partial output.
+    - FFmpeg failures and timeouts raise RuntimeError; output_path is only written on success.
     """
     ensure_ffmpeg()
 
@@ -1214,24 +1266,30 @@ def embed_subtitles_into_container(
     if language:
         lang_tag = WHISPER_LANGUAGES.get(normalize_language_code(language), (None, language))[1]
         cmd.extend(["-metadata:s:s:0", f"language={lang_tag}"])
-    cmd.append(str(output_path.resolve()))
+    # Write to a hidden temp file (same extension, so FFmpeg picks the same container) and
+    # rename on success: an interrupted run never leaves a truncated video at output_path
+    # that later runs would treat as done, and a failure never deletes a previous good file
+    temp_output = output_path.resolve().parent / f".{output_path.stem}.partial{output_path.suffix}"
+    cmd.append(str(temp_output))
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired as e:
-        output_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"FFmpeg timed out while embedding subtitles into '{output_path.name}' "
-            "(generated subtitle file(s) are preserved)."
-        ) from e
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(
+                f"FFmpeg timed out while embedding subtitles into '{output_path.name}' "
+                "(generated subtitle file(s) are preserved)."
+            ) from e
 
-    if proc.returncode != 0:
-        output_path.unlink(missing_ok=True)
-        err = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
-        raise RuntimeError(
-            f"Failed to embed subtitles into '{output_path.name}': {err} "
-            "(generated subtitle file(s) are preserved)."
-        )
+        if proc.returncode != 0:
+            err = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
+            raise RuntimeError(
+                f"Failed to embed subtitles into '{output_path.name}': {err} "
+                "(generated subtitle file(s) are preserved)."
+            )
+        os.replace(temp_output, output_path)
+    finally:
+        temp_output.unlink(missing_ok=True)
 
     logger.info(f"Successfully embedded subtitles into: {output_path}")
     return output_path
@@ -1377,7 +1435,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--api-url",
         type=str,
         default=None,
-        help="URL of remote faster-whisper server (e.g. 'http://whisper.example.com:8082' or 'http://whisper.example.com:8082/v1'). "
+        help="URL of a remote OpenAI-compatible speech-to-text server (e.g. 'http://gpu-server:8000' or 'http://gpu-server:8000/v1'). "
              "If specified, offloads inference to the remote server instead of executing locally.",
     )
     parser.add_argument(
@@ -1542,8 +1600,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         try:
             return transcribe_video_file(model=model, **options)
         except Exception as e:
-            # Missing CUDA libraries and GPU out-of-memory errors only surface once inference starts
-            if active_device != "cuda" or not re.search(r"cuda|cublas|cudnn", str(e), re.IGNORECASE):
+            # Missing CUDA libraries and GPU out-of-memory errors only surface once inference starts.
+            # Only inference errors qualify: other messages can contain the video path, which may
+            # itself contain "cuda" (e.g. barracuda.mp4)
+            if (
+                active_device != "cuda"
+                or not isinstance(e, InferenceError)
+                or not re.search(r"cuda|cublas|cudnn", str(e), re.IGNORECASE)
+            ):
                 raise
             logger.warning(
                 f"CUDA failed during transcription ({e}). Reloading the model on CPU for the rest "

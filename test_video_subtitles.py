@@ -391,20 +391,46 @@ class TestDeviceDetection(unittest.TestCase):
         self.assertEqual(compute, "float16")
 
 
+class TestEnvFile(unittest.TestCase):
+    def test_load_env_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env_path = Path(tmp) / ".env"
+            env_path.write_text(
+                "# comment\n"
+                "\n"
+                "VS_TEST_PLAIN=plain\n"
+                "export VS_TEST_EXPORTED = 'quoted value'\n"
+                'VS_TEST_DOUBLE="a=b"\n'
+                "VS_TEST_SHELL=from-file\n"
+                "not a variable\n",
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"VS_TEST_SHELL": "from-shell"}):
+                video_subtitles.load_env_file(env_path)
+                self.assertEqual(os.environ["VS_TEST_PLAIN"], "plain")
+                self.assertEqual(os.environ["VS_TEST_EXPORTED"], "quoted value")
+                self.assertEqual(os.environ["VS_TEST_DOUBLE"], "a=b")
+                self.assertEqual(os.environ["VS_TEST_SHELL"], "from-shell", "Shell must win over .env")
+            self.assertNotIn("VS_TEST_PLAIN", os.environ)
+
+    def test_missing_env_file_is_ignored(self):
+        video_subtitles.load_env_file(Path(tempfile.gettempdir()) / "no-such-dir" / ".env")
+
+
 class TestRemoteAPIAndTranslation(unittest.TestCase):
     def test_normalize_api_url(self):
-        self.assertEqual(normalize_api_url("http://whisper.example.com:8082"), "http://whisper.example.com:8082/v1")
-        self.assertEqual(normalize_api_url("http://whisper.example.com:8082/"), "http://whisper.example.com:8082/v1")
-        self.assertEqual(normalize_api_url("http://whisper.example.com:8082/v1"), "http://whisper.example.com:8082/v1")
-        self.assertEqual(normalize_api_url("http://whisper.example.com:8082/v1/"), "http://whisper.example.com:8082/v1")
+        self.assertEqual(normalize_api_url("http://gpu-server:8000"), "http://gpu-server:8000/v1")
+        self.assertEqual(normalize_api_url("http://gpu-server:8000/"), "http://gpu-server:8000/v1")
+        self.assertEqual(normalize_api_url("http://gpu-server:8000/v1"), "http://gpu-server:8000/v1")
+        self.assertEqual(normalize_api_url("http://gpu-server:8000/v1/"), "http://gpu-server:8000/v1")
 
     @unittest.skipUnless(
-        check_remote_api_health("http://whisper.example.com:8082", timeout=1.0),
-        "Remote Whisper server whisper.example.com:8082 is not reachable",
+        os.environ.get("VIDEO_SUBTITLES_TEST_API_URL"),
+        "Set VIDEO_SUBTITLES_TEST_API_URL to test against a live remote server",
     )
-    def test_remote_ai_jr_connectivity(self):
-        is_healthy = check_remote_api_health("http://whisper.example.com:8082")
-        self.assertTrue(is_healthy, "whisper.example.com:8082 should be reachable and healthy")
+    def test_live_remote_server_is_healthy(self):
+        api_url = os.environ["VIDEO_SUBTITLES_TEST_API_URL"]
+        self.assertTrue(check_remote_api_health(api_url), f"{api_url} should be reachable and healthy")
 
 
 class TestTranscriptionAssembly(unittest.TestCase):
@@ -506,6 +532,26 @@ class TestFormattingEdgeCases(unittest.TestCase):
         words = [WordTiming("Hello", 0.0, 0.5), WordTiming("again", 3.0, 3.5)]
         self.assertEqual(len(chunk_words_into_cues(words)), 2)
 
+    def test_word_cues_do_not_overlap(self):
+        # The 0.1s minimum cue duration would overlap the next word
+        words = [WordTiming("aaaa", 1.0, 1.02), WordTiming("bbbb", 1.03, 2.0)]
+        cues = chunk_words_into_cues(words, max_line_len=5, max_lines=1)
+        self.assertEqual(len(cues), 2)
+        self.assertLessEqual(cues[0].end, cues[1].start)
+
+    def test_out_of_order_words_never_end_before_they_start(self):
+        words = [WordTiming("aaaa", 2.0, 2.5), WordTiming("bbbb", 1.0, 1.5)]
+        cues = chunk_words_into_cues(words, max_line_len=5, max_lines=1)
+        self.assertEqual(len(cues), 2)
+        for cue in cues:
+            self.assertGreaterEqual(cue.end, cue.start)
+
+    def test_segment_text_cues_never_overlap(self):
+        cues = chunk_segment_text_into_cues(0.0, 0.05, "alpha beta gamma", max_line_len=5, max_lines=1)
+        self.assertEqual(len(cues), 3)
+        for prev_cue, next_cue in zip(cues, cues[1:]):
+            self.assertLessEqual(prev_cue.end, next_cue.start)
+
     def test_empty_inputs(self):
         self.assertEqual(chunk_words_into_cues([]), [])
         self.assertEqual(chunk_segment_text_into_cues(0.0, 1.0, "   "), [])
@@ -548,6 +594,34 @@ class TestDiscoveryAndExport(unittest.TestCase):
         self.assertTrue((out_dir / "video.srt").exists())
         self.assertTrue((out_dir / "video.vtt").exists())
         self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["video.srt", "video.vtt"])
+
+    def test_subtitle_files_get_normal_permissions(self):
+        result = video_subtitles.TranscriptionResult(
+            self.temp_dir / "video.mp4", "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+        )
+        umask = os.umask(0o022)
+        try:
+            export_subtitles(result, output_format="srt")
+            srt_path = self.temp_dir / "video.srt"
+            self.assertEqual(srt_path.stat().st_mode & 0o777, 0o644)
+
+            os.chmod(srt_path, 0o640)
+            export_subtitles(result, output_format="srt")
+            self.assertEqual(srt_path.stat().st_mode & 0o777, 0o640, "Existing mode must be kept")
+        finally:
+            os.umask(umask)
+
+    def test_symlinked_subtitle_is_written_through(self):
+        target = self.temp_dir / "real.srt"
+        target.write_text("old", encoding="utf-8")
+        link = self.temp_dir / "video.srt"
+        link.symlink_to(target)
+        result = video_subtitles.TranscriptionResult(
+            self.temp_dir / "video.mp4", "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+        )
+        export_subtitles(result, output_format="srt")
+        self.assertTrue(link.is_symlink())
+        self.assertIn("Hi", target.read_text(encoding="utf-8"))
 
     def test_failed_write_keeps_existing_file(self):
         srt_path = self.temp_dir / "video.srt"
@@ -612,13 +686,23 @@ class TestFFmpegErrorPaths(unittest.TestCase):
         )
 
         out_path = self.temp_dir / "timeout.mp4"
-        out_path.write_text("partial", encoding="utf-8")
-        with mock.patch.object(
-            video_subtitles.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 1)
-        ):
+        out_path.write_text("previous good file", encoding="utf-8")
+
+        def slow_ffmpeg(cmd, **kwargs):
+            Path(cmd[-1]).write_text("truncated", encoding="utf-8")  # FFmpeg had started writing
+            raise subprocess.TimeoutExpired("ffmpeg", 1)
+
+        with mock.patch.object(video_subtitles.subprocess, "run", side_effect=slow_ffmpeg) as fake_run:
             with self.assertRaises(RuntimeError):
                 embed_subtitles_into_container(vid_path, srt_path, output_path=out_path)
-        self.assertFalse(out_path.exists())
+        self.assertEqual(out_path.read_text(encoding="utf-8"), "previous good file")
+        written_to = Path(fake_run.call_args[0][0][-1])
+        self.assertNotEqual(written_to, out_path.resolve(), "FFmpeg must not write to the final path")
+        self.assertTrue(written_to.name.startswith("."), "Temp output must be hidden from discovery")
+        self.assertEqual(
+            sorted(p.name for p in self.temp_dir.iterdir()),
+            ["base.mp4", "base_subtitled.mp4", "subs.srt", "timeout.mp4"],
+        )
 
 
 class TestModelLoadingFallbacks(unittest.TestCase):
@@ -780,6 +864,22 @@ class TestTranscriptionPaths(unittest.TestCase):
         ):
             result = transcribe_video_file(self.vid_path, api_url="http://host:1", task="translate")
         self.assertEqual(result.language, "en")
+
+    def test_inference_errors_are_wrapped(self):
+        info = SimpleNamespace(duration=1.0, language="en", language_probability=1.0)
+
+        def failing_segments():
+            raise RuntimeError("CUDA failed with error out of memory")
+            yield
+
+        load_error = mock.Mock()
+        load_error.transcribe.side_effect = RuntimeError("cuDNN failed")
+        lazy_error = mock.Mock()
+        lazy_error.transcribe.return_value = (failing_segments(), info)
+        for fake_model in (load_error, lazy_error):
+            with self.subTest(model=fake_model):
+                with self.assertRaises(video_subtitles.InferenceError):
+                    transcribe_video_file(self.vid_path, model=fake_model, show_progress=False)
 
     def test_local_with_progress_bar(self):
         segment = SimpleNamespace(
@@ -975,7 +1075,7 @@ class TestCudaFallbackDuringTranscription(unittest.TestCase):
 
     def test_cuda_error_switches_to_cpu_once(self):
         code, fake_load, fake_transcribe, cpu_model = self.run_with(
-            RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+            video_subtitles.InferenceError("Library libcublas.so.12 is not found or cannot be loaded")
         )
         self.assertEqual(code, 0)
         self.assertEqual(fake_load.call_count, 2)
@@ -983,6 +1083,27 @@ class TestCudaFallbackDuringTranscription(unittest.TestCase):
         # One failed GPU attempt, one CPU retry, then the second file on CPU
         self.assertEqual(fake_transcribe.call_count, 3)
         self.assertIs(fake_transcribe.call_args[1]["model"], cpu_model)
+
+    def test_file_name_containing_cuda_does_not_switch_to_cpu(self):
+        code, fake_load, _, _ = self.run_with(
+            RuntimeError("Failed to extract audio track from 'barracuda.mp4': moov atom not found")
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(fake_load.call_count, 1)
+
+    def test_cpu_run_does_not_reload(self):
+        cpu_model = object()
+
+        def fake_transcribe(video_path, model, **kwargs):
+            raise video_subtitles.InferenceError("CUDA driver version is insufficient")
+
+        with mock.patch.object(
+            video_subtitles, "load_whisper_model", return_value=(cpu_model, "cpu", "int8")
+        ) as fake_load, mock.patch.object(
+            video_subtitles, "transcribe_video_file", side_effect=fake_transcribe
+        ):
+            self.assertEqual(main([str(self.temp_dir)]), 1)
+        self.assertEqual(fake_load.call_count, 1)
 
     def test_other_errors_do_not_switch_to_cpu(self):
         code, fake_load, fake_transcribe, _ = self.run_with(RuntimeError("Failed to extract audio track"))
@@ -1051,6 +1172,34 @@ class TestOpenAIStyleResponses(unittest.TestCase):
         self.assertEqual([cue.text for cue in result.cues], ["Hello everyone, this is a test."])
         self.assertEqual(result.language, "en")
         self.assertAlmostEqual(result.cues[0].start, 0.0)
+
+    def test_cjk_words_are_joined_without_spaces(self):
+        chars = ["今", "天", "很", "好"]
+        words = [{"word": c, "start": i * 0.3, "end": i * 0.3 + 0.25} for i, c in enumerate(chars)]
+        result = self.transcribe_response(
+            {"segments": [{"start": 0.0, "end": 1.2, "text": "今天很好", "words": words}]}
+        )
+        self.assertEqual(result.cues[0].text, "今天很好")
+
+    def test_word_pieces_follow_segment_text(self):
+        words = [
+            {"word": " Q", "start": 0.0, "end": 0.2},
+            {"word": "&A", "start": 0.2, "end": 0.4},
+            {"word": " time.", "start": 0.4, "end": 0.8},
+        ]
+        result = self.transcribe_response(
+            {"segments": [{"start": 0.0, "end": 0.8, "text": " Q&A time.", "words": words}]}
+        )
+        self.assertEqual(result.cues[0].text, "Q&A time.")
+
+    def test_leading_space_fallback_without_segment_text(self):
+        words = [
+            {"word": " Q", "start": 0.0, "end": 0.2},
+            {"word": "&A", "start": 0.2, "end": 0.4},
+            {"word": " time.", "start": 0.4, "end": 0.8},
+        ]
+        result = self.transcribe_response({"segments": [{"start": 0.0, "end": 0.8, "words": words}]})
+        self.assertEqual(result.cues[0].text, "Q&A time.")
 
     def test_top_level_words_replace_segments_without_words(self):
         words = [{"word": "Bonjour", "start": 0.0, "end": 0.4}, {"word": "tous", "start": 3.0, "end": 3.4}]

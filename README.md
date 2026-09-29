@@ -14,6 +14,7 @@ A standalone, production-ready Python CLI tool that extracts audio from video fi
   - Standard SRT numbering and timecode format (`00:00:00,000 --> 00:00:00,000`).
   - Standard WebVTT format (`WEBVTT` header, `00:00:00.000 --> 00:00:00.000`).
   - **Broadcast-standard line wrapping:** Subtitles never exceed **2 lines** or **~42 characters per line**, with balanced line lengths and natural punctuation breaks.
+- **Remote Inference (Optional):** `--api-url` sends the audio to any server that implements the OpenAI speech-to-text API (`/v1/audio/transcriptions`), for example a GPU box on your network running speaches (formerly faster-whisper-server). Other servers with this endpoint, such as vLLM or LocalAI, should also work but are untested. Ollama does not provide this endpoint.
 - **Container Soft-Embedding:** `--embed` flag soft-embeds generated subtitles directly into an output MKV (`-c:s srt`) or MP4 (`-c:s mov_text`) container using stream copy without re-encoding video/audio tracks.
 - **Interactive Progress Bar:** Visual progress tracking via `tqdm` indicating processed audio duration in seconds, transcription speed, and active text snippet.
 
@@ -42,7 +43,12 @@ source .venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
+
+# Optional: local settings (API key, test server URL)
+cp .env.example .env
 ```
+
+The script reads `.env` from its own folder. Variables already set in your shell take priority.
 
 ---
 
@@ -86,8 +92,8 @@ usage: video_subtitles.py [-h]
 | `--overwrite` | Reprocess videos whose requested outputs already exist. Without it, those videos are skipped. If only the embedded video is missing, the existing subtitle files (including hand edits) are embedded without transcribing again. | `False` |
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
-| `--api-url` | URL of remote faster-whisper server (e.g. `http://whisper.example.com:8082`) | `None` (local) |
-| `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer the `VIDEO_SUBTITLES_API_KEY` environment variable, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
+| `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
+| `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
 | `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
 | `--max-line-len` | Maximum characters per subtitle line | `42` |
 | `--max-lines` | Maximum lines per subtitle cue | `2` |
@@ -101,11 +107,11 @@ usage: video_subtitles.py [-h]
 
 ## Examples
 
-### 1. French to English Translation via `whisper.example.com` (Remote RTX 3090)
+### 1. French to English Translation on a Remote GPU Server
 Translate French speech directly into English subtitles and soft-embed into the MP4 container:
 ```bash
 python video_subtitles.py french_film.mp4 \
-  --api-url http://whisper.example.com:8082 \
+  --api-url http://gpu-server:8000 \
   --task translate \
   --language fr \
   --output-format both \
@@ -116,7 +122,7 @@ python video_subtitles.py french_film.mp4 \
 Translate an entire folder of French videos into English subtitles using the remote server:
 ```bash
 python video_subtitles.py /path/to/french_videos/ \
-  --api-url http://whisper.example.com:8082 \
+  --api-url http://gpu-server:8000 \
   --task translate \
   --language fr \
   --output-format srt
@@ -165,13 +171,21 @@ This tests:
 3. Spoken audio video testing word-level alignment, line wrapping (<= 2 lines, <= 42 chars/line), and MP4 container soft-embedding.
 4. Batch directory processing across multiple files.
 5. Temp file cleanup verification.
-6. French to English translation (via live `whisper.example.com:8082` when reachable, or local model fallback).
+6. French to English translation, on a remote server when `VIDEO_SUBTITLES_TEST_API_URL` is set and reachable, otherwise with the local model.
 
 ### Run Unit Tests
 ```bash
 python -m unittest test_video_subtitles.py -v
 ```
-All 81 unit tests (97% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, and CLI validation.
+All 94 unit tests (97% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, and CLI validation.
+
+To also test against a live remote server, set `VIDEO_SUBTITLES_TEST_API_URL` in `.env` (or export it in your shell):
+
+```bash
+VIDEO_SUBTITLES_TEST_API_URL=http://gpu-server:8000
+```
+
+Both the unit tests and `verify_video_subtitles.py` use this variable. Without it, the remote tests are skipped.
 
 ---
 

@@ -13,6 +13,10 @@ import subprocess
 import sys
 import tempfile
 
+from video_subtitles import load_env_file
+
+load_env_file()  # picks up VIDEO_SUBTITLES_TEST_API_URL from .env
+
 SRT_TIMECODE_REGEX = re.compile(r"^\d{2}:\d{2}:\d{2},\d{3} --> \d{2}:\d{2}:\d{2},\d{3}$")
 VTT_TIMECODE_REGEX = re.compile(r"^\d{2}:\d{2}:\d{2}\.\d{3} --> \d{2}:\d{2}:\d{2}\.\d{3}$")
 
@@ -280,7 +284,7 @@ def main() -> int:
         assert (batch_dir / "video2.srt").exists(), "Batch video 2 SRT missing"
         print("✓ Batch mode verified: processed all videos in directory.")
 
-        # 5. French to English translation test (both remote whisper.example.com and local)
+        # 5. French to English translation test (remote server if configured, otherwise local)
         log_step("5. French to English Translation Verification")
         french_video = temp_dir / "french_test.mp4"
         say_bin = shutil.which("say")
@@ -299,23 +303,26 @@ def main() -> int:
             if aiff_f.exists():
                 aiff_f.unlink()
 
-            # Test remote on whisper.example.com if reachable
-            import urllib.request
-            ai_jr_reachable = False
-            try:
-                with urllib.request.urlopen("http://whisper.example.com:8082/health", timeout=2.0) as resp:
-                    ai_jr_reachable = (resp.status == 200)
-            except Exception:
-                ai_jr_reachable = False
+            # Test a remote server if VIDEO_SUBTITLES_TEST_API_URL is set and reachable
+            api_url = os.environ.get("VIDEO_SUBTITLES_TEST_API_URL")
+            remote_reachable = False
+            if api_url:
+                import urllib.request
+                health_url = api_url.rstrip("/").removesuffix("/v1") + "/health"
+                try:
+                    with urllib.request.urlopen(health_url, timeout=2.0) as resp:
+                        remote_reachable = (resp.status == 200)
+                except Exception:
+                    remote_reachable = False
 
-            if ai_jr_reachable:
-                print("whisper.example.com:8082 is reachable! Testing remote French -> English translation...")
+            if remote_reachable:
+                print(f"{api_url} is reachable! Testing remote French -> English translation...")
                 cmd_remote = [
                     py_bin,
                     str(script_path),
                     str(french_video),
                     "--api-url",
-                    "http://whisper.example.com:8082",
+                    api_url,
                     "--task",
                     "translate",
                     "--language",
@@ -327,10 +334,11 @@ def main() -> int:
                 run_cmd(cmd_remote)
                 validate_srt_formatting(temp_dir / "french_test.srt", max_line_len=42, max_lines=2)
                 validate_vtt_formatting(temp_dir / "french_test.vtt", max_line_len=42, max_lines=2)
-                print("✓ Remote translation via whisper.example.com successfully verified.")
+                print(f"✓ Remote translation via {api_url} successfully verified.")
                 print(f"Sample Translated SRT:\n{(temp_dir / 'french_test.srt').read_text()}")
             else:
-                print("whisper.example.com:8082 is not currently reachable; testing local French -> English translation...")
+                reason = "is not reachable" if api_url else "is not set"
+                print(f"VIDEO_SUBTITLES_TEST_API_URL {reason}; testing local French -> English translation...")
                 cmd_local = [
                     py_bin,
                     str(script_path),
