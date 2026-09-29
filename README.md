@@ -9,7 +9,7 @@ A standalone, production-ready Python CLI tool that extracts audio from video fi
 - **High-Performance Whisper Inference:** Uses `faster-whisper` (CTranslate2) for 4x faster execution and lower memory usage compared to vanilla Whisper.
 - **Audio Extraction:** Direct demuxing of primary audio into a 16kHz mono PCM WAV temporary stream via FFmpeg, with automatic cleanup via context managers.
 - **Batch Processing:** Pass either a single video file or an entire directory of videos. In batch mode, the Whisper model is loaded once into memory and reused across all files.
-- **Automatic Device & Quantization Selection:** Automatically detects CUDA GPU availability. Falls back from `float16` to `int8` or `float32` if half-precision is not supported, and falls back to CPU if CUDA fails.
+- **Automatic Device & Quantization Selection:** Automatically detects CUDA GPU availability. Falls back from `float16` to `int8` or `float32` if half-precision is not supported, and falls back to CPU if CUDA fails, at model load or during transcription.
 - **Strict Formatting & Chunking:**
   - Standard SRT numbering and timecode format (`00:00:00,000 --> 00:00:00,000`).
   - Standard WebVTT format (`WEBVTT` header, `00:00:00.000 --> 00:00:00.000`).
@@ -56,6 +56,7 @@ usage: video_subtitles.py [-h]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
                           [--embed]
+                          [--overwrite]
                           [--language LANGUAGE]
                           [--max-line-len MAX_LINE_LEN]
                           [--max-lines MAX_LINES]
@@ -63,6 +64,9 @@ usage: video_subtitles.py [-h]
                           [--temperature TEMPERATURE]
                           [--no-vad]
                           [--no-word-timestamps]
+                          [--api-url API_URL]
+                          [--api-timeout API_TIMEOUT]
+                          [--task {transcribe,translate}]
                           [--verbose]
                           input
 ```
@@ -76,8 +80,9 @@ usage: video_subtitles.py [-h]
 | `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |
 | `--output-format` | Subtitle format to generate (`srt`, `vtt`, `both`) | `srt` |
-| `--output-dir`, `-o` | Output directory for subtitles and embedded videos | Same directory as input |
-| `--embed` | Soft-embed subtitles directly back into container (MP4, MKV, WebM) | `False` |
+| `--output-dir`, `-o` | Output directory for subtitles and embedded videos. In batch mode, the input folder structure is mirrored inside it. | Same directory as input |
+| `--embed` | Soft-embed subtitles directly back into container (MP4, MKV, WebM). Existing subtitle tracks in the source are not copied to the new file. If embedding fails, the file counts as failed (exit code 1), but the subtitle files are kept. | `False` |
+| `--overwrite` | Reprocess videos whose requested outputs already exist. Without it, those videos are skipped. If only the embedded video is missing, the existing subtitle files (including hand edits) are embedded without transcribing again. | `False` |
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
 | `--api-url` | URL of remote faster-whisper server (e.g. `http://whisper.example.com:8082`) | `None` (local) |
@@ -164,11 +169,11 @@ This tests:
 ```bash
 python -m unittest test_video_subtitles.py -v
 ```
-All 22 unit tests verify timecode formatting, word chunking, text wrapping, MP4/MKV/WebM container embedding, collision guards, and directory filtering.
+All 72 unit tests (96% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, and CLI validation.
 
 ---
 
 ## Code Quality & Technical Debt
 
-This codebase was audited by `atcr` (10 heterogeneous review agents) and an independent adversarial code review. All **CRITICAL** and **HIGH** severity issues have been remediated in code. All deferred **MEDIUM** and **LOW** improvements are cataloged in [`TECH_DEBT.md`](./TECH_DEBT.md).
+This codebase was audited by `atcr` (10 heterogeneous review agents) and an independent adversarial code review. All **CRITICAL** and **HIGH** severity issues have been remediated in code. Deferred **MEDIUM** and **LOW** improvements are tracked separately.
 

@@ -25,6 +25,7 @@ wheels/
 
 # Testing & temporary files
 .pytest_cache/
+.coverage
 *.wav
 *.mp4
 *.mkv
@@ -33,6 +34,6 @@ wheels/
 *.aiff
 !examples/
 
-# ATCR runtime data
-.atcr/*
-!.atcr/config.yaml
+# Local review data and notes
+.atcr/
+TECH_DEBT.md

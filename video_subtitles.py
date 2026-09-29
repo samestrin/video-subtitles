@@ -7,6 +7,7 @@ generate accurate SRT/VTT subtitle files using local Whisper inference (faster-w
 import argparse
 import contextlib
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -58,6 +59,15 @@ VIDEO_EXTENSIONS = {
     ".ogv",
 }
 
+# Container-compliant subtitle codec for soft-embedding
+EMBED_SUBTITLE_CODECS = {
+    ".mp4": "mov_text",
+    ".m4v": "mov_text",
+    ".mov": "mov_text",
+    ".mkv": "srt",
+    ".webm": "webvtt",
+}
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
@@ -67,13 +77,15 @@ logger = logging.getLogger("video_subtitles")
 
 
 def _safe_float(val, default: float = 0.0) -> float:
-    """Safely converts a value to float with a fallback default."""
+    """Safely converts a value to a finite float with a fallback default."""
     if val is None:
         return default
     try:
-        return float(val)
+        result = float(val)
     except (ValueError, TypeError):
         return default
+    # Remote JSON may carry NaN/Infinity, which would crash timecode formatting
+    return result if math.isfinite(result) else default
 
 
 class SubtitleCue:
@@ -146,7 +158,7 @@ def ensure_ffmpeg() -> None:
 # ----------------------------------------------------------------------
 
 @contextlib.contextmanager
-def extract_audio_track(video_path: Path) -> Generator[Path, None, None]:
+def extract_audio_track(video_path: Path, timeout: float = 600.0) -> Generator[Path, None, None]:
     """
     Extracts the primary audio track from video_path into a temporary 16kHz mono WAV file.
     Cleans up the temporary audio file automatically via context manager.
@@ -178,7 +190,7 @@ def extract_audio_track(video_path: Path) -> Generator[Path, None, None]:
             str(temp_wav),
         ]
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600.0)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         except subprocess.TimeoutExpired as e:
             raise RuntimeError(
                 f"FFmpeg timed out extracting audio from '{video_path.name}'."
@@ -245,9 +257,7 @@ def join_words_clean(words: Sequence[str]) -> str:
         if not w_str:
             continue
         # Attach trailing punctuation or contraction suffix to previous word
-        if result and re.match(r"^([,.:;!?'’\)\}\]>%]|-(?!\w)|--)", w_str):
-            result[-1] = result[-1] + w_str
-        elif result and result[-1].endswith(("'", "’")) and re.match(r"^[a-zA-Z]+$", w_str):
+        if result and re.match(r"^([,.:;!?\)\}\]>%]|-(?!\w)|--|['’](s|t|d|m|re|ve|ll)\b)", w_str, re.IGNORECASE):
             result[-1] = result[-1] + w_str
         else:
             result.append(w_str)
@@ -383,7 +393,7 @@ def chunk_words_into_cues(
             c_end = max(c_start + 0.1, current_words[-1].end)
             if cues and c_start < cues[-1].end:
                 # Clamp previous cue end time to prevent non-monotonic overlaps
-                cues[-1].end = c_start
+                cues[-1].end = max(cues[-1].start, c_start)
             cues.append(
                 SubtitleCue(
                     index=start_index + len(cues),
@@ -482,7 +492,7 @@ def chunk_segment_text_into_cues(
             c_start = curr_start
             c_end = max(c_start + 0.1, curr_end)
             if cues and c_start < cues[-1].end:
-                cues[-1].end = c_start
+                cues[-1].end = max(cues[-1].start, c_start)
             cues.append(
                 SubtitleCue(
                     index=start_index + len(cues),
@@ -570,6 +580,9 @@ def load_whisper_model(
             logger.info(f"Model '{model_size}' successfully initialized on {target_device} ({ct}).")
             return model, target_device, ct
         except ValueError as e:
+            # Other ValueErrors (e.g. an invalid model name) will not be fixed by a fallback
+            if "compute type" not in str(e):
+                raise
             last_error = e
             logger.warning(
                 f"Compute type '{ct}' is not supported on {target_device}: {e}. Trying fallback..."
@@ -724,7 +737,7 @@ def transcribe_video_file(
     action_label = "Translation (to English)" if task == "translate" else "Transcription"
     logger.info(f"Processing audio track for '{video_path.name}' [{action_label}]...")
 
-    with extract_audio_track(video_path) as wav_path:
+    with extract_audio_track(video_path, timeout=api_timeout) as wav_path:
         raw_segments = []
         duration = 0.0
         detected_lang = language or "und"
@@ -841,6 +854,17 @@ def transcribe_video_file(
                     1.0,
                 )
                 if w_text and str(w_text).strip():
+                    # Whisper marks word boundaries with a leading space; a token
+                    # without one continues the previous word (e.g. ' Q' + '&A')
+                    if word_objs and not str(w_text)[0].isspace():
+                        prev = word_objs[-1]
+                        word_objs[-1] = WordTiming(
+                            prev.word + str(w_text).strip(),
+                            prev.start,
+                            w_end,
+                            min(prev.probability, w_prob),
+                        )
+                        continue
                     word_objs.append(
                         WordTiming(str(w_text), w_start, w_end, w_prob)
                     )
@@ -872,6 +896,11 @@ def transcribe_video_file(
     for idx, cue in enumerate(all_cues, start=1):
         cue.index = idx
 
+    # Segments are chunked independently, so clamp overlaps across segment boundaries
+    for prev_cue, next_cue in zip(all_cues, all_cues[1:]):
+        if prev_cue.end > next_cue.start:
+            prev_cue.end = max(prev_cue.start, next_cue.start)
+
     logger.info(
         f"Processing complete: generated {len(all_cues)} subtitle cue(s) for '{video_path.name}'."
     )
@@ -901,12 +930,28 @@ def render_srt(cues: Sequence[SubtitleCue]) -> str:
 
 def render_vtt(cues: Sequence[SubtitleCue]) -> str:
     """Formats subtitle cues into standard WebVTT format."""
-    blocks: List[str] = ["WEBVTT\n"]
+    blocks: List[str] = []
     for cue in cues:
         start_tc = format_timestamp(cue.start, decimal_sep=".")
         end_tc = format_timestamp(cue.end, decimal_sep=".")
-        blocks.append(f"{cue.index}\n{start_tc} --> {end_tc}\n{cue.text}")
-    return "\n\n".join(blocks) + "\n"
+        # WebVTT cue text treats '&' and '<' as markup, so they must be escaped
+        text = cue.text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        blocks.append(f"{cue.index}\n{start_tc} --> {end_tc}\n{text}")
+    return "WEBVTT\n\n" + ("\n\n".join(blocks) + "\n" if blocks else "")
+
+
+def _write_text_atomic(path: Path, content: str) -> None:
+    """Writes content via a temp file and rename, so a crash never leaves a partial file behind."""
+    with tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    ) as f:
+        temp_path = Path(f.name)
+        f.write(content)
+    try:
+        os.replace(temp_path, path)
+    except OSError:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 def export_subtitles(
@@ -930,14 +975,14 @@ def export_subtitles(
     if write_srt:
         srt_path = target_dir / f"{base_name}.srt"
         srt_content = render_srt(result.cues)
-        srt_path.write_text(srt_content, encoding="utf-8")
+        _write_text_atomic(srt_path, srt_content)
         exported_files["srt"] = srt_path
         logger.info(f"Saved SRT: {srt_path}")
 
     if write_vtt:
         vtt_path = target_dir / f"{base_name}.vtt"
         vtt_content = render_vtt(result.cues)
-        vtt_path.write_text(vtt_content, encoding="utf-8")
+        _write_text_atomic(vtt_path, vtt_content)
         exported_files["vtt"] = vtt_path
         logger.info(f"Saved VTT: {vtt_path}")
 
@@ -961,6 +1006,7 @@ def embed_subtitles_into_container(
     - MP4 / M4V / MOV containers use '-c:s mov_text'
     - WebM containers use '-c:s webvtt'
     - Unsupported formats (.avi, .flv, .wmv, etc.) are skipped with a warning.
+    - FFmpeg failures and timeouts raise RuntimeError after removing any partial output.
     """
     ensure_ffmpeg()
 
@@ -987,13 +1033,8 @@ def embed_subtitles_into_container(
 
     # Determine container-compliant subtitle codec
     ext = output_path.suffix.lower()
-    if ext in (".mp4", ".m4v", ".mov"):
-        sub_codec = "mov_text"
-    elif ext == ".mkv":
-        sub_codec = "srt"
-    elif ext == ".webm":
-        sub_codec = "webvtt"
-    else:
+    sub_codec = EMBED_SUBTITLE_CODECS.get(ext)
+    if sub_codec is None:
         logger.warning(
             f"Soft-embedding subtitles is not supported for container format '{ext}'. "
             "Skipping embedding (generated subtitle file(s) are preserved)."
@@ -1033,20 +1074,20 @@ def embed_subtitles_into_container(
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        logger.warning(
-            f"FFmpeg timed out while embedding subtitles into '{output_path.name}'. "
-            "Skipping container embedding (generated subtitle file(s) are preserved)."
-        )
-        return None
+    except subprocess.TimeoutExpired as e:
+        output_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"FFmpeg timed out while embedding subtitles into '{output_path.name}' "
+            "(generated subtitle file(s) are preserved)."
+        ) from e
 
     if proc.returncode != 0:
+        output_path.unlink(missing_ok=True)
         err = proc.stderr.strip() or f"FFmpeg exited with code {proc.returncode}"
-        logger.warning(
-            f"Failed to embed subtitles into '{output_path.name}': {err}. "
-            "Skipping container embedding (generated subtitle file(s) are preserved)."
+        raise RuntimeError(
+            f"Failed to embed subtitles into '{output_path.name}': {err} "
+            "(generated subtitle file(s) are preserved)."
         )
-        return None
 
     logger.info(f"Successfully embedded subtitles into: {output_path}")
     return output_path
@@ -1141,6 +1182,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Soft-embed the generated subtitle track directly back into an output video container using FFmpeg copy.",
     )
     parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        default=False,
+        help="Reprocess videos whose requested outputs already exist (by default they are skipped).",
+    )
+    parser.add_argument(
         "--language",
         type=str,
         default=None,
@@ -1221,6 +1268,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.verbose:
         logger.setLevel(logging.DEBUG)
 
+    for name, value in (
+        ("--max-line-len", args.max_line_len),
+        ("--max-lines", args.max_lines),
+        ("--beam-size", args.beam_size),
+    ):
+        if value < 1:
+            parser.error(f"{name} must be at least 1 (got {value}).")
+    if args.api_timeout <= 0:
+        parser.error(f"--api-timeout must be greater than 0 (got {args.api_timeout}).")
+
     # 1. System prerequisites check
     try:
         ensure_ffmpeg()
@@ -1244,6 +1301,43 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     logger.info(f"Discovered {len(video_files)} video file(s) to process.")
 
+    def output_dir_for(video_path: Path) -> Optional[Path]:
+        # Mirror the input tree under --output-dir so same-named videos in different folders don't collide
+        if args.output_dir is None:
+            return None
+        if args.input.is_dir():
+            return args.output_dir / video_path.parent.relative_to(args.input)
+        return args.output_dir
+
+    subtitle_formats = ["srt", "vtt"] if args.output_format == "both" else [args.output_format]
+
+    def planned_outputs(video_path: Path) -> Tuple[dict[str, Path], Optional[Path]]:
+        target_dir = output_dir_for(video_path) or video_path.parent
+        sub_paths = {fmt: target_dir / f"{video_path.stem}.{fmt}" for fmt in subtitle_formats}
+        embed_path = None
+        if args.embed and video_path.suffix.lower() in EMBED_SUBTITLE_CODECS:
+            embed_path = target_dir / f"{video_path.stem}_subtitled{video_path.suffix}"
+        return sub_paths, embed_path
+
+    # Snapshot existing outputs before the run, so files written during this run
+    # (e.g. by a same-named video) are not mistaken for earlier results
+    pre_existing: set[Path] = set()
+    for vp in video_files:
+        vp_subs, vp_embed = planned_outputs(vp)
+        pre_existing.update(
+            path for path in [*vp_subs.values(), vp_embed] if path is not None and path.exists()
+        )
+
+    outputs_by_name: dict[Tuple[Path, str], List[str]] = {}
+    for vp in video_files:
+        outputs_by_name.setdefault((output_dir_for(vp) or vp.parent, vp.stem), []).append(vp.name)
+    for (out_dir, stem), names in outputs_by_name.items():
+        if len(names) > 1:
+            logger.warning(
+                f"{', '.join(names)} share the output name '{stem}' in '{out_dir}'. "
+                "Later files will overwrite earlier subtitles."
+            )
+
     # 3. Resolve model and initialize engine (Local vs Remote API)
     if args.model is not None:
         model_size = args.model
@@ -1251,6 +1345,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         model_size = "large-v3" if args.api_url else "medium"
 
     model = None
+    active_device: Optional[str] = None
     if args.api_url:
         logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
         if not check_remote_api_health(args.api_url):
@@ -1275,66 +1370,85 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 1
 
     # 4. Process each video file
+    def transcribe(video_path: Path) -> TranscriptionResult:
+        nonlocal model, active_device
+        options = dict(
+            video_path=video_path,
+            api_url=args.api_url,
+            task=args.task,
+            language=args.language,
+            vad_filter=not args.no_vad,
+            word_timestamps=not args.no_word_timestamps,
+            beam_size=args.beam_size,
+            temperature=args.temperature,
+            max_line_len=args.max_line_len,
+            max_lines=args.max_lines,
+            show_progress=True,
+            remote_model=model_size,
+            api_timeout=args.api_timeout,
+        )
+        try:
+            return transcribe_video_file(model=model, **options)
+        except Exception as e:
+            # Missing CUDA libraries and GPU out-of-memory errors only surface once inference starts
+            if active_device != "cuda" or not re.search(r"cuda|cublas|cudnn", str(e), re.IGNORECASE):
+                raise
+            logger.warning(
+                f"CUDA failed during transcription ({e}). Reloading the model on CPU for the rest "
+                "of this run. CPU inference is much slower."
+            )
+            model, active_device, _ = load_whisper_model(model_size=model_size, device="cpu")
+            return transcribe_video_file(model=model, **options)
+
     successful_count = 0
+    skipped_count = 0
     start_time = time.time()
 
     for idx, video_path in enumerate(video_files, start=1):
         action_name = "Translating" if args.task == "translate" else "Transcribing"
         logger.info(f"\n[{idx}/{len(video_files)}] {action_name} '{video_path.name}'...")
         try:
-            result = transcribe_video_file(
-                video_path=video_path,
-                model=model,
-                api_url=args.api_url,
-                task=args.task,
-                language=args.language,
-                vad_filter=not args.no_vad,
-                word_timestamps=not args.no_word_timestamps,
-                beam_size=args.beam_size,
-                temperature=args.temperature,
-                max_line_len=args.max_line_len,
-                max_lines=args.max_lines,
-                show_progress=True,
-                remote_model=model_size,
-                api_timeout=args.api_timeout,
+            sub_paths, embed_path = planned_outputs(video_path)
+            # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
+            missing_formats = [
+                fmt for fmt, path in sub_paths.items() if args.overwrite or path not in pre_existing
+            ]
+            needs_embed = args.embed and (
+                embed_path is None or args.overwrite or embed_path not in pre_existing
             )
 
-            # Export SRT and/or VTT
-            saved_subs = export_subtitles(
-                result=result,
-                output_format=args.output_format,
-                output_dir=args.output_dir,
-            )
+            if not missing_formats and not needs_embed:
+                logger.info(
+                    f"Skipping '{video_path.name}': outputs already exist (use --overwrite to reprocess)."
+                )
+                skipped_count += 1
+                continue
 
-            # Soft-embed if requested
-            if args.embed:
-                embed_src = saved_subs.get("srt") or saved_subs.get("vtt")
-                temp_created = False
-                if not embed_src:
-                    # If neither was written, generate a temp SRT for embedding
-                    target_dir = args.output_dir or video_path.parent
-                    embed_src = target_dir / f"{video_path.stem}.srt"
-                    embed_src.write_text(render_srt(result.cues), encoding="utf-8")
-                    temp_created = True
-
-                out_vid_path = None
-                if args.output_dir:
-                    out_vid_path = args.output_dir / f"{video_path.stem}_subtitled{video_path.suffix}"
-
-                try:
-                    embed_subtitles_into_container(
-                        video_path=video_path,
-                        subtitle_path=embed_src,
-                        output_path=out_vid_path,
-                        language=result.language,
-                        timeout=args.api_timeout,
+            if missing_formats:
+                result = transcribe(video_path)
+                for fmt in missing_formats:
+                    export_subtitles(
+                        result=result,
+                        output_format=fmt,
+                        output_dir=output_dir_for(video_path),
                     )
-                finally:
-                    if temp_created and embed_src and embed_src.exists():
-                        try:
-                            embed_src.unlink()
-                        except OSError:
-                            pass
+                sub_language = result.language
+            else:
+                logger.info(f"Reusing existing subtitle file(s) for '{video_path.name}'.")
+                sub_language = "en" if args.task == "translate" else args.language
+
+            kept = [path.name for fmt, path in sub_paths.items() if fmt not in missing_formats]
+            if kept and missing_formats:
+                logger.info(f"Kept existing {', '.join(kept)} (use --overwrite to regenerate).")
+
+            if needs_embed:
+                embed_subtitles_into_container(
+                    video_path=video_path,
+                    subtitle_path=sub_paths.get("srt") or sub_paths["vtt"],
+                    output_path=embed_path,
+                    language=sub_language,
+                    timeout=args.api_timeout,
+                )
 
             successful_count += 1
         except Exception as e:
@@ -1342,9 +1456,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     elapsed = time.time() - start_time
     logger.info(
-        f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s) in {elapsed:.1f}s."
+        f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s)"
+        + (f", skipped {skipped_count} already done" if skipped_count else "")
+        + f" in {elapsed:.1f}s."
     )
-    return 0 if successful_count == len(video_files) else 1
+    return 0 if successful_count + skipped_count == len(video_files) else 1
 
 
 if __name__ == "__main__":

@@ -8,8 +8,12 @@ import re
 import shutil
 import subprocess
 import tempfile
+import httpx
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
+import video_subtitles
 from video_subtitles import (
     SubtitleCue,
     WordTiming,
@@ -21,15 +25,45 @@ from video_subtitles import (
     detect_device_and_compute_type,
     discover_video_files,
     embed_subtitles_into_container,
+    export_subtitles,
     extract_audio_track,
     format_cue_lines,
     format_timestamp,
     join_words_clean,
+    load_whisper_model,
+    main,
     normalize_api_url,
     render_srt,
     render_vtt,
+    request_remote_inference,
     split_long_word,
+    transcribe_video_file,
 )
+
+
+def make_test_video(path: Path) -> None:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=1:size=160x120:rate=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+    )
 
 
 class TestTimecodeFormatting(unittest.TestCase):
@@ -133,6 +167,11 @@ class TestSubtitleRendering(unittest.TestCase):
         rendered = render_vtt(cues)
         self.assertTrue(rendered.startswith("WEBVTT\n\n"))
         self.assertIn("00:00:00.000 --> 00:00:02.500", rendered)
+
+    def test_render_vtt_escapes_markup(self):
+        rendered = render_vtt([SubtitleCue(1, 0.0, 1.0, ["Q&A <b>"])])
+        self.assertTrue(rendered.startswith("WEBVTT\n\n1\n"))
+        self.assertIn("Q&amp;A &lt;b&gt;", rendered)
 
     def test_render_empty(self):
         self.assertEqual(render_srt([]), "")
@@ -255,9 +294,10 @@ class TestFFmpegIntegration(unittest.TestCase):
         self.assertTrue(out_webm.exists())
         self.assertGreater(out_webm.stat().st_size, 0)
 
-        # Incompatible stream copy (e.g. H264 MP4 to WebM container) gracefully returns None
-        bad_webm = embed_subtitles_into_container(vid_path, srt_path, output_path=self.temp_dir / "bad.webm", language="en")
-        self.assertIsNone(bad_webm)
+        # Incompatible stream copy (e.g. H264 MP4 to WebM container) raises
+        with self.assertRaises(RuntimeError):
+            embed_subtitles_into_container(vid_path, srt_path, output_path=self.temp_dir / "bad.webm", language="en")
+        self.assertFalse((self.temp_dir / "bad.webm").exists(), "Partial output must be removed")
 
         # Unsupported container (AVI) should be skipped gracefully (returns None, no error)
         result_avi = embed_subtitles_into_container(vid_path, srt_path, output_path=out_avi, language="en")
@@ -285,6 +325,9 @@ class TestBatchDiscoveryAndPunctuation(unittest.TestCase):
 
         contraction_tokens = ["It", "'s", "time", "."]
         self.assertEqual(join_words_clean(contraction_tokens), "It's time.")
+
+        quoted_tokens = ["He", "said", "'hello'", "to", "me"]
+        self.assertEqual(join_words_clean(quoted_tokens), "He said 'hello' to me")
 
     def test_discover_video_files_filtering(self):
         valid1 = self.temp_dir / "video1.mp4"
@@ -332,6 +375,568 @@ class TestRemoteAPIAndTranslation(unittest.TestCase):
     def test_remote_ai_jr_connectivity(self):
         is_healthy = check_remote_api_health("http://whisper.example.com:8082")
         self.assertTrue(is_healthy, "whisper.example.com:8082 should be reachable and healthy")
+
+
+class TestTranscriptionAssembly(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_assembly_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+    def test_word_pieces_merge_and_segments_do_not_overlap(self):
+        vid_path = self.temp_dir / "clip.mp4"
+        make_test_video(vid_path)
+
+        def word(text, start, end):
+            return SimpleNamespace(word=text, start=start, end=end, probability=0.9)
+
+        segments = [
+            SimpleNamespace(start=0.0, end=1.0, text=" Q&A time", words=[
+                word(" Q", 0.0, 0.2), word("&A", 0.2, 0.4), word(" time", 0.4, 0.45),
+            ]),
+            # A very short word gets a 0.1s minimum duration, which would overlap the next segment
+            SimpleNamespace(start=0.6, end=0.61, text=" ok", words=[word(" ok", 0.6, 0.61)]),
+            SimpleNamespace(start=0.65, end=1.0, text=" next", words=[word(" next", 0.65, 1.0)]),
+        ]
+        info = SimpleNamespace(duration=1.0, language="en", language_probability=1.0)
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter(segments), info)
+
+        result = transcribe_video_file(vid_path, model=fake_model, show_progress=False)
+
+        self.assertEqual(result.cues[0].text, "Q&A time")
+        for prev_cue, next_cue in zip(result.cues, result.cues[1:]):
+            self.assertLessEqual(prev_cue.end, next_cue.start)
+
+
+class TestModelLoading(unittest.TestCase):
+    def test_invalid_model_name_is_not_retried(self):
+        with mock.patch.object(
+            video_subtitles, "WhisperModel", side_effect=ValueError("Invalid model size 'mediun'")
+        ) as fake:
+            with self.assertRaises(ValueError):
+                load_whisper_model("mediun", device="cpu")
+        self.assertEqual(fake.call_count, 1)
+
+
+class TestCLI(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_cli_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_rejects_invalid_numbers(self):
+        for flag in ("--max-line-len", "--max-lines", "--beam-size", "--api-timeout"):
+            with self.subTest(flag=flag), mock.patch("sys.stderr"):
+                with self.assertRaises(SystemExit):
+                    main([str(self.temp_dir), flag, "0"])
+
+    def test_output_dir_mirrors_input_tree(self):
+        in_dir = self.temp_dir / "in"
+        out_dir = self.temp_dir / "out"
+        for sub in ("a", "b"):
+            (in_dir / sub).mkdir(parents=True)
+            (in_dir / sub / "clip.mp4").write_text("dummy", encoding="utf-8")
+
+        def fake_transcribe(video_path, **kwargs):
+            cue = SubtitleCue(1, 0.0, 1.0, [video_path.parent.name])
+            return video_subtitles.TranscriptionResult(video_path, "en", 1.0, 1.0, [cue])
+
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(video_subtitles, "transcribe_video_file", side_effect=fake_transcribe):
+            self.assertEqual(main([str(in_dir), "-o", str(out_dir)]), 0)
+
+        self.assertIn("\na\n", (out_dir / "a" / "clip.srt").read_text(encoding="utf-8"))
+        self.assertIn("\nb\n", (out_dir / "b" / "clip.srt").read_text(encoding="utf-8"))
+
+
+class TestFormattingEdgeCases(unittest.TestCase):
+    def test_single_line_limit(self):
+        words = "one two three four five six seven eight nine ten".split()
+        self.assertFalse(can_fit_in_cue(words, max_line_len=20, max_lines=1))
+        self.assertTrue(can_fit_in_cue([], max_line_len=20, max_lines=1))
+        self.assertEqual(format_cue_lines([], max_line_len=20), [])
+
+    def test_three_line_limit(self):
+        words = "one two three four five six seven eight nine ten".split()
+        self.assertTrue(can_fit_in_cue(words, max_line_len=20, max_lines=3))
+        lines = format_cue_lines(words, max_line_len=20, max_lines=3)
+        self.assertLessEqual(len(lines), 3)
+        for line in lines:
+            self.assertLessEqual(len(line), 20)
+
+    def test_long_word_timing_is_split(self):
+        cues = chunk_words_into_cues([WordTiming("x" * 50, 0.0, 1.0)], max_line_len=20)
+        self.assertEqual("".join(line for cue in cues for line in cue.lines), "x" * 50)
+
+    def test_long_pause_starts_new_cue(self):
+        words = [WordTiming("Hello", 0.0, 0.5), WordTiming("again", 3.0, 3.5)]
+        self.assertEqual(len(chunk_words_into_cues(words)), 2)
+
+    def test_empty_inputs(self):
+        self.assertEqual(chunk_words_into_cues([]), [])
+        self.assertEqual(chunk_segment_text_into_cues(0.0, 1.0, "   "), [])
+
+    def test_bad_numbers_fall_back_to_defaults(self):
+        cue = SubtitleCue(1, "bad", None, ["", "text"])
+        self.assertEqual((cue.start, cue.end, cue.lines), (0.0, 0.0, ["text"]))
+        self.assertIn("#1", repr(cue))
+
+    def test_non_finite_numbers_fall_back_to_defaults(self):
+        cue = SubtitleCue(1, float("nan"), float("inf"), ["text"])
+        self.assertEqual((cue.start, cue.end), (0.0, 0.0))
+        self.assertIn("00:00:00,000 --> 00:00:00,000", render_srt([cue]))
+
+
+class TestDiscoveryAndExport(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_export_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_single_file_discovery(self):
+        visible = self.temp_dir / "video.mp4"
+        hidden = self.temp_dir / ".video.mp4"
+        for path in (visible, hidden):
+            path.write_text("dummy", encoding="utf-8")
+        self.assertEqual(discover_video_files(visible), [visible])
+        self.assertEqual(discover_video_files(hidden), [])
+        with self.assertRaises(FileNotFoundError):
+            discover_video_files(self.temp_dir / "missing.mp4")
+
+    def test_export_both_formats(self):
+        result = video_subtitles.TranscriptionResult(
+            self.temp_dir / "video.mp4", "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+        )
+        out_dir = self.temp_dir / "out"
+        saved = export_subtitles(result, output_format="both", output_dir=out_dir)
+        self.assertEqual(set(saved), {"srt", "vtt"})
+        self.assertTrue((out_dir / "video.srt").exists())
+        self.assertTrue((out_dir / "video.vtt").exists())
+        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["video.srt", "video.vtt"])
+
+    def test_failed_write_keeps_existing_file(self):
+        srt_path = self.temp_dir / "video.srt"
+        srt_path.write_text("existing", encoding="utf-8")
+        result = video_subtitles.TranscriptionResult(
+            self.temp_dir / "video.mp4", "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+        )
+        with mock.patch.object(video_subtitles.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                export_subtitles(result, output_format="srt")
+        self.assertEqual(srt_path.read_text(encoding="utf-8"), "existing")
+        self.assertEqual(sorted(p.name for p in self.temp_dir.iterdir()), ["video.srt"])
+
+
+class TestFFmpegErrorPaths(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_ffmpeg_errors_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_missing_ffmpeg(self):
+        with mock.patch.object(video_subtitles, "check_ffmpeg_installed", return_value=False):
+            with self.assertRaises(RuntimeError):
+                video_subtitles.ensure_ffmpeg()
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required")
+    def test_extract_audio_errors(self):
+        with self.assertRaises(FileNotFoundError):
+            with extract_audio_track(self.temp_dir / "missing.mp4"):
+                pass
+
+        not_video = self.temp_dir / "not_video.mp4"
+        not_video.write_text("not a video", encoding="utf-8")
+        with self.assertRaises(RuntimeError):
+            with extract_audio_track(not_video):
+                pass
+
+        with mock.patch.object(
+            video_subtitles.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 1)
+        ):
+            with self.assertRaises(RuntimeError):
+                with extract_audio_track(not_video):
+                    pass
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required")
+    def test_embed_error_paths(self):
+        vid_path = self.temp_dir / "base.mp4"
+        srt_path = self.temp_dir / "subs.srt"
+        make_test_video(vid_path)
+
+        with self.assertRaises(FileNotFoundError):
+            embed_subtitles_into_container(self.temp_dir / "missing.mp4", srt_path)
+
+        srt_path.write_text("", encoding="utf-8")
+        self.assertIsNone(embed_subtitles_into_container(vid_path, srt_path))
+
+        srt_path.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+        self.assertEqual(
+            embed_subtitles_into_container(vid_path, srt_path),
+            self.temp_dir / "base_subtitled.mp4",
+        )
+
+        out_path = self.temp_dir / "timeout.mp4"
+        out_path.write_text("partial", encoding="utf-8")
+        with mock.patch.object(
+            video_subtitles.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 1)
+        ):
+            with self.assertRaises(RuntimeError):
+                embed_subtitles_into_container(vid_path, srt_path, output_path=out_path)
+        self.assertFalse(out_path.exists())
+
+
+class TestModelLoadingFallbacks(unittest.TestCase):
+    def test_auto_device_without_cuda(self):
+        with mock.patch.object(
+            video_subtitles.ctranslate2, "get_cuda_device_count", side_effect=RuntimeError("no driver")
+        ):
+            self.assertEqual(detect_device_and_compute_type("auto"), ("cpu", "int8"))
+        self.assertEqual(detect_device_and_compute_type("cpu", "float32"), ("cpu", "float32"))
+
+    def test_unsupported_compute_type_falls_back(self):
+        fake_model = object()
+        with mock.patch.object(
+            video_subtitles,
+            "WhisperModel",
+            side_effect=[ValueError("Requested float16 compute type, but not supported"), fake_model],
+        ):
+            model, device, compute = load_whisper_model("tiny", device="cpu", compute_type="float16")
+        self.assertIs(model, fake_model)
+        self.assertEqual((device, compute), ("cpu", "int8"))
+
+    def test_cuda_failure_falls_back_to_cpu(self):
+        fake_model = object()
+        with mock.patch.object(
+            video_subtitles, "WhisperModel", side_effect=[RuntimeError("CUDA driver error"), fake_model]
+        ):
+            _, device, _ = load_whisper_model("tiny", device="cuda")
+        self.assertEqual(device, "cpu")
+
+    def test_all_cuda_compute_types_fail_falls_back_to_cpu(self):
+        fake_model = object()
+        errors = [ValueError("unsupported compute type")] * 5
+        with mock.patch.object(video_subtitles, "WhisperModel", side_effect=errors + [fake_model]):
+            _, device, _ = load_whisper_model("tiny", device="cuda")
+        self.assertEqual(device, "cpu")
+
+    def test_cpu_failure_is_raised(self):
+        with mock.patch.object(video_subtitles, "WhisperModel", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                load_whisper_model("tiny", device="cpu")
+
+    def test_all_cpu_compute_types_fail_is_raised(self):
+        with mock.patch.object(
+            video_subtitles, "WhisperModel", side_effect=ValueError("unsupported compute type")
+        ):
+            with self.assertRaises(ValueError):
+                load_whisper_model("tiny", device="cpu")
+
+
+class TestRemoteAPIClient(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_remote_"))
+        self.wav_path = self.temp_dir / "audio.wav"
+        self.wav_path.write_bytes(b"RIFF")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_health_check(self):
+        ok = SimpleNamespace(status_code=200)
+        bad = SimpleNamespace(status_code=404)
+        with mock.patch.object(httpx, "get", return_value=ok) as fake_get:
+            self.assertTrue(check_remote_api_health("http://host:1/v1"))
+        self.assertEqual(fake_get.call_args[0][0], "http://host:1/health")
+
+        with mock.patch.object(httpx, "get", side_effect=[httpx.ConnectError("down"), ok]):
+            self.assertTrue(check_remote_api_health("http://host:1"))
+        with mock.patch.object(httpx, "get", side_effect=[bad, httpx.ConnectError("down")]):
+            self.assertFalse(check_remote_api_health("http://host:1"))
+
+    def test_httpx_missing(self):
+        with mock.patch.object(video_subtitles, "httpx", None):
+            with self.assertRaises(RuntimeError):
+                check_remote_api_health("http://host:1")
+            with self.assertRaises(RuntimeError):
+                request_remote_inference("http://host:1", self.wav_path)
+
+    def test_transcription_request(self):
+        resp = SimpleNamespace(status_code=200, json=lambda: {"segments": []})
+        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+            self.assertEqual(
+                request_remote_inference("http://host:1", self.wav_path, language="fr"),
+                {"segments": []},
+            )
+        url = fake_post.call_args[0][0]
+        data = fake_post.call_args[1]["data"]
+        self.assertEqual(url, "http://host:1/v1/audio/transcriptions")
+        self.assertEqual(data["language"], "fr")
+        self.assertEqual(data["timestamp_granularities[]"], "word")
+
+    def test_translation_request(self):
+        resp = SimpleNamespace(status_code=200, json=lambda: {})
+        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+            request_remote_inference("http://host:1", self.wav_path, task="translate")
+        self.assertEqual(fake_post.call_args[0][0], "http://host:1/v1/audio/translations")
+        self.assertNotIn("timestamp_granularities[]", fake_post.call_args[1]["data"])
+
+    def test_request_errors(self):
+        for error in (
+            httpx.ReadTimeout("slow"),
+            httpx.ConnectError("down"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with mock.patch.object(httpx, "post", side_effect=error):
+                    with self.assertRaises(RuntimeError):
+                        request_remote_inference("http://host:1", self.wav_path)
+
+        resp = SimpleNamespace(status_code=500, text="server error")
+        with mock.patch.object(httpx, "post", return_value=resp):
+            with self.assertRaisesRegex(RuntimeError, "500"):
+                request_remote_inference("http://host:1", self.wav_path)
+
+
+@unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+class TestTranscriptionPaths(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_transcribe_"))
+        self.vid_path = self.temp_dir / "clip.mp4"
+        make_test_video(self.vid_path)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_requires_model_or_api(self):
+        with self.assertRaises(ValueError):
+            transcribe_video_file(self.vid_path)
+
+    def test_remote_segments_with_and_without_words(self):
+        response = {
+            "duration": 2.0,
+            "language": "fr",
+            "segments": [
+                {"start": 0.0, "end": 1.0, "text": " Bonjour", "words": [
+                    {"word": " Bonjour", "start": 0.0, "end": 0.5, "probability": 0.9},
+                ]},
+                {"start": 1.0, "end": 2.0, "text": " tout le monde"},
+            ],
+        }
+        with mock.patch.object(video_subtitles, "request_remote_inference", return_value=response):
+            result = transcribe_video_file(self.vid_path, api_url="http://host:1")
+        self.assertEqual(result.language, "fr")
+        self.assertEqual([cue.text for cue in result.cues], ["Bonjour", "tout le monde"])
+
+    def test_translation_sets_english(self):
+        with mock.patch.object(
+            video_subtitles, "request_remote_inference", return_value={"language": "fr", "segments": []}
+        ):
+            result = transcribe_video_file(self.vid_path, api_url="http://host:1", task="translate")
+        self.assertEqual(result.language, "en")
+
+    def test_local_with_progress_bar(self):
+        segment = SimpleNamespace(
+            start=0.0, end=0.5, text=" A very long segment text for the progress bar", words=None
+        )
+        info = SimpleNamespace(duration=1.0, language="en", language_probability=0.9)
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter([segment]), info)
+        with mock.patch("sys.stderr"):
+            result = transcribe_video_file(self.vid_path, model=fake_model, show_progress=True)
+        self.assertEqual(" ".join(result.cues[0].lines), "A very long segment text for the progress bar")
+
+
+class TestMainFlows(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_main_"))
+        self.video = self.temp_dir / "clip.mp4"
+        self.video.write_text("dummy", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(
+            video_path, "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+        )
+
+    def test_missing_ffmpeg(self):
+        with mock.patch.object(video_subtitles, "check_ffmpeg_installed", return_value=False):
+            self.assertEqual(main([str(self.video)]), 1)
+
+    def test_missing_input(self):
+        self.assertEqual(main([str(self.temp_dir / "missing.mp4")]), 1)
+
+    def test_no_videos_found(self):
+        empty_dir = self.temp_dir / "empty"
+        empty_dir.mkdir()
+        self.assertEqual(main([str(empty_dir)]), 1)
+
+    def test_remote_server_unreachable(self):
+        with mock.patch.object(video_subtitles, "check_remote_api_health", return_value=False):
+            self.assertEqual(main([str(self.video), "--api-url", "http://host:1"]), 1)
+
+    def test_remote_success_uses_large_model(self):
+        with mock.patch.object(video_subtitles, "check_remote_api_health", return_value=True), \
+                mock.patch.object(
+                    video_subtitles, "transcribe_video_file", side_effect=self.fake_result
+                ) as fake_transcribe:
+            self.assertEqual(main([str(self.video), "--api-url", "http://host:1", "-v"]), 0)
+        self.assertEqual(fake_transcribe.call_args[1]["remote_model"], "large-v3")
+        self.assertTrue((self.temp_dir / "clip.srt").exists())
+
+    def test_model_load_failure(self):
+        with mock.patch.object(video_subtitles, "load_whisper_model", side_effect=RuntimeError("boom")):
+            self.assertEqual(main([str(self.video)]), 1)
+
+    def test_file_error_returns_failure(self):
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(video_subtitles, "transcribe_video_file", side_effect=RuntimeError("bad file")):
+            self.assertEqual(main([str(self.video)]), 1)
+
+    def test_embed_uses_output_dir(self):
+        out_dir = self.temp_dir / "out"
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(video_subtitles, "transcribe_video_file", side_effect=self.fake_result), \
+                mock.patch.object(video_subtitles, "embed_subtitles_into_container") as fake_embed:
+            self.assertEqual(
+                main([str(self.video), "-o", str(out_dir), "--output-format", "vtt", "--embed"]), 0
+            )
+        kwargs = fake_embed.call_args[1]
+        self.assertEqual(kwargs["subtitle_path"], out_dir / "clip.vtt")
+        self.assertEqual(kwargs["output_path"], out_dir / "clip_subtitled.mp4")
+
+
+class TestRerunsAndFailures(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_rerun_"))
+        self.video = self.temp_dir / "clip.mp4"
+        self.video.write_text("dummy", encoding="utf-8")
+        self.srt = self.temp_dir / "clip.srt"
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(
+            video_path, "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["New text"])]
+        )
+
+    def run_main(self, argv, transcribe=None, embed=None):
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(
+                    video_subtitles, "transcribe_video_file", side_effect=transcribe or self.fake_result
+                ) as fake_transcribe, \
+                mock.patch.object(video_subtitles, "embed_subtitles_into_container", side_effect=embed) as fake_embed:
+            code = main(argv)
+        return code, fake_transcribe, fake_embed
+
+    def test_embed_failure_fails_the_file(self):
+        code, _, _ = self.run_main(
+            [str(self.video), "--embed"], embed=RuntimeError("Failed to embed subtitles")
+        )
+        self.assertEqual(code, 1)
+        self.assertTrue(self.srt.exists(), "Subtitles must be kept when embedding fails")
+
+    def test_existing_outputs_are_skipped(self):
+        self.srt.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.video)])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(self.srt.read_text(encoding="utf-8"), "hand edited")
+
+    def test_overwrite_reprocesses(self):
+        self.srt.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.video), "--overwrite"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_called_once()
+        self.assertIn("New text", self.srt.read_text(encoding="utf-8"))
+
+    def test_partial_outputs_only_write_missing_files(self):
+        self.srt.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.video), "--output-format", "both"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_called_once()
+        self.assertTrue((self.temp_dir / "clip.vtt").exists())
+        self.assertEqual(self.srt.read_text(encoding="utf-8"), "hand edited")
+
+    def test_existing_embed_is_not_redone(self):
+        (self.temp_dir / "clip_subtitled.mp4").write_text("existing", encoding="utf-8")
+        code, fake_transcribe, fake_embed = self.run_main([str(self.video), "--embed"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_called_once()
+        fake_embed.assert_not_called()
+        self.assertTrue(self.srt.exists())
+
+    def test_missing_embed_reuses_existing_subtitles(self):
+        self.srt.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, fake_embed = self.run_main([str(self.video), "--embed", "--language", "fr"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(fake_embed.call_args[1]["subtitle_path"], self.srt)
+        self.assertEqual(fake_embed.call_args[1]["language"], "fr")
+        self.assertEqual(self.srt.read_text(encoding="utf-8"), "hand edited")
+
+    def test_same_named_videos_are_both_processed(self):
+        (self.temp_dir / "clip.mkv").write_text("dummy", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.temp_dir)])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake_transcribe.call_count, 2)
+
+
+class TestCudaFallbackDuringTranscription(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_cuda_"))
+        for name in ("a.mp4", "b.mp4"):
+            (self.temp_dir / name).write_text("dummy", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(
+            video_path, "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+        )
+
+    def run_with(self, gpu_error):
+        gpu_model, cpu_model = object(), object()
+
+        def fake_transcribe(video_path, model, **kwargs):
+            if model is gpu_model:
+                raise gpu_error
+            return self.fake_result(video_path)
+
+        with mock.patch.object(
+            video_subtitles,
+            "load_whisper_model",
+            side_effect=[(gpu_model, "cuda", "float16"), (cpu_model, "cpu", "int8")],
+        ) as fake_load, mock.patch.object(
+            video_subtitles, "transcribe_video_file", side_effect=fake_transcribe
+        ) as fake_transcribe:
+            code = main([str(self.temp_dir)])
+        return code, fake_load, fake_transcribe, cpu_model
+
+    def test_cuda_error_switches_to_cpu_once(self):
+        code, fake_load, fake_transcribe, cpu_model = self.run_with(
+            RuntimeError("Library libcublas.so.12 is not found or cannot be loaded")
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(fake_load.call_count, 2)
+        self.assertEqual(fake_load.call_args[1]["device"], "cpu")
+        # One failed GPU attempt, one CPU retry, then the second file on CPU
+        self.assertEqual(fake_transcribe.call_count, 3)
+        self.assertIs(fake_transcribe.call_args[1]["model"], cpu_model)
+
+    def test_other_errors_do_not_switch_to_cpu(self):
+        code, fake_load, fake_transcribe, _ = self.run_with(RuntimeError("Failed to extract audio track"))
+        self.assertEqual(code, 1)
+        self.assertEqual(fake_load.call_count, 1)
+        self.assertEqual(fake_transcribe.call_count, 2)
 
 
 if __name__ == "__main__":
