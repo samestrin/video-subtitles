@@ -17,7 +17,7 @@ import sys
 import tempfile
 import textwrap
 import time
-from typing import Generator, List, Optional, Sequence, Tuple
+from typing import Any, Generator, List, Optional, Sequence, Tuple
 
 # Third-party dependencies
 try:
@@ -57,6 +57,111 @@ VIDEO_EXTENSIONS = {
     ".mts",
     ".m2ts",
     ".ogv",
+}
+
+# Whisper language codes (mostly ISO 639-1) -> (name returned by OpenAI-style APIs, ISO 639-2/B tag).
+# MP4/MOV muxers require ISO 639-2 subtitle language tags and drop 2-letter codes.
+WHISPER_LANGUAGES = {
+    "af": ("afrikaans", "afr"),
+    "am": ("amharic", "amh"),
+    "ar": ("arabic", "ara"),
+    "as": ("assamese", "asm"),
+    "az": ("azerbaijani", "aze"),
+    "ba": ("bashkir", "bak"),
+    "be": ("belarusian", "bel"),
+    "bg": ("bulgarian", "bul"),
+    "bn": ("bengali", "ben"),
+    "bo": ("tibetan", "tib"),
+    "br": ("breton", "bre"),
+    "bs": ("bosnian", "bos"),
+    "ca": ("catalan", "cat"),
+    "cs": ("czech", "cze"),
+    "cy": ("welsh", "wel"),
+    "da": ("danish", "dan"),
+    "de": ("german", "ger"),
+    "el": ("greek", "gre"),
+    "en": ("english", "eng"),
+    "es": ("spanish", "spa"),
+    "et": ("estonian", "est"),
+    "eu": ("basque", "baq"),
+    "fa": ("persian", "per"),
+    "fi": ("finnish", "fin"),
+    "fo": ("faroese", "fao"),
+    "fr": ("french", "fre"),
+    "gl": ("galician", "glg"),
+    "gu": ("gujarati", "guj"),
+    "ha": ("hausa", "hau"),
+    "haw": ("hawaiian", "haw"),
+    "he": ("hebrew", "heb"),
+    "hi": ("hindi", "hin"),
+    "hr": ("croatian", "hrv"),
+    "ht": ("haitian creole", "hat"),
+    "hu": ("hungarian", "hun"),
+    "hy": ("armenian", "arm"),
+    "id": ("indonesian", "ind"),
+    "is": ("icelandic", "ice"),
+    "it": ("italian", "ita"),
+    "ja": ("japanese", "jpn"),
+    "jw": ("javanese", "jav"),
+    "ka": ("georgian", "geo"),
+    "kk": ("kazakh", "kaz"),
+    "km": ("khmer", "khm"),
+    "kn": ("kannada", "kan"),
+    "ko": ("korean", "kor"),
+    "la": ("latin", "lat"),
+    "lb": ("luxembourgish", "ltz"),
+    "ln": ("lingala", "lin"),
+    "lo": ("lao", "lao"),
+    "lt": ("lithuanian", "lit"),
+    "lv": ("latvian", "lav"),
+    "mg": ("malagasy", "mlg"),
+    "mi": ("maori", "mao"),
+    "mk": ("macedonian", "mac"),
+    "ml": ("malayalam", "mal"),
+    "mn": ("mongolian", "mon"),
+    "mr": ("marathi", "mar"),
+    "ms": ("malay", "may"),
+    "mt": ("maltese", "mlt"),
+    "my": ("myanmar", "bur"),
+    "ne": ("nepali", "nep"),
+    "nl": ("dutch", "dut"),
+    "nn": ("nynorsk", "nno"),
+    "no": ("norwegian", "nor"),
+    "oc": ("occitan", "oci"),
+    "pa": ("punjabi", "pan"),
+    "pl": ("polish", "pol"),
+    "ps": ("pashto", "pus"),
+    "pt": ("portuguese", "por"),
+    "ro": ("romanian", "rum"),
+    "ru": ("russian", "rus"),
+    "sa": ("sanskrit", "san"),
+    "sd": ("sindhi", "snd"),
+    "si": ("sinhala", "sin"),
+    "sk": ("slovak", "slo"),
+    "sl": ("slovenian", "slv"),
+    "sn": ("shona", "sna"),
+    "so": ("somali", "som"),
+    "sq": ("albanian", "alb"),
+    "sr": ("serbian", "srp"),
+    "su": ("sundanese", "sun"),
+    "sv": ("swedish", "swe"),
+    "sw": ("swahili", "swa"),
+    "ta": ("tamil", "tam"),
+    "te": ("telugu", "tel"),
+    "tg": ("tajik", "tgk"),
+    "th": ("thai", "tha"),
+    "tk": ("turkmen", "tuk"),
+    "tl": ("tagalog", "tgl"),
+    "tr": ("turkish", "tur"),
+    "tt": ("tatar", "tat"),
+    "uk": ("ukrainian", "ukr"),
+    "ur": ("urdu", "urd"),
+    "uz": ("uzbek", "uzb"),
+    "vi": ("vietnamese", "vie"),
+    "yi": ("yiddish", "yid"),
+    "yo": ("yoruba", "yor"),
+    "yue": ("cantonese", "chi"),
+    "zh": ("chinese", "chi"),
 }
 
 # Container-compliant subtitle codec for soft-embedding
@@ -179,7 +284,7 @@ def extract_audio_track(video_path: Path, timeout: float = 600.0) -> Generator[P
             "-v",
             "error",
             "-i",
-            str(video_path),
+            str(video_path.resolve()),
             "-vn",
             "-acodec",
             "pcm_s16le",
@@ -510,6 +615,19 @@ def chunk_segment_text_into_cues(
 # Model Loading & Device Management
 # ----------------------------------------------------------------------
 
+def normalize_language_code(language: Optional[str]) -> Optional[str]:
+    """Maps a Whisper code or full language name (as OpenAI returns, e.g. 'english') to its code."""
+    if not language:
+        return None
+    lang = language.strip().lower()
+    if lang in WHISPER_LANGUAGES:
+        return lang
+    for code, (name, _) in WHISPER_LANGUAGES.items():
+        if name == lang:
+            return code
+    return language
+
+
 def detect_device_and_compute_type(
     device_arg: Optional[str] = None,
     compute_type_arg: Optional[str] = None,
@@ -628,22 +746,23 @@ def normalize_api_url(url: str) -> str:
     return url
 
 
-def check_remote_api_health(api_url: str, timeout: float = 5.0) -> bool:
+def check_remote_api_health(api_url: str, timeout: float = 5.0, api_key: Optional[str] = None) -> bool:
     """Checks whether the remote faster-whisper server is reachable."""
     if httpx is None:
         raise RuntimeError(
             "httpx is required for remote API calls. Install with: pip install httpx"
         )
     base_url = api_url.rstrip("/").removesuffix("/v1")
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
     try:
-        resp = httpx.get(f"{base_url}/health", timeout=timeout)
+        resp = httpx.get(f"{base_url}/health", headers=headers, timeout=timeout)
         if resp.status_code == 200:
             return True
     except Exception:
         pass
     try:
         v1_url = normalize_api_url(api_url)
-        resp = httpx.get(f"{v1_url}/models", timeout=timeout)
+        resp = httpx.get(f"{v1_url}/models", headers=headers, timeout=timeout)
         return resp.status_code == 200
     except Exception:
         return False
@@ -659,6 +778,7 @@ def request_remote_inference(
     vad_filter: bool = True,
     word_timestamps: bool = True,
     timeout: float = 600.0,
+    api_key: Optional[str] = None,
 ) -> dict:
     """Sends audio to remote faster-whisper-server for transcription or translation."""
     if httpx is None:
@@ -673,7 +793,7 @@ def request_remote_inference(
         else f"{v1_url}/audio/transcriptions"
     )
 
-    data: dict[str, str] = {
+    data: dict[str, Any] = {
         "model": model,
         "response_format": "verbose_json",
         "temperature": str(temperature),
@@ -682,7 +802,9 @@ def request_remote_inference(
     if language:
         data["language"] = language
     if word_timestamps and task != "translate":
-        data["timestamp_granularities[]"] = "word"
+        # Request both: OpenAI omits segments when only word granularity is requested
+        data["timestamp_granularities[]"] = ["segment", "word"]
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
 
     logger.info(
         f"Submitting '{wav_path.name}' to remote server: {endpoint} (task={task}, model={model})..."
@@ -690,7 +812,7 @@ def request_remote_inference(
     try:
         with open(wav_path, "rb") as f:
             files = {"file": (wav_path.name, f, "audio/wav")}
-            resp = httpx.post(endpoint, data=data, files=files, timeout=timeout)
+            resp = httpx.post(endpoint, data=data, files=files, headers=headers, timeout=timeout)
     except httpx.TimeoutException as e:
         raise RuntimeError(
             f"Remote Whisper API request timed out after {timeout}s: {e}"
@@ -726,6 +848,7 @@ def transcribe_video_file(
     show_progress: bool = True,
     remote_model: str = "large-v3",
     api_timeout: float = 600.0,
+    api_key: Optional[str] = None,
 ) -> TranscriptionResult:
     """
     Extracts audio from video_path and performs Whisper transcription or translation,
@@ -755,10 +878,24 @@ def transcribe_video_file(
                 vad_filter=vad_filter,
                 word_timestamps=word_timestamps,
                 timeout=api_timeout,
+                api_key=api_key,
             )
             duration = _safe_float(resp_data.get("duration", 0.0), 0.0)
-            detected_lang = resp_data.get("language") or (language or "und")
-            raw_segments = resp_data.get("segments", [])
+            detected_lang = normalize_language_code(resp_data.get("language")) or (language or "und")
+            raw_segments = resp_data.get("segments") or []
+            top_words = resp_data.get("words") or []
+            if word_timestamps and top_words and not any(
+                isinstance(seg, dict) and seg.get("words") for seg in raw_segments
+            ):
+                # OpenAI returns word timings only at the top level, not per segment
+                raw_segments = [
+                    {
+                        "start": top_words[0].get("start"),
+                        "end": top_words[-1].get("end"),
+                        "text": resp_data.get("text", ""),
+                        "words": top_words,
+                    }
+                ]
         else:
             # Local faster-whisper execution
             segments_gen, info = model.transcribe(
@@ -834,6 +971,12 @@ def transcribe_video_file(
 
         if word_timestamps and seg_words:
             word_objs = []
+            # Whisper tokens mark new words with a leading space; servers such as OpenAI
+            # return plain words without one, and those must never be merged
+            marks_boundaries = any(
+                str((w.get("word") if isinstance(w, dict) else getattr(w, "word", "")) or "")[:1].isspace()
+                for w in seg_words
+            )
             for w in seg_words:
                 w_text = w.get("word") if isinstance(w, dict) else getattr(w, "word", "")
                 w_start = _safe_float(
@@ -856,7 +999,7 @@ def transcribe_video_file(
                 if w_text and str(w_text).strip():
                     # Whisper marks word boundaries with a leading space; a token
                     # without one continues the previous word (e.g. ' Q' + '&A')
-                    if word_objs and not str(w_text)[0].isspace():
+                    if marks_boundaries and word_objs and not str(w_text)[0].isspace():
                         prev = word_objs[-1]
                         word_objs[-1] = WordTiming(
                             prev.word + str(w_text).strip(),
@@ -1052,9 +1195,9 @@ def embed_subtitles_into_container(
         "-v",
         "error",
         "-i",
-        str(video_path),
+        str(video_path.resolve()),
         "-i",
-        str(subtitle_path),
+        str(subtitle_path.resolve()),
         "-map",
         "0:v",
         "-map",
@@ -1069,8 +1212,9 @@ def embed_subtitles_into_container(
         "default",
     ]
     if language:
-        cmd.extend(["-metadata:s:s:0", f"language={language}"])
-    cmd.append(str(output_path))
+        lang_tag = WHISPER_LANGUAGES.get(normalize_language_code(language), (None, language))[1]
+        cmd.extend(["-metadata:s:s:0", f"language={lang_tag}"])
+    cmd.append(str(output_path.resolve()))
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -1112,8 +1256,8 @@ def discover_video_files(input_target: Path) -> List[Path]:
             p
             for p in sorted(input_target.rglob("*"))
             if p.is_file()
-            and not p.name.startswith("._")
-            and not p.name.startswith(".")
+            # Skip hidden files and anything inside hidden folders (e.g. .Trashes, .git)
+            and not any(part.startswith(".") for part in p.relative_to(input_target).parts)
             and not p.stem.endswith("_subtitled")
             and p.suffix.lower() in VIDEO_EXTENSIONS
         ]
@@ -1237,6 +1381,13 @@ def build_parser() -> argparse.ArgumentParser:
              "If specified, offloads inference to the remote server instead of executing locally.",
     )
     parser.add_argument(
+        "--api-key",
+        type=str,
+        default=os.environ.get("VIDEO_SUBTITLES_API_KEY"),
+        help="Bearer token for remote servers that require auth (e.g. OpenAI). "
+             "Defaults to the VIDEO_SUBTITLES_API_KEY environment variable.",
+    )
+    parser.add_argument(
         "--api-timeout",
         type=float,
         default=600.0,
@@ -1348,7 +1499,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     active_device: Optional[str] = None
     if args.api_url:
         logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
-        if not check_remote_api_health(args.api_url):
+        if not check_remote_api_health(args.api_url, api_key=args.api_key):
             logger.error(
                 f"Failed to connect to remote Whisper server at '{args.api_url}'. "
                 "Please verify the host, port, and that faster-whisper-server is running."
@@ -1386,6 +1537,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             show_progress=True,
             remote_model=model_size,
             api_timeout=args.api_timeout,
+            api_key=args.api_key,
         )
         try:
             return transcribe_video_file(model=model, **options)

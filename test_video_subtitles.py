@@ -3,6 +3,7 @@ test_video_subtitles.py - Unit and Integration Tests for video_subtitles.py
 Uses Python standard library unittest.
 """
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -64,6 +65,16 @@ def make_test_video(path: Path) -> None:
         ],
         check=True,
     )
+
+
+def subtitle_stream_language(path: Path) -> str:
+    return subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "s:0",
+            "-show_entries", "stream_tags=language", "-of", "csv=p=0", str(path),
+        ],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
 
 
 class TestTimecodeFormatting(unittest.TestCase):
@@ -260,11 +271,13 @@ class TestFFmpegIntegration(unittest.TestCase):
         embed_subtitles_into_container(vid_path, srt_path, output_path=out_mp4, language="en")
         self.assertTrue(out_mp4.exists())
         self.assertGreater(out_mp4.stat().st_size, 0)
+        self.assertEqual(subtitle_stream_language(out_mp4), "eng")
 
         # MKV embedding (srt)
-        embed_subtitles_into_container(vid_path, srt_path, output_path=out_mkv, language="en")
+        embed_subtitles_into_container(vid_path, srt_path, output_path=out_mkv, language="de")
         self.assertTrue(out_mkv.exists())
         self.assertGreater(out_mkv.stat().st_size, 0)
+        self.assertEqual(subtitle_stream_language(out_mkv), "ger")
 
         # WebM embedding (webvtt) with native WebM container
         webm_vid = self.temp_dir / "base.webm"
@@ -290,9 +303,10 @@ class TestFFmpegIntegration(unittest.TestCase):
             ],
             check=True,
         )
-        embed_subtitles_into_container(webm_vid, srt_path, output_path=out_webm, language="en")
+        embed_subtitles_into_container(webm_vid, srt_path, output_path=out_webm, language="french")
         self.assertTrue(out_webm.exists())
         self.assertGreater(out_webm.stat().st_size, 0)
+        self.assertEqual(subtitle_stream_language(out_webm), "fre")
 
         # Incompatible stream copy (e.g. H264 MP4 to WebM container) raises
         with self.assertRaises(RuntimeError):
@@ -348,6 +362,22 @@ class TestBatchDiscoveryAndPunctuation(unittest.TestCase):
         self.assertNotIn("._video1.mp4", discovered_names)
         self.assertNotIn(".hidden.mp4", discovered_names)
         self.assertNotIn("notes.txt", discovered_names)
+
+    def test_discover_skips_hidden_folders(self):
+        trash = self.temp_dir / ".Trashes" / "501"
+        trash.mkdir(parents=True)
+        (trash / "deleted.mp4").write_text("dummy", encoding="utf-8")
+        visible = self.temp_dir / "sub" / "kept.mp4"
+        visible.parent.mkdir()
+        visible.write_text("dummy", encoding="utf-8")
+        self.assertEqual(discover_video_files(self.temp_dir), [visible])
+
+    def test_discover_allows_hidden_parent_of_input(self):
+        hidden_root = self.temp_dir / ".hidden_parent"
+        hidden_root.mkdir()
+        video = hidden_root / "clip.mp4"
+        video.write_text("dummy", encoding="utf-8")
+        self.assertEqual(discover_video_files(hidden_root), [video])
 
 
 class TestDeviceDetection(unittest.TestCase):
@@ -677,7 +707,19 @@ class TestRemoteAPIClient(unittest.TestCase):
         data = fake_post.call_args[1]["data"]
         self.assertEqual(url, "http://host:1/v1/audio/transcriptions")
         self.assertEqual(data["language"], "fr")
-        self.assertEqual(data["timestamp_granularities[]"], "word")
+        self.assertEqual(data["timestamp_granularities[]"], ["segment", "word"])
+        self.assertIsNone(fake_post.call_args[1]["headers"])
+
+    def test_api_key_is_sent_as_bearer_token(self):
+        resp = SimpleNamespace(status_code=200, json=lambda: {})
+        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+            request_remote_inference("http://host:1", self.wav_path, api_key="secret")
+        self.assertEqual(fake_post.call_args[1]["headers"], {"Authorization": "Bearer secret"})
+
+        ok = SimpleNamespace(status_code=200)
+        with mock.patch.object(httpx, "get", return_value=ok) as fake_get:
+            check_remote_api_health("http://host:1", api_key="secret")
+        self.assertEqual(fake_get.call_args[1]["headers"], {"Authorization": "Bearer secret"})
 
     def test_translation_request(self):
         resp = SimpleNamespace(status_code=200, json=lambda: {})
@@ -780,6 +822,16 @@ class TestMainFlows(unittest.TestCase):
     def test_remote_server_unreachable(self):
         with mock.patch.object(video_subtitles, "check_remote_api_health", return_value=False):
             self.assertEqual(main([str(self.video), "--api-url", "http://host:1"]), 1)
+
+    def test_api_key_from_environment(self):
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_API_KEY": "env-secret"}), \
+                mock.patch.object(video_subtitles, "check_remote_api_health", return_value=True) as fake_health, \
+                mock.patch.object(
+                    video_subtitles, "transcribe_video_file", side_effect=self.fake_result
+                ) as fake_transcribe:
+            self.assertEqual(main([str(self.video), "--api-url", "http://host:1"]), 0)
+        self.assertEqual(fake_health.call_args[1]["api_key"], "env-secret")
+        self.assertEqual(fake_transcribe.call_args[1]["api_key"], "env-secret")
 
     def test_remote_success_uses_large_model(self):
         with mock.patch.object(video_subtitles, "check_remote_api_health", return_value=True), \
@@ -937,6 +989,78 @@ class TestCudaFallbackDuringTranscription(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(fake_load.call_count, 1)
         self.assertEqual(fake_transcribe.call_count, 2)
+
+
+class TestLanguageCodes(unittest.TestCase):
+    def test_normalize_language_code(self):
+        self.assertEqual(video_subtitles.normalize_language_code("english"), "en")
+        self.assertEqual(video_subtitles.normalize_language_code("Haitian Creole"), "ht")
+        self.assertEqual(video_subtitles.normalize_language_code("FR"), "fr")
+        self.assertEqual(video_subtitles.normalize_language_code("xx"), "xx")
+        self.assertIsNone(video_subtitles.normalize_language_code(None))
+
+    def test_every_whisper_language_has_a_three_letter_tag(self):
+        from faster_whisper.tokenizer import _LANGUAGE_CODES
+        self.assertEqual(set(video_subtitles.WHISPER_LANGUAGES), set(_LANGUAGE_CODES))
+        for code, (name, tag) in video_subtitles.WHISPER_LANGUAGES.items():
+            self.assertRegex(tag, r"^[a-z]{3}$", code)
+
+
+@unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required")
+class TestUnusualFileNames(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_names_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.temp_dir)
+
+    def test_relative_names_are_not_read_as_ffmpeg_options(self):
+        for name in ("-clip.mp4", "file:clip.mp4"):
+            with self.subTest(name=name):
+                make_test_video(self.temp_dir / name)
+                video = Path(name)
+                with extract_audio_track(video) as wav_path:
+                    self.assertGreater(wav_path.stat().st_size, 0)
+
+                srt = Path(name).with_suffix(".srt")
+                srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+                out = embed_subtitles_into_container(video, srt, language="en")
+                self.assertTrue(out.exists())
+
+
+@unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+class TestOpenAIStyleResponses(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_openai_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+        self.vid_path = self.temp_dir / "clip.mp4"
+        make_test_video(self.vid_path)
+
+    def transcribe_response(self, response):
+        with mock.patch.object(video_subtitles, "request_remote_inference", return_value=response):
+            return transcribe_video_file(self.vid_path, api_url="http://host:1")
+
+    def test_top_level_words_without_segments(self):
+        words = [
+            {"word": w, "start": i * 0.3, "end": i * 0.3 + 0.25}
+            for i, w in enumerate(["Hello", "everyone,", "this", "is", "a", "test."])
+        ]
+        result = self.transcribe_response(
+            {"language": "english", "text": "Hello everyone, this is a test.", "words": words}
+        )
+        self.assertEqual([cue.text for cue in result.cues], ["Hello everyone, this is a test."])
+        self.assertEqual(result.language, "en")
+        self.assertAlmostEqual(result.cues[0].start, 0.0)
+
+    def test_top_level_words_replace_segments_without_words(self):
+        words = [{"word": "Bonjour", "start": 0.0, "end": 0.4}, {"word": "tous", "start": 3.0, "end": 3.4}]
+        result = self.transcribe_response({
+            "text": "Bonjour tous",
+            "segments": [{"start": 0.0, "end": 3.4, "text": "Bonjour tous"}],
+            "words": words,
+        })
+        # Word timings are used, so the long pause splits the text into two cues
+        self.assertEqual([cue.text for cue in result.cues], ["Bonjour", "tous"])
 
 
 if __name__ == "__main__":

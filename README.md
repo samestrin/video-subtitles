@@ -65,6 +65,7 @@ usage: video_subtitles.py [-h]
                           [--no-vad]
                           [--no-word-timestamps]
                           [--api-url API_URL]
+                          [--api-key API_KEY]
                           [--api-timeout API_TIMEOUT]
                           [--task {transcribe,translate}]
                           [--verbose]
@@ -86,6 +87,7 @@ usage: video_subtitles.py [-h]
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
 | `--api-url` | URL of remote faster-whisper server (e.g. `http://whisper.example.com:8082`) | `None` (local) |
+| `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer the `VIDEO_SUBTITLES_API_KEY` environment variable, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
 | `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
 | `--max-line-len` | Maximum characters per subtitle line | `42` |
 | `--max-lines` | Maximum lines per subtitle cue | `2` |
@@ -169,7 +171,7 @@ This tests:
 ```bash
 python -m unittest test_video_subtitles.py -v
 ```
-All 72 unit tests (96% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, and CLI validation.
+All 81 unit tests (97% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, and CLI validation.
 
 ---
 
