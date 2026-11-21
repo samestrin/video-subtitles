@@ -61,6 +61,7 @@ usage: video_subtitles.py [-h]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
+                          [--sub-lang-tag SUB_LANG_TAG]
                           [--embed]
                           [--overwrite]
                           [--language LANGUAGE]
@@ -88,6 +89,7 @@ usage: video_subtitles.py [-h]
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |
 | `--output-format` | Subtitle format to generate (`srt`, `vtt`, `both`) | `srt` |
 | `--output-dir`, `-o` | Output directory for subtitles and embedded videos. In batch mode, the input folder structure is mirrored inside it. | Same directory as input |
+| `--sub-lang-tag` | Language code appended to subtitle filenames (e.g. `en` produces `video.en.srt`), so media servers such as Plex display the track's language instead of "Unknown". | None (no tag) |
 | `--embed` | Soft-embed subtitles directly back into container (MP4, MKV, WebM). Existing subtitle tracks in the source are not copied to the new file. If embedding fails, the file counts as failed (exit code 1), but the subtitle files are kept. | `False` |
 | `--overwrite` | Reprocess videos whose requested outputs already exist. Without it, those videos are skipped. If only the embedded video is missing, the existing subtitle files (including hand edits) are embedded without transcribing again. | `False` |
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
@@ -99,7 +101,7 @@ usage: video_subtitles.py [-h]
 | `--max-lines` | Maximum lines per subtitle cue | `2` |
 | `--beam-size` | Beam size for decoding | `5` |
 | `--temperature` | Sampling temperature | `0.0` |
-| `--no-vad` | Disable Silero Voice Activity Detection (VAD) | `False` |
+| `--no-vad` | Disable Silero Voice Activity Detection (VAD), used to skip silence and to end each subtitle when the voice stops | `False` |
 | `--no-word-timestamps` | Disable word-level timing extraction | `False` |
 | `--verbose`, `-v` | Enable debug-level logging | `False` |
 

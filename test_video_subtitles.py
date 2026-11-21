@@ -19,8 +19,11 @@ from video_subtitles import (
     SubtitleCue,
     WordTiming,
     can_fit_in_cue,
+    cap_cue_durations,
+    trim_cues_to_speech,
     check_ffmpeg_installed,
     check_remote_api_health,
+    build_parser,
     chunk_segment_text_into_cues,
     chunk_words_into_cues,
     detect_device_and_compute_type,
@@ -552,6 +555,45 @@ class TestFormattingEdgeCases(unittest.TestCase):
         for prev_cue, next_cue in zip(cues, cues[1:]):
             self.assertLessEqual(prev_cue.end, next_cue.start)
 
+    def test_lingering_cue_is_cut_after_reading_time(self):
+        # The last line before a long silence must not stay up until the next speaker
+        cue = SubtitleCue(1, 10.0, 30.0, ["Ciao."])
+        cap_cue_durations([cue])
+        self.assertAlmostEqual(cue.end, 11.5)
+
+    def test_cap_never_makes_cue_longer(self):
+        cue = SubtitleCue(1, 0.0, 0.5, ["A much longer line of text here"])
+        cap_cue_durations([cue])
+        self.assertEqual(cue.end, 0.5)
+
+    def test_cue_ends_shortly_after_voice_stops(self):
+        cue = SubtitleCue(1, 10.0, 30.0, ["Ciao, come stai oggi?"])
+        trim_cues_to_speech([cue], [(9.8, 12.0), (30.0, 32.0)])
+        self.assertAlmostEqual(cue.end, 12.5)
+
+    def test_speech_trim_uses_last_region_under_cue(self):
+        # A short pause mid-line must not cut the line early
+        cue = SubtitleCue(1, 0.0, 10.0, ["one", "two"])
+        trim_cues_to_speech([cue], [(0.0, 2.0), (3.0, 5.0)])
+        self.assertAlmostEqual(cue.end, 5.5)
+
+    def test_next_speaker_voice_does_not_hold_previous_cue(self):
+        # Whisper stretched cue 1 to 7.0; the next voice starts at 6.75, just before cue 2
+        first = SubtitleCue(1, 0.0, 7.0, ["Hello there, how are you today?"])
+        second = SubtitleCue(2, 7.0, 9.5, ["I am fine, thank you."])
+        trim_cues_to_speech([first, second], [(0.0, 1.86), (6.75, 7.86)])
+        self.assertAlmostEqual(first.end, 2.36)
+        self.assertAlmostEqual(second.end, 8.36)
+
+    def test_speech_trim_never_extends_and_keeps_minimum(self):
+        long_cue = SubtitleCue(1, 0.0, 2.0, ["a"])
+        short_speech = SubtitleCue(2, 5.0, 9.0, ["b"])
+        no_speech = SubtitleCue(3, 20.0, 25.0, ["c"])
+        trim_cues_to_speech([long_cue, short_speech, no_speech], [(0.0, 4.0), (5.0, 5.1)])
+        self.assertEqual(long_cue.end, 2.0)
+        self.assertAlmostEqual(short_speech.end, 6.0)
+        self.assertEqual(no_speech.end, 25.0)
+
     def test_empty_inputs(self):
         self.assertEqual(chunk_words_into_cues([]), [])
         self.assertEqual(chunk_segment_text_into_cues(0.0, 1.0, "   "), [])
@@ -594,6 +636,23 @@ class TestDiscoveryAndExport(unittest.TestCase):
         self.assertTrue((out_dir / "video.srt").exists())
         self.assertTrue((out_dir / "video.vtt").exists())
         self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["video.srt", "video.vtt"])
+
+    def test_lang_tag_appended_to_subtitle_filenames(self):
+        result = video_subtitles.TranscriptionResult(
+            self.temp_dir / "video.mp4", "it", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Ciao"])]
+        )
+        out_dir = self.temp_dir / "out"
+        saved = export_subtitles(result, output_format="both", output_dir=out_dir, lang_tag="en")
+        self.assertEqual(set(saved), {"srt", "vtt"})
+        self.assertEqual(sorted(p.name for p in out_dir.iterdir()), ["video.en.srt", "video.en.vtt"])
+        # Without a tag the plain name is kept, so both variants can coexist
+        export_subtitles(result, output_format="srt", output_dir=out_dir)
+        self.assertTrue((out_dir / "video.srt").exists())
+
+    def test_sub_lang_tag_cli_option(self):
+        args = build_parser().parse_args(["--sub-lang-tag", "en", "video.mp4"])
+        self.assertEqual(args.sub_lang_tag, "en")
+        self.assertIsNone(build_parser().parse_args(["video.mp4"]).sub_lang_tag)
 
     def test_subtitle_files_get_normal_permissions(self):
         result = video_subtitles.TranscriptionResult(

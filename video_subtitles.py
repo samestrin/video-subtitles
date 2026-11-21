@@ -564,6 +564,80 @@ def chunk_words_into_cues(
     return cues
 
 
+def cap_cue_durations(
+    cues: Sequence[SubtitleCue],
+    chars_per_sec: float = 12.0,
+    pad: float = 0.8,
+    min_duration: float = 1.5,
+    max_duration: float = 7.0,
+) -> None:
+    """
+    Shortens cues that stay on screen much longer than it takes to read them,
+    so a line does not linger through the silence after the speaker stops.
+    Never makes a cue longer.
+    """
+    for cue in cues:
+        hold = len(cue.text) / chars_per_sec + pad
+        hold = min(max_duration, max(min_duration, hold))
+        cue.end = max(cue.start, min(cue.end, cue.start + hold))
+
+
+def detect_speech_regions(wav_path: Path, min_silence_ms: int = 500) -> List[Tuple[float, float]]:
+    """
+    Finds where someone is talking in a 16kHz WAV, using the Silero voice detector
+    that ships with faster-whisper. Returns (start, end) pairs in seconds.
+    """
+    import wave
+
+    import numpy as np
+
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    sampling_rate = 16000
+    with wave.open(str(wav_path), "rb") as wf:
+        if wf.getframerate() != sampling_rate or wf.getnchannels() != 1 or wf.getsampwidth() != 2:
+            raise ValueError(
+                f"Expected a {sampling_rate}Hz mono 16-bit WAV, "
+                f"got {wf.getframerate()}Hz {wf.getnchannels()}ch {wf.getsampwidth() * 8}-bit."
+            )
+        frames = wf.readframes(wf.getnframes())
+    # Same normalization as faster_whisper.audio.decode_audio (int16 -> float32)
+    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    options = VadOptions(min_silence_duration_ms=min_silence_ms, speech_pad_ms=100)
+    return [
+        (ts["start"] / sampling_rate, ts["end"] / sampling_rate)
+        for ts in get_speech_timestamps(audio, options, sampling_rate=sampling_rate)
+    ]
+
+
+def trim_cues_to_speech(
+    cues: Sequence[SubtitleCue],
+    regions: Sequence[Tuple[float, float]],
+    tail: float = 0.5,
+    min_duration: float = 1.0,
+    next_cue_margin: float = 0.5,
+) -> None:
+    """
+    Ends each cue shortly after the voice under it stops, so text does not stay
+    on screen through the silence before the next speaker. Never makes a cue longer.
+    Cues with no detected speech under them are left alone.
+    Speech that starts close to the next cue's start belongs to that cue, because
+    Whisper often stretches a cue's end up to where the next speaker begins.
+    """
+    for i, cue in enumerate(cues):
+        next_start = cues[i + 1].start if i + 1 < len(cues) else float("inf")
+        speech_end = None
+        for r_start, r_end in regions:
+            if r_start >= cue.end or r_start >= next_start - next_cue_margin:
+                break
+            if r_end > cue.start:
+                speech_end = r_end
+        if speech_end is None:
+            continue
+        new_end = max(speech_end + tail, cue.start + min_duration)
+        cue.end = max(cue.start, min(cue.end, new_end))
+
+
 def chunk_segment_text_into_cues(
     start: float,
     end: float,
@@ -974,6 +1048,14 @@ def transcribe_video_file(
                 if pbar is not None:
                     pbar.close()
 
+        # Find where people actually talk, so cues can end when the voice stops
+        speech_regions: Optional[List[Tuple[float, float]]] = None
+        if vad_filter:
+            try:
+                speech_regions = detect_speech_regions(wav_path)
+            except Exception as e:
+                logger.warning(f"Voice detection failed, keeping Whisper end times: {e}")
+
     # Determine final subtitle language
     # When translating, output subtitle text is in English
     subtitle_lang = "en" if task == "translate" else detected_lang
@@ -1086,6 +1168,11 @@ def transcribe_video_file(
         if prev_cue.end > next_cue.start:
             prev_cue.end = max(prev_cue.start, next_cue.start)
 
+    # Whisper often stretches a segment's end over the silence that follows it
+    if speech_regions:
+        trim_cues_to_speech(all_cues, speech_regions)
+    cap_cue_durations(all_cues)
+
     logger.info(
         f"Processing complete: generated {len(all_cues)} subtitle cue(s) for '{video_path.name}'."
     )
@@ -1153,6 +1240,7 @@ def export_subtitles(
     result: TranscriptionResult,
     output_format: str = "srt",
     output_dir: Optional[Path] = None,
+    lang_tag: Optional[str] = None,
 ) -> dict[str, Path]:
     """
     Writes subtitle file(s) (.srt, .vtt, or both) to disk.
@@ -1160,7 +1248,7 @@ def export_subtitles(
     """
     target_dir = output_dir if output_dir is not None else result.video_path.parent
     target_dir.mkdir(parents=True, exist_ok=True)
-    base_name = result.video_path.stem
+    base_name = result.video_path.stem + (f".{lang_tag}" if lang_tag else "")
 
     exported_files: dict[str, Path] = {}
 
@@ -1378,6 +1466,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Directory to save generated subtitle and embedded video files (defaults to input video's directory).",
     )
     parser.add_argument(
+        "--sub-lang-tag",
+        type=str,
+        default=None,
+        help="Language code appended to subtitle filenames (e.g. 'en' produces 'video.en.srt'). "
+             "Media servers such as Plex infer the subtitle language from the filename. Omit for no tag.",
+    )
+    parser.add_argument(
         "--embed",
         action="store_true",
         default=False,
@@ -1423,7 +1518,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-vad",
         action="store_true",
         default=False,
-        help="Disable Silero VAD filtering.",
+        help="Disable Silero VAD (silence filtering and ending subtitles when the voice stops).",
     )
     parser.add_argument(
         "--no-word-timestamps",
@@ -1522,7 +1617,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     def planned_outputs(video_path: Path) -> Tuple[dict[str, Path], Optional[Path]]:
         target_dir = output_dir_for(video_path) or video_path.parent
-        sub_paths = {fmt: target_dir / f"{video_path.stem}.{fmt}" for fmt in subtitle_formats}
+        stem = video_path.stem + (f".{args.sub_lang_tag}" if args.sub_lang_tag else "")
+        sub_paths = {fmt: target_dir / f"{stem}.{fmt}" for fmt in subtitle_formats}
         embed_path = None
         if args.embed and video_path.suffix.lower() in EMBED_SUBTITLE_CODECS:
             embed_path = target_dir / f"{video_path.stem}_subtitled{video_path.suffix}"
@@ -1647,6 +1743,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         result=result,
                         output_format=fmt,
                         output_dir=output_dir_for(video_path),
+                        lang_tag=args.sub_lang_tag,
                     )
                 sub_language = result.language
             else:

@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `--sub-lang-tag` appends a language code to subtitle filenames (e.g. `en` produces `video.en.srt`), so media servers such as Plex display the track's language instead of "Unknown".
+- Cue timing fixes: each subtitle ends ~0.5s after the speech under it stops, using Silero VAD speech regions detected from the temporary WAV; speech that starts just before the next subtitle's start belongs to that subtitle. Cues with no detected speech are left alone, and cues never get longer. If voice detection fails, a warning is logged and Whisper end times are kept. `--no-vad` disables it.
+- Reading-time cap as a backup: a cue never stays on screen much longer than it takes to read it (12 chars/s + 0.8s pad, between 1.5s and 7s).
+
+### Changed
+
+- `detect_speech_regions` reads the temporary WAV with the stdlib `wave` module instead of `faster_whisper.audio.decode_audio`, which calls `av.open(..., metadata_errors="ignore")` — a keyword the current PyAV releases do not accept (faster-whisper 1.2.1, PyAV 19.x).
+- Test suite grew to 102 tests, covering VAD-based cue trimming, the reading-time cap, the language-tag filenames, and the new CLI option.
+
 ## [0.1.0] - 2026-09-28
 
 First MVP release.
