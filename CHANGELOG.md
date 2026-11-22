@@ -9,13 +9,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `--sub-lang-tag` appends a language code to subtitle filenames (e.g. `en` produces `video.en.srt`), so media servers such as Plex display the track's language instead of "Unknown".
+- Repetition guard: runs of 3+ consecutive identical cues are flagged with a `Possible transcription loop` warning. Whisper in translate mode with beam search can latch onto a phrase during silence and repeat it until the end of the file (this happened in 7 of 8 Petra episodes); the warning names the file, the cue range, and the repeated text, and suggests re-transcribing with sampling decoding.
 - Cue timing fixes: each subtitle ends ~0.5s after the speech under it stops, using Silero VAD speech regions detected from the temporary WAV; speech that starts just before the next subtitle's start belongs to that subtitle. Cues with no detected speech are left alone, and cues never get longer. If voice detection fails, a warning is logged and Whisper end times are kept. `--no-vad` disables it.
 - Reading-time cap as a backup: a cue never stays on screen much longer than it takes to read it (12 chars/s + 0.8s pad, between 1.5s and 7s).
 
 ### Changed
 
 - `detect_speech_regions` reads the temporary WAV with the stdlib `wave` module instead of `faster_whisper.audio.decode_audio`, which calls `av.open(..., metadata_errors="ignore")` — a keyword the current PyAV releases do not accept (faster-whisper 1.2.1, PyAV 19.x).
-- Test suite grew to 102 tests, covering VAD-based cue trimming, the reading-time cap, the language-tag filenames, and the new CLI option.
+- Test suite grew to 109 tests, covering VAD-based cue trimming, the reading-time cap, the loop detector, the language-tag filenames, and the new CLI option.
 
 ## [0.1.0] - 2026-09-28
 

@@ -932,6 +932,35 @@ def request_remote_inference(
 # Transcription Core
 # ----------------------------------------------------------------------
 
+def detect_repeated_cue_runs(
+    cues: List[SubtitleCue], min_run: int = 3
+) -> List[Tuple[int, int, str]]:
+    """
+    Find runs of consecutive cues that display the same text.
+
+    Whisper (especially translate mode with beam search) can latch onto a phrase
+    during silence and repeat it for the rest of the audio, so a run of identical
+    cues means the transcript has looped and the file should be re-transcribed
+    with sampling decoding. Returns (start_index, end_index, text) triples with
+    inclusive 0-based indices; text is whitespace-normalized so rewrapped or
+    re-spaced repetitions still match.
+    """
+    def cue_text(cue: SubtitleCue) -> str:
+        return " ".join(" ".join(cue.lines).split())
+
+    runs: List[Tuple[int, int, str]] = []
+    i = 0
+    while i < len(cues):
+        text = cue_text(cues[i])
+        j = i
+        while j + 1 < len(cues) and cue_text(cues[j + 1]) == text:
+            j += 1
+        if j - i + 1 >= min_run and text:
+            runs.append((i, j, text))
+        i = j + 1
+    return runs
+
+
 def transcribe_video_file(
     video_path: Path,
     model: Optional[WhisperModel] = None,
@@ -1172,6 +1201,19 @@ def transcribe_video_file(
     if speech_regions:
         trim_cues_to_speech(all_cues, speech_regions)
     cap_cue_durations(all_cues)
+
+    # A run of identical cues means the model latched onto a phrase (common in
+    # translate mode over silence) and repeated it; flag it for re-transcription
+    repeated = detect_repeated_cue_runs(all_cues)
+    if repeated:
+        worst = max(repeated, key=lambda r: r[1] - r[0])
+        logger.warning(
+            f"Possible transcription loop in '{video_path.name}': "
+            f"{len(repeated)} run(s) of identical cue text, worst is cues "
+            f"{worst[0] + 1}-{worst[1] + 1} ({worst[1] - worst[0] + 1}x) "
+            f"repeating '{worst[2][:60]}' — re-transcribe with sampling "
+            f"decoding (e.g. --beam-size 1, --temperature 0.2)."
+        )
 
     logger.info(
         f"Processing complete: generated {len(all_cues)} subtitle cue(s) for '{video_path.name}'."

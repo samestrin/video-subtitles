@@ -20,6 +20,7 @@ from video_subtitles import (
     WordTiming,
     can_fit_in_cue,
     cap_cue_durations,
+    detect_repeated_cue_runs,
     trim_cues_to_speech,
     check_ffmpeg_installed,
     check_remote_api_health,
@@ -469,6 +470,33 @@ class TestTranscriptionAssembly(unittest.TestCase):
         for prev_cue, next_cue in zip(result.cues, result.cues[1:]):
             self.assertLessEqual(prev_cue.end, next_cue.start)
 
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+    def test_transcription_loop_logs_a_warning(self):
+        # Whisper can latch onto a phrase in translate mode and repeat it for the
+        # rest of the audio; the run of identical cues must be flagged loudly.
+        vid_path = self.temp_dir / "clip.mp4"
+        make_test_video(vid_path)
+
+        def word(text, start, end):
+            return SimpleNamespace(word=text, start=start, end=end, probability=0.9)
+
+        segments = [
+            SimpleNamespace(
+                start=float(i), end=float(i) + 0.5, text=" I wasn't there.",
+                words=[word(" I wasn't there.", float(i), float(i) + 0.5)],
+            )
+            for i in range(4)
+        ]
+        info = SimpleNamespace(duration=4.0, language="en", language_probability=1.0)
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter(segments), info)
+
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            transcribe_video_file(vid_path, model=fake_model, show_progress=False)
+        self.assertTrue(
+            any("transcription loop" in message for message in logs.output)
+        )
+
 
 class TestModelLoading(unittest.TestCase):
     def test_invalid_model_name_is_not_retried(self):
@@ -593,6 +621,47 @@ class TestFormattingEdgeCases(unittest.TestCase):
         self.assertEqual(long_cue.end, 2.0)
         self.assertAlmostEqual(short_speech.end, 6.0)
         self.assertEqual(no_speech.end, 25.0)
+
+    def test_repeated_cue_runs_are_detected(self):
+        cues = [
+            SubtitleCue(1, 0.0, 1.0, ["Hi there"]),
+            SubtitleCue(2, 1.0, 2.0, ["I wasn't there."]),
+            SubtitleCue(3, 2.0, 3.0, ["I wasn't there."]),
+            SubtitleCue(4, 3.0, 4.0, ["I wasn't there."]),
+            SubtitleCue(5, 4.0, 5.0, ["Something new"]),
+        ]
+        runs = detect_repeated_cue_runs(cues)
+        self.assertEqual(runs, [(1, 3, "I wasn't there.")])
+
+    def test_short_repeats_are_not_flagged(self):
+        cues = [SubtitleCue(i, float(i), float(i) + 1.0, ["Hey hey"]) for i in range(2)]
+        self.assertEqual(detect_repeated_cue_runs(cues), [])
+
+    def test_repeated_run_matches_across_line_breaks_and_spacing(self):
+        cues = [
+            SubtitleCue(1, 0.0, 1.0, ["I wasn't", "there."]),
+            SubtitleCue(2, 1.0, 2.0, ["I wasn't there."]),
+            SubtitleCue(3, 2.0, 3.0, ["  I   wasn't there. "]),
+        ]
+        runs = detect_repeated_cue_runs(cues)
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0][:2], (0, 2))
+
+    def test_blank_cues_do_not_form_a_run(self):
+        cues = [SubtitleCue(i, float(i), float(i) + 1.0, [""]) for i in range(4)]
+        self.assertEqual(detect_repeated_cue_runs(cues), [])
+
+    def test_multiple_repeated_runs_are_all_reported(self):
+        cues = [
+            SubtitleCue(i, float(i), float(i) + 0.5, ["aaa"] if i < 3 else "bbb")
+            for i in range(6)
+        ]
+        runs = detect_repeated_cue_runs(cues)
+        self.assertEqual([r[:2] for r in runs], [(0, 2), (3, 5)])
+
+    def test_min_run_threshold_is_respected(self):
+        cues = [SubtitleCue(1, 0.0, 1.0, ["same"]) for _ in range(4)]
+        self.assertEqual(detect_repeated_cue_runs(cues, min_run=5), [])
 
     def test_empty_inputs(self):
         self.assertEqual(chunk_words_into_cues([]), [])
