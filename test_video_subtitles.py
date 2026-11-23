@@ -1340,5 +1340,380 @@ class TestOpenAIStyleResponses(unittest.TestCase):
         self.assertEqual([cue.text for cue in result.cues], ["Bonjour", "tous"])
 
 
+def echo_reply(prefix="EN "):
+    """Fake request_llm_json that translates each cue as prefix + source text, with the right IDs."""
+    def fake(system_prompt, payload, **kwargs):
+        return {"translations": [{"id": c["id"], "text": prefix + c["text"]} for c in payload["cues"]]}
+    return fake
+
+
+def make_cues(texts, step=2.0):
+    return [SubtitleCue(i, (i - 1) * step, (i - 1) * step + 1.5, [t]) for i, t in enumerate(texts, start=1)]
+
+
+class TestSubtitleParsing(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_parse_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_srt_round_trip(self):
+        cues = [
+            SubtitleCue(1, 0.5, 2.25, ["Non sono stato io."]),
+            SubtitleCue(2, 3723.004, 3725.0, ["Prima riga", "seconda riga"]),
+        ]
+        path = self.temp_dir / "a.srt"
+        path.write_text(render_srt(cues), encoding="utf-8")
+        parsed = video_subtitles.parse_subtitle_file(path)
+        self.assertEqual(render_srt(parsed), render_srt(cues))
+
+    def test_vtt_round_trip_unescapes_markup(self):
+        cues = [SubtitleCue(1, 0.0, 1.0, ["Q&A <tag>"])]
+        path = self.temp_dir / "a.vtt"
+        path.write_text(render_vtt(cues), encoding="utf-8")
+        parsed = video_subtitles.parse_subtitle_file(path)
+        self.assertEqual(parsed[0].lines, ["Q&A <tag>"])
+
+    def test_crlf_bom_and_renumbering(self):
+        path = self.temp_dir / "b.srt"
+        path.write_bytes(
+            "﻿7\r\n00:00:01,000 --> 00:00:02,000\r\nCiao\r\n\r\n9\r\n00:00:03,000 --> 00:00:04,000 \r\nA dopo\r\n".encode()
+        )
+        parsed = video_subtitles.parse_subtitle_file(path)
+        self.assertEqual([(c.index, c.start, c.text) for c in parsed], [(1, 1.0, "Ciao"), (2, 3.0, "A dopo")])
+
+    def test_bad_timecode_raises(self):
+        path = self.temp_dir / "c.srt"
+        path.write_text("1\n00:00:01 --> 00:00:02,000\nCiao\n", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            video_subtitles.parse_subtitle_file(path)
+
+
+class TestLLMRequest(unittest.TestCase):
+    def reply(self, content, status=200):
+        return httpx.Response(
+            status, json={"choices": [{"message": {"content": content}}]},
+            request=httpx.Request("POST", "http://llm/v1/chat/completions"),
+        )
+
+    def call(self, response=None, side_effect=None):
+        with mock.patch.object(video_subtitles.httpx, "post", return_value=response, side_effect=side_effect) as post:
+            result = video_subtitles.request_llm_json(
+                llm_url="http://llm:4000", model="m", system_prompt="sys", payload={"cues": []}, api_key="k"
+            )
+        return result, post
+
+    def test_sends_chat_request_and_parses_json(self):
+        result, post = self.call(self.reply('{"translations": []}'))
+        self.assertEqual(result, {"translations": []})
+        self.assertEqual(post.call_args[0][0], "http://llm:4000/v1/chat/completions")
+        body = post.call_args[1]["json"]
+        self.assertEqual(body["model"], "m")
+        self.assertEqual(body["temperature"], 0)
+        self.assertEqual(post.call_args[1]["headers"], {"Authorization": "Bearer k"})
+
+    def test_strips_think_block_and_code_fence(self):
+        content = '<think>{"not": "this"}</think>\n```json\n{"translations": [{"id": 1, "text": "Hi"}]}\n```'
+        result, _ = self.call(self.reply(content))
+        self.assertEqual(result["translations"][0]["text"], "Hi")
+
+    def test_errors_raise_translation_error(self):
+        cases = [
+            dict(response=self.reply("no json here")),
+            dict(response=self.reply("{broken")),
+            dict(response=self.reply('{"a": 1}', status=500)),
+            dict(response=httpx.Response(200, json={"choices": []}, request=httpx.Request("POST", "http://x"))),
+            dict(response=self.reply(None)),
+            dict(side_effect=httpx.ConnectError("down")),
+        ]
+        for case in cases:
+            with self.subTest(case=case), self.assertRaises(video_subtitles.TranslationError):
+                self.call(**case)
+
+    def test_check_llm_api(self):
+        ok = httpx.Response(200, request=httpx.Request("GET", "http://x"))
+        with mock.patch.object(video_subtitles.httpx, "get", return_value=ok) as get:
+            self.assertTrue(video_subtitles.check_llm_api("http://llm:4000/v1", api_key="k"))
+        self.assertEqual(get.call_args[0][0], "http://llm:4000/v1/models")
+        with mock.patch.object(video_subtitles.httpx, "get", side_effect=httpx.ConnectError("down")):
+            self.assertFalse(video_subtitles.check_llm_api("http://llm:4000"))
+
+
+class TestTranslateCues(unittest.TestCase):
+    def translate(self, cues, fake, **kwargs):
+        with mock.patch.object(video_subtitles, "request_llm_json", side_effect=fake) as req:
+            result = video_subtitles.translate_cues(
+                cues, "it", "en", llm_url="http://llm", llm_model="m", **kwargs
+            )
+        return result, req
+
+    def test_keeps_count_index_and_timecodes(self):
+        cues = make_cues([f"riga {i}" for i in range(1, 96)])
+        result, req = self.translate(cues, echo_reply())
+        self.assertEqual(len(result), 95)
+        self.assertEqual(req.call_count, 3)  # batches of 40
+        for src, out in zip(cues, result):
+            self.assertEqual((out.index, out.start, out.end), (src.index, src.start, src.end))
+            self.assertEqual(out.text, "EN " + src.text)
+
+    def test_context_carries_previous_translations(self):
+        cues = make_cues([f"riga {i}" for i in range(1, 46)])
+        _, req = self.translate(cues, echo_reply())
+        second_payload = req.call_args_list[1][1]["payload"]
+        self.assertEqual(len(second_payload["context"]), video_subtitles.TRANSLATION_CONTEXT_CUES)
+        self.assertEqual(second_payload["context"][-1], {"source": "riga 40", "translation": "EN riga 40"})
+        self.assertEqual(second_payload["cues"][0]["id"], 41)
+
+    def test_bad_replies_are_retried(self):
+        bad_replies = [
+            {"translations": [{"id": 2, "text": "x"}, {"id": 1, "text": "y"}]},  # wrong order
+            {"translations": [{"id": 1, "text": "x"}]},  # missing ID
+            {"translations": [{"id": 1, "text": "x"}, {"id": 2, "text": "y"}, {"id": 3, "text": "z"}]},  # extra
+            {"translations": [{"id": 1, "text": "  "}, {"id": 2, "text": "y"}]},  # empty text
+            {"wrong": []},
+        ]
+        for bad in bad_replies:
+            calls = []
+
+            def fake(system_prompt, payload, **kwargs):
+                calls.append(payload)
+                return bad if len(calls) == 1 else echo_reply()(system_prompt, payload)
+
+            with self.subTest(bad=bad):
+                result, _ = self.translate(make_cues(["uno", "due"]), fake)
+                self.assertEqual([c.text for c in result], ["EN uno", "EN due"])
+                self.assertEqual(len(calls), 2)
+
+    def test_failing_batch_is_split_then_fails_on_single_cue(self):
+        calls = []
+
+        def fake(system_prompt, payload, **kwargs):
+            ids = [c["id"] for c in payload["cues"]]
+            calls.append(ids)
+            if 2 in ids:
+                raise video_subtitles.TranslationError("bad")
+            return echo_reply()(system_prompt, payload)
+
+        with self.assertRaisesRegex(video_subtitles.TranslationError, "Cue 2 could not be translated"):
+            self.translate(make_cues(["uno", "due", "tre", "quattro"]), fake)
+        attempts = 1 + video_subtitles.TRANSLATION_RETRIES
+        self.assertEqual(calls[:attempts], [[1, 2, 3, 4]] * attempts)
+        self.assertEqual(calls[attempts:attempts * 2], [[1, 2]] * attempts)
+        self.assertEqual(calls[attempts * 2:], [[1]] + [[2]] * attempts)
+
+    def test_split_recovers_when_halves_succeed(self):
+        def fake(system_prompt, payload, **kwargs):
+            if len(payload["cues"]) == 4:
+                raise video_subtitles.TranslationError("too many")
+            return echo_reply()(system_prompt, payload)
+
+        result, _ = self.translate(make_cues(["uno", "due", "tre", "quattro"]), fake)
+        self.assertEqual([c.text for c in result], ["EN uno", "EN due", "EN tre", "EN quattro"])
+
+    def test_long_translation_is_shortened(self):
+        long_text = "word " * 30
+
+        def fake(system_prompt, payload, **kwargs):
+            if "shorten" in system_prompt:
+                return {"translations": [{"id": c["id"], "text": "Short."} for c in payload["cues"]]}
+            return {"translations": [{"id": c["id"], "text": long_text} for c in payload["cues"]]}
+
+        result, req = self.translate(make_cues(["lungo"]), fake)
+        self.assertEqual(result[0].lines, ["Short."])
+        self.assertEqual(req.call_count, 2)
+
+    def test_long_translation_keeps_all_text_when_shortening_fails(self):
+        long_text = " ".join(f"w{i}" for i in range(40))
+
+        def fake(system_prompt, payload, **kwargs):
+            if "shorten" in system_prompt:
+                raise video_subtitles.TranslationError("no")
+            return {"translations": [{"id": c["id"], "text": long_text} for c in payload["cues"]]}
+
+        with self.assertLogs(video_subtitles.logger, "WARNING") as logs:
+            result, _ = self.translate(make_cues(["lungo"]), fake, max_line_len=42, max_lines=2)
+        self.assertEqual(" ".join(result[0].lines), long_text)
+        self.assertGreater(len(result[0].lines), 2)
+        self.assertTrue(any("no text is dropped" in line for line in logs.output))
+
+    def test_empty_source_cue_is_not_sent(self):
+        cues = make_cues(["uno", "due"])
+        cues[1].lines = []
+        result, req = self.translate(cues, echo_reply())
+        self.assertEqual([c["id"] for c in req.call_args[1]["payload"]["cues"]], [1])
+        self.assertEqual(result[1].lines, [])
+
+    def test_repeated_translations_are_flagged(self):
+        def fake(system_prompt, payload, **kwargs):
+            return {"translations": [{"id": c["id"], "text": "Same."} for c in payload["cues"]]}
+
+        with self.assertLogs(video_subtitles.logger, "WARNING") as logs:
+            self.translate(make_cues(["a", "b", "c"]), fake)
+        self.assertTrue(any("repeat the same text" in line for line in logs.output))
+
+    def test_prompt_names_languages(self):
+        _, req = self.translate(make_cues(["uno"]), echo_reply())
+        prompt = req.call_args[1]["system_prompt"]
+        self.assertIn("from Italian to English", prompt)
+        self.assertEqual(video_subtitles.language_name("xx"), "xx")
+
+
+class TestTwoPassMain(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_twopass_"))
+        self.video = self.temp_dir / "clip.mkv"
+        self.video.write_text("dummy", encoding="utf-8")
+        self.source_cues = make_cues(["Non sono stato io.", "Quale strada?"])
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(video_path, "it", 1.0, 4.0, self.source_cues)
+
+    def run_main(self, extra, transcribe=None, llm=None, llm_ok=True):
+        argv = [str(self.video), "--translate-to", "en", "--llm-url", "http://llm", "--llm-model", "m", *extra]
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(video_subtitles, "check_llm_api", return_value=llm_ok), \
+                mock.patch.object(
+                    video_subtitles, "transcribe_video_file", side_effect=transcribe or self.fake_result
+                ) as fake_transcribe, \
+                mock.patch.object(video_subtitles, "request_llm_json", side_effect=llm or echo_reply()) as fake_llm, \
+                mock.patch.object(video_subtitles, "embed_subtitles_into_container") as fake_embed:
+            code = main(argv)
+        return code, fake_transcribe, fake_llm, fake_embed
+
+    def test_invalid_option_mixes(self):
+        cases = [
+            ["--translate-to", "en", "--task", "translate", "--llm-url", "u", "--llm-model", "m"],
+            ["--translate-to", "en", "--sub-lang-tag", "en", "--llm-url", "u", "--llm-model", "m"],
+            ["--translate-to", "en", "--llm-model", "m"],
+            ["--translate-to", "en", "--llm-url", "u"],
+            ["--translate-to", "klingon", "--llm-url", "u", "--llm-model", "m"],
+        ]
+        for extra in cases:
+            with self.subTest(extra=extra), mock.patch.dict(os.environ, {}, clear=False), \
+                    mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                main([str(self.video), *extra])
+
+    def test_llm_options_default_from_environment(self):
+        env = {
+            "VIDEO_SUBTITLES_LLM_URL": "http://env-llm",
+            "VIDEO_SUBTITLES_LLM_MODEL": "env-model",
+            "VIDEO_SUBTITLES_LLM_API_KEY": "env-key",
+        }
+        with mock.patch.dict(os.environ, env):
+            args = build_parser().parse_args(["x"])
+        self.assertEqual((args.llm_url, args.llm_model, args.llm_api_key), ("http://env-llm", "env-model", "env-key"))
+
+    def test_writes_source_and_target_files(self):
+        code, fake_transcribe, _, _ = self.run_main([])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake_transcribe.call_args[1]["task"], "transcribe")
+        source = (self.temp_dir / "clip.it.srt").read_text(encoding="utf-8")
+        target = (self.temp_dir / "clip.en.srt").read_text(encoding="utf-8")
+        self.assertIn("Non sono stato io.", source)
+        self.assertIn("EN Non sono stato io.", target)
+        # Same timecodes in both files
+        timing = lambda s: re.findall(r".* --> .*", s)  # noqa: E731
+        self.assertEqual(timing(source), timing(target))
+
+    def test_existing_source_file_skips_whisper(self):
+        (self.temp_dir / "clip.it.srt").write_text(render_srt(self.source_cues), encoding="utf-8")
+        code, fake_transcribe, _, _ = self.run_main(["--language", "it"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        self.assertTrue((self.temp_dir / "clip.en.srt").exists())
+
+    def test_overwrite_transcribes_again(self):
+        (self.temp_dir / "clip.it.srt").write_text(render_srt(self.source_cues), encoding="utf-8")
+        code, fake_transcribe, _, _ = self.run_main(["--language", "it", "--overwrite"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_called_once()
+
+    def test_existing_target_is_skipped(self):
+        (self.temp_dir / "clip.en.srt").write_text("done", encoding="utf-8")
+        code, fake_transcribe, fake_llm, _ = self.run_main([])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        fake_llm.assert_not_called()
+
+    def test_loop_gate_stops_translation(self):
+        self.source_cues = make_cues(["Non sono stato io."] * video_subtitles.LOOP_GATE_MIN_RUN)
+        code, _, fake_llm, _ = self.run_main([])
+        self.assertEqual(code, 1)
+        fake_llm.assert_not_called()
+        self.assertTrue((self.temp_dir / "clip.it.srt").exists(), "Source file is kept for inspection")
+        self.assertFalse((self.temp_dir / "clip.en.srt").exists())
+
+    def test_loop_gate_allows_short_real_repeats(self):
+        self.source_cues = make_cues(["Non sono stato io."] * 5)
+        code, _, fake_llm, _ = self.run_main([])
+        self.assertEqual(code, 0)
+        fake_llm.assert_called()
+
+    def test_same_language_writes_one_file_without_llm(self):
+        def english(video_path, **kwargs):
+            return video_subtitles.TranscriptionResult(video_path, "en", 1.0, 4.0, self.source_cues)
+
+        code, _, fake_llm, _ = self.run_main([], transcribe=english)
+        self.assertEqual(code, 0)
+        fake_llm.assert_not_called()
+        self.assertEqual(sorted(p.name for p in self.temp_dir.glob("*.srt")), ["clip.en.srt"])
+
+    def test_translation_failure_keeps_source(self):
+        def broken(system_prompt, payload, **kwargs):
+            raise video_subtitles.TranslationError("down")
+
+        code, _, _, _ = self.run_main([], llm=broken)
+        self.assertEqual(code, 1)
+        self.assertTrue((self.temp_dir / "clip.it.srt").exists())
+        self.assertFalse((self.temp_dir / "clip.en.srt").exists())
+
+    def test_unreachable_llm_fails_before_work(self):
+        code, fake_transcribe, _, _ = self.run_main([], llm_ok=False)
+        self.assertEqual(code, 1)
+        fake_transcribe.assert_not_called()
+
+    def test_embed_uses_target_file(self):
+        code, _, _, fake_embed = self.run_main(["--embed"])
+        self.assertEqual(code, 0)
+        kwargs = fake_embed.call_args[1]
+        self.assertEqual(kwargs["subtitle_path"], self.temp_dir / "clip.en.srt")
+        self.assertEqual(kwargs["language"], "en")
+
+    def test_embed_only_reuses_target_language(self):
+        (self.temp_dir / "clip.en.srt").write_text(render_srt(self.source_cues), encoding="utf-8")
+        code, fake_transcribe, _, fake_embed = self.run_main(["--embed"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(fake_embed.call_args[1]["language"], "en")
+
+    def test_both_formats(self):
+        code, _, _, _ = self.run_main(["--output-format", "both"])
+        self.assertEqual(code, 0)
+        names = sorted(p.name for p in self.temp_dir.iterdir() if p.suffix in (".srt", ".vtt"))
+        self.assertEqual(names, ["clip.en.srt", "clip.en.vtt", "clip.it.srt", "clip.it.vtt"])
+
+
+@unittest.skipUnless(
+    os.environ.get("VIDEO_SUBTITLES_TEST_LLM_URL") and os.environ.get("VIDEO_SUBTITLES_TEST_LLM_MODEL"),
+    "Set VIDEO_SUBTITLES_TEST_LLM_URL and VIDEO_SUBTITLES_TEST_LLM_MODEL to test a live chat API.",
+)
+class TestLiveLLMTranslation(unittest.TestCase):
+    def test_translates_three_italian_cues(self):
+        cues = make_cues(["Non sono stato io.", "Dove hai incontrato la ragazza?", "Quale strada?"])
+        result = video_subtitles.translate_cues(
+            cues, "it", "en",
+            llm_url=os.environ["VIDEO_SUBTITLES_TEST_LLM_URL"],
+            llm_model=os.environ["VIDEO_SUBTITLES_TEST_LLM_MODEL"],
+            llm_api_key=os.environ.get("VIDEO_SUBTITLES_LLM_API_KEY"),
+        )
+        self.assertEqual([(c.index, c.start, c.end) for c in result], [(c.index, c.start, c.end) for c in cues])
+        self.assertTrue(all(c.text for c in result))
+        self.assertIn("girl", result[1].text.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

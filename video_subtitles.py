@@ -6,6 +6,7 @@ generate accurate SRT/VTT subtitle files using local Whisper inference (faster-w
 
 import argparse
 import contextlib
+import json
 import logging
 import math
 import os
@@ -1315,6 +1316,307 @@ def export_subtitles(
 
 
 # ----------------------------------------------------------------------
+# Two-Pass Translation (text LLM over an OpenAI-compatible chat API)
+# ----------------------------------------------------------------------
+
+# Cues sent in one translation request, and earlier cues sent with it as read-only context
+TRANSLATION_BATCH_SIZE = 40
+TRANSLATION_CONTEXT_CUES = 5
+# Extra attempts for one batch before it is split in half
+TRANSLATION_RETRIES = 2
+# A run this long of identical source cues is a Whisper loop, not dialogue, so translation stops.
+# Real dialogue repeats too (Petra S01e01 has the same line 5 times in one scene).
+LOOP_GATE_MIN_RUN = 10
+
+_TIMECODE_RE = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{3})")
+
+
+class TranslationError(RuntimeError):
+    """Raised when the text LLM fails or returns a reply that does not match the cues sent."""
+
+
+def language_name(code: str) -> str:
+    """Returns the English name of a language code for prompts (e.g. 'it' -> 'Italian')."""
+    entry = WHISPER_LANGUAGES.get(code)
+    return entry[0].title() if entry else code
+
+
+def _parse_timecode(value: str) -> float:
+    match = _TIMECODE_RE.fullmatch(value.strip())
+    if not match:
+        raise ValueError(f"Invalid timecode: {value!r}")
+    hours, mins, secs, millis = (int(g) for g in match.groups())
+    return hours * 3600 + mins * 60 + secs + millis / 1000.0
+
+
+def parse_subtitle_file(path: Path) -> List[SubtitleCue]:
+    """
+    Reads an SRT or WebVTT file written by this tool (or edited by hand) back into cues.
+    Cues are renumbered from 1. Blocks without a timing line (such as the WEBVTT header) are skipped.
+    """
+    content = path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    is_vtt = path.suffix.lower() == ".vtt"
+    cues: List[SubtitleCue] = []
+    for block in re.split(r"\n\s*\n", content):
+        lines = block.strip("\n").split("\n")
+        timing_idx = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing_idx is None:
+            continue
+        start_str, end_str = lines[timing_idx].split("-->", 1)
+        # WebVTT may add cue settings after the end time (e.g. "align:start")
+        end_str = end_str.strip().split()[0] if end_str.strip() else end_str
+        text_lines = lines[timing_idx + 1 :]
+        if is_vtt:
+            text_lines = [
+                line.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") for line in text_lines
+            ]
+        cues.append(
+            SubtitleCue(len(cues) + 1, _parse_timecode(start_str), _parse_timecode(end_str), text_lines)
+        )
+    return cues
+
+
+def _extract_json_object(content: str) -> Any:
+    """Parses the JSON object in a model reply, ignoring <think> blocks and Markdown code fences."""
+    if "</think>" in content:
+        content = content.rsplit("</think>", 1)[1]
+    start, end = content.find("{"), content.rfind("}")
+    if start < 0 or end < start:
+        raise TranslationError(f"Reply has no JSON object: {content[:200]!r}")
+    try:
+        return json.loads(content[start : end + 1])
+    except json.JSONDecodeError as e:
+        raise TranslationError(f"Reply is not valid JSON ({e}): {content[:200]!r}") from e
+
+
+def check_llm_api(llm_url: str, api_key: Optional[str] = None, timeout: float = 10.0) -> bool:
+    """Checks that the OpenAI-compatible chat API answers on /v1/models."""
+    if httpx is None:
+        raise RuntimeError("httpx is required for remote API calls. Install with: pip install httpx")
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+    try:
+        resp = httpx.get(f"{normalize_api_url(llm_url)}/models", headers=headers, timeout=timeout)
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def request_llm_json(
+    llm_url: str,
+    model: str,
+    system_prompt: str,
+    payload: Any,
+    api_key: Optional[str] = None,
+    timeout: float = 600.0,
+) -> Any:
+    """Sends one chat completion request and returns the JSON object in the reply."""
+    if httpx is None:
+        raise RuntimeError("httpx is required for remote API calls. Install with: pip install httpx")
+    endpoint = f"{normalize_api_url(llm_url)}/chat/completions"
+    body = {
+        "model": model,
+        "temperature": 0,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ],
+    }
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
+    try:
+        resp = httpx.post(endpoint, json=body, headers=headers, timeout=timeout)
+    except httpx.HTTPError as e:
+        raise TranslationError(f"Chat API request to {endpoint} failed: {e}") from e
+    if resp.status_code != 200:
+        raise TranslationError(f"Chat API request failed [{resp.status_code}]: {resp.text[:300]}")
+    try:
+        content = resp.json()["choices"][0]["message"]["content"]
+    except (ValueError, KeyError, IndexError, TypeError) as e:
+        raise TranslationError(f"Chat API reply has no message content: {resp.text[:300]}") from e
+    if not isinstance(content, str):
+        raise TranslationError("Chat API reply has no message content.")
+    return _extract_json_object(content)
+
+
+def _validated_texts(reply: Any, ids: Sequence[int], key: str = "translations") -> List[str]:
+    """Returns the reply texts in order, or raises if the IDs differ from the IDs sent."""
+    items = reply.get(key) if isinstance(reply, dict) else None
+    if not isinstance(items, list):
+        raise TranslationError(f"Reply has no '{key}' list.")
+    got_ids = [item.get("id") if isinstance(item, dict) else None for item in items]
+    if got_ids != list(ids):
+        raise TranslationError(f"Reply IDs {got_ids} do not match the IDs sent {list(ids)}.")
+    texts = []
+    for item in items:
+        text = item.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise TranslationError(f"Reply has an empty translation for cue {item.get('id')}.")
+        texts.append(" ".join(text.split()))
+    return texts
+
+
+def _translation_prompt(source_lang: str, target_lang: str, max_chars: int) -> str:
+    return (
+        f"You translate film and TV subtitles from {language_name(source_lang)} "
+        f"to {language_name(target_lang)}.\n"
+        'You receive JSON with "context" (earlier cues and their translations, for reference only) '
+        'and "cues" (the cues to translate).\n'
+        "Rules:\n"
+        '- Translate every cue in "cues". Return exactly one translation for each cue, '
+        "with the same id, in the same order.\n"
+        "- Never merge, split, skip, or add cues. A cue can be part of a sentence that continues "
+        "in the next cue. Translate only the part in that cue.\n"
+        f"- Keep each translation short enough to read as a subtitle: at most {max_chars} characters.\n"
+        "- Keep names as they are. Do not add notes or explanations.\n"
+        'Reply with JSON only, in this form: {"translations": [{"id": 1, "text": "..."}]}'
+    )
+
+
+def _shorten_prompt(target_lang: str, max_chars: int) -> str:
+    return (
+        f"You shorten {language_name(target_lang)} subtitle translations that are too long to display.\n"
+        'You receive JSON with "cues". Each cue has an id, the source text, and the current translation.\n'
+        f"Rewrite each translation so it has at most {max_chars} characters and keeps the meaning.\n"
+        "Return exactly one text for each cue, with the same id, in the same order.\n"
+        'Reply with JSON only, in this form: {"translations": [{"id": 1, "text": "..."}]}'
+    )
+
+
+def _cue_source_text(cue: SubtitleCue) -> str:
+    return " ".join(" ".join(cue.lines).split())
+
+
+def translate_batch(
+    batch: Sequence[Tuple[int, str]],
+    context: Sequence[Tuple[str, str]],
+    llm_options: dict,
+    system_prompt: str,
+) -> List[str]:
+    """
+    Translates (id, text) pairs. A reply whose IDs do not match is sent again; if it still fails,
+    the batch is split in half. A single cue that keeps failing raises TranslationError.
+    """
+    ids = [cue_id for cue_id, _ in batch]
+    payload = {
+        "context": [{"source": src, "translation": tr} for src, tr in context],
+        "cues": [{"id": cue_id, "text": text} for cue_id, text in batch],
+    }
+    last_error: Optional[Exception] = None
+    for attempt in range(1 + TRANSLATION_RETRIES):
+        try:
+            return _validated_texts(request_llm_json(system_prompt=system_prompt, payload=payload, **llm_options), ids)
+        except TranslationError as e:
+            last_error = e
+            logger.warning(
+                f"Translation of cues {ids[0]}-{ids[-1]} failed (attempt {attempt + 1}): {e}"
+            )
+    if len(batch) == 1:
+        raise TranslationError(f"Cue {ids[0]} could not be translated: {last_error}")
+    half = len(batch) // 2
+    first = translate_batch(batch[:half], context, llm_options, system_prompt)
+    first_context = list(context) + [(text, tr) for (_, text), tr in zip(batch[:half], first)]
+    second = translate_batch(
+        batch[half:], first_context[-TRANSLATION_CONTEXT_CUES:], llm_options, system_prompt
+    )
+    return first + second
+
+
+def fits_in_cue(text: str, max_line_len: int, max_lines: int) -> bool:
+    return can_fit_in_cue(text.split(), max_line_len=max_line_len, max_lines=max_lines)
+
+
+def wrap_translated_text(text: str, max_line_len: int = 42, max_lines: int = 2) -> List[str]:
+    """
+    Wraps translated text into cue lines. Text that does not fit in max_lines is kept on
+    extra lines, because dropping words from a translation would change its meaning.
+    """
+    words = text.split()
+    if can_fit_in_cue(words, max_line_len=max_line_len, max_lines=max_lines):
+        return format_cue_lines(words, max_line_len=max_line_len, max_lines=max_lines)
+    return textwrap.wrap(" ".join(words), width=max_line_len)
+
+
+def translate_cues(
+    cues: Sequence[SubtitleCue],
+    source_lang: str,
+    target_lang: str,
+    llm_url: str,
+    llm_model: str,
+    llm_api_key: Optional[str] = None,
+    timeout: float = 600.0,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+) -> List[SubtitleCue]:
+    """
+    Translates cue text with a text LLM. Every output cue keeps the index and timecodes of its
+    source cue, so the translated file has the same timing as the source file.
+    """
+    max_chars = max_line_len * max_lines
+    llm_options = dict(llm_url=llm_url, model=llm_model, api_key=llm_api_key, timeout=timeout)
+    system_prompt = _translation_prompt(source_lang, target_lang, max_chars)
+    sources = [_cue_source_text(cue) for cue in cues]
+    items = [(i + 1, text) for i, text in enumerate(sources) if text]
+    translations: dict[int, str] = {}
+
+    total_batches = math.ceil(len(items) / TRANSLATION_BATCH_SIZE) if items else 0
+    for batch_no, start in enumerate(range(0, len(items), TRANSLATION_BATCH_SIZE), start=1):
+        batch = items[start : start + TRANSLATION_BATCH_SIZE]
+        context = [
+            (text, translations[cue_id])
+            for cue_id, text in items[max(0, start - TRANSLATION_CONTEXT_CUES) : start]
+        ]
+        logger.info(
+            f"Translating cues {batch[0][0]}-{batch[-1][0]} of {len(cues)} "
+            f"(batch {batch_no}/{total_batches})..."
+        )
+        texts = translate_batch(batch, context, llm_options, system_prompt)
+        for (cue_id, _), text in zip(batch, texts):
+            translations[cue_id] = text
+
+        too_long = [
+            (cue_id, text) for cue_id, text in batch
+            if not fits_in_cue(translations[cue_id], max_line_len, max_lines)
+        ]
+        if too_long:
+            ids = [cue_id for cue_id, _ in too_long]
+            payload = {
+                "cues": [
+                    {"id": cue_id, "source": text, "text": translations[cue_id]} for cue_id, text in too_long
+                ]
+            }
+            try:
+                reply = request_llm_json(
+                    system_prompt=_shorten_prompt(target_lang, max_chars), payload=payload, **llm_options
+                )
+                for cue_id, text in zip(ids, _validated_texts(reply, ids)):
+                    translations[cue_id] = text
+            except TranslationError as e:
+                logger.warning(f"Could not shorten long translations for cues {ids}: {e}")
+            still_long = [i for i in ids if not fits_in_cue(translations[i], max_line_len, max_lines)]
+            if still_long:
+                logger.warning(
+                    f"Cue(s) {still_long} use more than {max_lines} lines, so no text is dropped."
+                )
+
+    translated = [
+        SubtitleCue(
+            cue.index,
+            cue.start,
+            cue.end,
+            wrap_translated_text(translations[i], max_line_len, max_lines) if i in translations else [],
+        )
+        for i, cue in enumerate(cues, start=1)
+    ]
+    repeated = detect_repeated_cue_runs(translated)
+    if repeated:
+        worst = max(repeated, key=lambda r: r[1] - r[0])
+        logger.warning(
+            f"Translated cues repeat the same text: {len(repeated)} run(s), worst is cues "
+            f"{worst[0] + 1}-{worst[1] + 1} ('{worst[2][:60]}')."
+        )
+    return translated
+
+
+# ----------------------------------------------------------------------
 # Container Embedding (Soft-Embedding)
 # ----------------------------------------------------------------------
 
@@ -1597,6 +1899,33 @@ def build_parser() -> argparse.ArgumentParser:
              "(translates foreign speech to English subtitles).",
     )
     parser.add_argument(
+        "--translate-to",
+        type=str,
+        default=None,
+        help="Two-pass mode: transcribe in the original language, then translate the subtitle text "
+             "to this language (e.g. 'en') with a text LLM. Writes '<name>.<source>.srt' and "
+             "'<name>.<target>.srt'. Needs --llm-url and --llm-model.",
+    )
+    parser.add_argument(
+        "--llm-url",
+        type=str,
+        default=os.environ.get("VIDEO_SUBTITLES_LLM_URL"),
+        help="URL of an OpenAI-compatible chat API for --translate-to (e.g. 'http://litellm:4000'). "
+             "Defaults to the VIDEO_SUBTITLES_LLM_URL environment variable.",
+    )
+    parser.add_argument(
+        "--llm-model",
+        type=str,
+        default=os.environ.get("VIDEO_SUBTITLES_LLM_MODEL"),
+        help="Model name for --translate-to. Defaults to the VIDEO_SUBTITLES_LLM_MODEL environment variable.",
+    )
+    parser.add_argument(
+        "--llm-api-key",
+        type=str,
+        default=os.environ.get("VIDEO_SUBTITLES_LLM_API_KEY"),
+        help="Bearer token for the chat API. Defaults to the VIDEO_SUBTITLES_LLM_API_KEY environment variable.",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -1623,6 +1952,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(f"{name} must be at least 1 (got {value}).")
     if args.api_timeout <= 0:
         parser.error(f"--api-timeout must be greater than 0 (got {args.api_timeout}).")
+
+    target_lang: Optional[str] = None
+    source_lang_arg = normalize_language_code(args.language) if args.language else None
+    if args.translate_to:
+        target_lang = normalize_language_code(args.translate_to)
+        if target_lang not in WHISPER_LANGUAGES:
+            parser.error(f"--translate-to: unknown language '{args.translate_to}'.")
+        if args.task == "translate":
+            parser.error("--translate-to and --task translate are two ways to translate. Use only one.")
+        if args.sub_lang_tag:
+            parser.error("--translate-to sets the file language tags itself. Do not use --sub-lang-tag with it.")
+        if not args.llm_url or not args.llm_model:
+            parser.error("--translate-to needs --llm-url and --llm-model (or VIDEO_SUBTITLES_LLM_URL / _MODEL).")
 
     # 1. System prerequisites check
     try:
@@ -1657,10 +1999,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     subtitle_formats = ["srt", "vtt"] if args.output_format == "both" else [args.output_format]
 
+    # In two-pass mode the final files carry the target language tag
+    output_tag = target_lang or args.sub_lang_tag
+
+    def subtitle_paths(video_path: Path, tag: Optional[str]) -> dict[str, Path]:
+        target_dir = output_dir_for(video_path) or video_path.parent
+        stem = video_path.stem + (f".{tag}" if tag else "")
+        return {fmt: target_dir / f"{stem}.{fmt}" for fmt in subtitle_formats}
+
     def planned_outputs(video_path: Path) -> Tuple[dict[str, Path], Optional[Path]]:
         target_dir = output_dir_for(video_path) or video_path.parent
-        stem = video_path.stem + (f".{args.sub_lang_tag}" if args.sub_lang_tag else "")
-        sub_paths = {fmt: target_dir / f"{stem}.{fmt}" for fmt in subtitle_formats}
+        sub_paths = subtitle_paths(video_path, output_tag)
         embed_path = None
         if args.embed and video_path.suffix.lower() in EMBED_SUBTITLE_CODECS:
             embed_path = target_dir / f"{video_path.stem}_subtitled{video_path.suffix}"
@@ -1671,8 +2020,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pre_existing: set[Path] = set()
     for vp in video_files:
         vp_subs, vp_embed = planned_outputs(vp)
+        source_subs = subtitle_paths(vp, source_lang_arg).values() if target_lang and source_lang_arg else []
         pre_existing.update(
-            path for path in [*vp_subs.values(), vp_embed] if path is not None and path.exists()
+            path
+            for path in [*vp_subs.values(), *source_subs, vp_embed]
+            if path is not None and path.exists()
         )
 
     outputs_by_name: dict[Tuple[Path, str], List[str]] = {}
@@ -1716,6 +2068,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             logger.error(f"Failed to load Whisper model: {e}")
             return 1
 
+    if target_lang and not check_llm_api(args.llm_url, api_key=args.llm_api_key):
+        logger.error(
+            f"Failed to reach the chat API at '{args.llm_url}' (GET /v1/models). "
+            "Check --llm-url and --llm-api-key."
+        )
+        return 1
+
     # 4. Process each video file
     def transcribe(video_path: Path) -> TranscriptionResult:
         nonlocal model, active_device
@@ -1754,6 +2113,60 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             model, active_device, _ = load_whisper_model(model_size=model_size, device="cpu")
             return transcribe_video_file(model=model, **options)
 
+    def translate_video(video_path: Path, missing_formats: Sequence[str]) -> None:
+        """Two-pass mode: source-language cues (reused or transcribed), loop gate, then LLM translation."""
+        source_cues: Optional[List[SubtitleCue]] = None
+        source_lang = source_lang_arg
+        duration = 0.0
+        if source_lang and not args.overwrite:
+            # Reuse an earlier source file, so a failed translation does not cost another Whisper pass
+            existing = [p for p in subtitle_paths(video_path, source_lang).values() if p in pre_existing]
+            if existing:
+                logger.info(f"Reusing source subtitles '{existing[0].name}' (use --overwrite to transcribe again).")
+                source_cues = parse_subtitle_file(existing[0])
+        if source_cues is None:
+            result = transcribe(video_path)
+            source_lang, source_cues, duration = result.language, result.cues, result.duration
+            for fmt, path in subtitle_paths(video_path, source_lang).items():
+                if args.overwrite or path not in pre_existing:
+                    export_subtitles(
+                        result=result,
+                        output_format=fmt,
+                        output_dir=output_dir_for(video_path),
+                        lang_tag=source_lang,
+                    )
+        if source_lang == target_lang:
+            logger.info(f"Source language is already '{target_lang}'. No translation needed.")
+            return
+
+        loops = detect_repeated_cue_runs(source_cues, min_run=LOOP_GATE_MIN_RUN)
+        if loops:
+            start, end, text = max(loops, key=lambda r: r[1] - r[0])
+            raise RuntimeError(
+                f"The {source_lang} subtitles loop: cues {start + 1}-{end + 1} repeat '{text[:60]}'. "
+                "Translation stopped, so the loop is not translated. Check the source file."
+            )
+
+        translated = translate_cues(
+            source_cues,
+            source_lang=source_lang,
+            target_lang=target_lang,
+            llm_url=args.llm_url,
+            llm_model=args.llm_model,
+            llm_api_key=args.llm_api_key,
+            timeout=args.api_timeout,
+            max_line_len=args.max_line_len,
+            max_lines=args.max_lines,
+        )
+        translated_result = TranscriptionResult(video_path, target_lang, 1.0, duration, translated)
+        for fmt in missing_formats:
+            export_subtitles(
+                result=translated_result,
+                output_format=fmt,
+                output_dir=output_dir_for(video_path),
+                lang_tag=target_lang,
+            )
+
     successful_count = 0
     skipped_count = 0
     start_time = time.time()
@@ -1778,7 +2191,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 skipped_count += 1
                 continue
 
-            if missing_formats:
+            if missing_formats and target_lang:
+                sub_language = target_lang
+                translate_video(video_path, missing_formats)
+            elif missing_formats:
                 result = transcribe(video_path)
                 for fmt in missing_formats:
                     export_subtitles(
@@ -1790,7 +2206,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 sub_language = result.language
             else:
                 logger.info(f"Reusing existing subtitle file(s) for '{video_path.name}'.")
-                sub_language = "en" if args.task == "translate" else args.language
+                if target_lang:
+                    sub_language = target_lang
+                else:
+                    sub_language = "en" if args.task == "translate" else args.language
 
             kept = [path.name for fmt, path in sub_paths.items() if fmt not in missing_formats]
             if kept and missing_formats:

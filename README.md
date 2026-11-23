@@ -15,6 +15,7 @@ A standalone, production-ready Python CLI tool that extracts audio from video fi
   - Standard WebVTT format (`WEBVTT` header, `00:00:00.000 --> 00:00:00.000`).
   - **Broadcast-standard line wrapping:** Subtitles never exceed **2 lines** or **~42 characters per line**, with balanced line lengths and natural punctuation breaks.
 - **Remote Inference (Optional):** `--api-url` sends the audio to any server that implements the OpenAI speech-to-text API (`/v1/audio/transcriptions`), for example a GPU box on your network running speaches (formerly faster-whisper-server). Other servers with this endpoint, such as vLLM or LocalAI, should also work but are untested. Ollama does not provide this endpoint.
+- **Two-Pass Translation (Optional):** `--translate-to LANG` transcribes the speech in its original language, then translates the subtitle text with a text LLM behind any OpenAI-compatible chat API (`/v1/chat/completions`), such as litellm, vLLM, or OpenAI. Both files keep the same timecodes. It works for any target language, and it avoids the repeat loops that Whisper translate mode can produce on long files.
 - **Container Soft-Embedding:** `--embed` flag soft-embeds generated subtitles directly into an output MKV (`-c:s srt`) or MP4 (`-c:s mov_text`) container using stream copy without re-encoding video/audio tracks.
 - **Interactive Progress Bar:** Visual progress tracking via `tqdm` indicating processed audio duration in seconds, transcription speed, and active text snippet.
 
@@ -75,6 +76,10 @@ usage: video_subtitles.py [-h]
                           [--api-key API_KEY]
                           [--api-timeout API_TIMEOUT]
                           [--task {transcribe,translate}]
+                          [--translate-to TRANSLATE_TO]
+                          [--llm-url LLM_URL]
+                          [--llm-model LLM_MODEL]
+                          [--llm-api-key LLM_API_KEY]
                           [--verbose]
                           input
 ```
@@ -94,6 +99,10 @@ usage: video_subtitles.py [-h]
 | `--overwrite` | Reprocess videos whose requested outputs already exist. Without it, those videos are skipped. If only the embedded video is missing, the existing subtitle files (including hand edits) are embedded without transcribing again. | `False` |
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
+| `--translate-to` | Two-pass mode: transcribe in the original language, then translate the subtitle text to this language with a text LLM. Writes `<name>.<source>.srt` and `<name>.<target>.srt`. Cannot be used with `--task translate` or `--sub-lang-tag`. | None |
+| `--llm-url` | URL of an OpenAI-compatible chat API for `--translate-to` | `$VIDEO_SUBTITLES_LLM_URL` |
+| `--llm-model` | Model name for `--translate-to` | `$VIDEO_SUBTITLES_LLM_MODEL` |
+| `--llm-api-key` | Bearer token for the chat API | `$VIDEO_SUBTITLES_LLM_API_KEY` |
 | `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
 | `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
 | `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
@@ -130,7 +139,26 @@ python video_subtitles.py /path/to/french_videos/ \
   --output-format srt
 ```
 
-### 3. Local French to English Translation (CPU or Local CUDA)
+### 3. Two-Pass Translation with a Text LLM
+Transcribe Italian speech with a remote Whisper server, then translate the subtitles to English with an LLM:
+```bash
+python video_subtitles.py /path/to/italian_show/ \
+  --api-url http://gpu-server:8000 \
+  --language it \
+  --translate-to en \
+  --llm-url http://litellm:4000 \
+  --llm-model your-model-name
+```
+Each video gets `<name>.it.srt` and `<name>.en.srt`. How it works:
+- Cues go to the LLM in batches of 40, with the 5 cues before each batch as context.
+- Code checks each reply: every cue ID must come back, in order, with text. A bad reply is sent again, then split in half.
+- A translation that is too long is shortened once. If it is still too long, it uses extra lines, so no words are dropped.
+- If the source subtitles repeat the same cue 10 or more times in a row (a Whisper loop), the file stops before translation.
+- When `--language` is set and `<name>.<source>.srt` already exists, it is reused, so a re-run after an LLM failure skips Whisper.
+
+For reasoning models, thinking improved the translation in testing, at about 1.8x the time. Set it on the server side (for example in a litellm model alias).
+
+### 3b. Local French to English Translation (CPU or Local CUDA)
 Translate locally without any remote network server:
 ```bash
 python video_subtitles.py french_clip.mp4 \
@@ -179,7 +207,7 @@ This tests:
 ```bash
 python -m unittest test_video_subtitles.py -v
 ```
-All 94 unit tests (97% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, and CLI validation.
+All 141 unit tests (97% line coverage) verify timecode formatting, word chunking, text wrapping, VTT escaping, MP4/MKV/WebM container embedding, collision guards, directory filtering, model loading, CUDA fallback, skip/overwrite behavior, CLI validation, SRT/VTT parsing, and two-pass translation (reply checks, retries, batch splits, the loop gate, and source reuse).
 
 To also test against a live remote server, set `VIDEO_SUBTITLES_TEST_API_URL` in `.env` (or export it in your shell):
 
@@ -188,4 +216,6 @@ VIDEO_SUBTITLES_TEST_API_URL=http://gpu-server:8000
 ```
 
 Both the unit tests and `verify_video_subtitles.py` use this variable. Without it, the remote tests are skipped.
+
+To test translation against a live chat API, set `VIDEO_SUBTITLES_TEST_LLM_URL` and `VIDEO_SUBTITLES_TEST_LLM_MODEL` (and `VIDEO_SUBTITLES_LLM_API_KEY` if the API needs a key).
 
