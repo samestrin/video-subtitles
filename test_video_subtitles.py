@@ -1651,6 +1651,18 @@ class TestTwoPassMain(unittest.TestCase):
         fake_transcribe.assert_not_called()
         self.assertTrue((self.temp_dir / "clip.en.srt").exists())
 
+    def test_reused_source_gets_display_time_and_matches_target(self):
+        short = [SubtitleCue(1, 0.0, 0.3, ["Sì."]), SubtitleCue(2, 5.0, 6.5, ["Quale strada?"])]
+        source_path = self.temp_dir / "clip.it.srt"
+        source_path.write_text(render_srt(short), encoding="utf-8")
+        code, _, _, _ = self.run_main(["--language", "it"])
+        self.assertEqual(code, 0)
+        source = source_path.read_text(encoding="utf-8")
+        target = (self.temp_dir / "clip.en.srt").read_text(encoding="utf-8")
+        timing = lambda s: re.findall(r".* --> .*", s)  # noqa: E731
+        self.assertEqual(timing(source), timing(target))
+        self.assertIn("00:00:00,000 --> 00:00:01,000", source)
+
     def test_overwrite_transcribes_again(self):
         (self.temp_dir / "clip.it.srt").write_text(render_srt(self.source_cues), encoding="utf-8")
         code, fake_transcribe, _, _ = self.run_main(["--language", "it", "--overwrite"])

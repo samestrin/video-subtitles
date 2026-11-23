@@ -2146,8 +2146,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if existing:
                 logger.info(f"Reusing source subtitles '{existing[0].name}' (use --overwrite to transcribe again).")
                 source_cues = parse_subtitle_file(existing[0])
-                # Files from older runs may predate the minimum display time; the target keeps this timing
+                # Files from older runs may predate the minimum display time. Apply it and write the
+                # source back, so the source and target files keep the same timecodes.
+                before = [cue.end for cue in source_cues]
                 extend_short_cues(source_cues)
+                if [cue.end for cue in source_cues] != before:
+                    reused = TranscriptionResult(video_path, source_lang, 1.0, 0.0, source_cues)
+                    for fmt, path in subtitle_paths(video_path, source_lang).items():
+                        if path in pre_existing:
+                            export_subtitles(
+                                result=reused,
+                                output_format=fmt,
+                                output_dir=output_dir_for(video_path),
+                                lang_tag=source_lang,
+                            )
+                    logger.info(f"Applied the minimum display time to '{existing[0].name}'.")
         if source_cues is None:
             result = transcribe(video_path)
             source_lang, source_cues, duration = result.language, result.cues, result.duration
