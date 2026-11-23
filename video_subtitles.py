@@ -583,6 +583,26 @@ def cap_cue_durations(
         cue.end = max(cue.start, min(cue.end, cue.start + hold))
 
 
+def extend_short_cues(
+    cues: Sequence[SubtitleCue],
+    min_duration: float = 1.0,
+    chars_per_sec: float = 17.0,
+    max_target: float = 2.0,
+    gap: float = 0.08,
+) -> None:
+    """
+    Keeps short cues on screen long enough to read: at least min_duration, or the reading time
+    at chars_per_sec, up to max_target. A cue never runs into the next cue (it stops gap seconds
+    before it), and a cue is never made shorter.
+    """
+    for i, cue in enumerate(cues):
+        target = min(max_target, max(min_duration, len(cue.text.replace("\n", " ")) / chars_per_sec))
+        if cue.end - cue.start >= target:
+            continue
+        limit = cues[i + 1].start - gap if i + 1 < len(cues) else float("inf")
+        cue.end = max(cue.end, min(cue.start + target, limit))
+
+
 def detect_speech_regions(wav_path: Path, min_silence_ms: int = 500) -> List[Tuple[float, float]]:
     """
     Finds where someone is talking in a 16kHz WAV, using the Silero voice detector
@@ -1202,6 +1222,8 @@ def transcribe_video_file(
     if speech_regions:
         trim_cues_to_speech(all_cues, speech_regions)
     cap_cue_durations(all_cues)
+    # Short lines ("Sì.") can end in well under a second; keep them up long enough to read
+    extend_short_cues(all_cues)
 
     # A run of identical cues means the model latched onto a phrase (common in
     # translate mode over silence) and repeated it; flag it for re-transcription
@@ -2124,6 +2146,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if existing:
                 logger.info(f"Reusing source subtitles '{existing[0].name}' (use --overwrite to transcribe again).")
                 source_cues = parse_subtitle_file(existing[0])
+                # Files from older runs may predate the minimum display time; the target keeps this timing
+                extend_short_cues(source_cues)
         if source_cues is None:
             result = transcribe(video_path)
             source_lang, source_cues, duration = result.language, result.cues, result.duration

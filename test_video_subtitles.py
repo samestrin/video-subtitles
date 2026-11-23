@@ -594,6 +594,31 @@ class TestFormattingEdgeCases(unittest.TestCase):
         cap_cue_durations([cue])
         self.assertEqual(cue.end, 0.5)
 
+    def test_short_cue_gets_minimum_display_time(self):
+        cue = SubtitleCue(1, 10.0, 10.4, ["Sì."])
+        video_subtitles.extend_short_cues([cue])
+        self.assertAlmostEqual(cue.end, 11.0)
+
+    def test_short_cue_uses_reading_time(self):
+        text = "Non sono stato io, te lo giuro."  # 31 chars -> ~1.82s at 17 chars/s
+        cue = SubtitleCue(1, 0.0, 0.5, [text])
+        video_subtitles.extend_short_cues([cue])
+        self.assertAlmostEqual(cue.end, len(text) / 17.0)
+
+    def test_extension_stops_before_next_cue(self):
+        cues = [SubtitleCue(1, 0.0, 0.3, ["Sì."]), SubtitleCue(2, 0.6, 1.6, ["No."])]
+        video_subtitles.extend_short_cues(cues)
+        self.assertAlmostEqual(cues[0].end, 0.52)
+        self.assertAlmostEqual(cues[1].end, 1.6)
+
+    def test_extension_never_shortens(self):
+        cues = [SubtitleCue(1, 0.0, 0.5, ["Sì."]), SubtitleCue(2, 0.5, 1.5, ["No."])]
+        video_subtitles.extend_short_cues(cues)
+        self.assertEqual(cues[0].end, 0.5)
+        long_cue = SubtitleCue(1, 0.0, 5.0, ["Sì."])
+        video_subtitles.extend_short_cues([long_cue])
+        self.assertEqual(long_cue.end, 5.0)
+
     def test_cue_ends_shortly_after_voice_stops(self):
         cue = SubtitleCue(1, 10.0, 30.0, ["Ciao, come stai oggi?"])
         trim_cues_to_speech([cue], [(9.8, 12.0), (30.0, 32.0)])
