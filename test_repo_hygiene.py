@@ -7,10 +7,18 @@ against temporary copies (missing file, bad content, known-good).
 """
 
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11
+    import tomli as tomllib
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -96,6 +104,101 @@ def check_gitignore_planning_entries(root: Path) -> list:
         for name in PLANNING_DIRS
         if name + "/" not in entries
     ]
+
+
+# Keep a Changelog version headings, e.g. `## [0.2.0] - 2026-11-25`.
+# `[Unreleased]` and link definitions do not match.
+VERSION_HEADING = re.compile(r"^## \[(\d+\.\d+\.\d+)\]")
+
+
+def check_changelog_version(root: Path) -> list:
+    """Return problems when the newest CHANGELOG version heading differs
+    from the pyproject.toml version (empty = OK).
+
+    The newest version is the first version heading in the file (Keep a
+    Changelog lists newest first); older headings are history and are not
+    compared. Missing files or no version heading at all are problems too:
+    the check must not silently pass where it cannot see.
+    """
+    changelog = Path(root) / "CHANGELOG.md"
+    pyproject = Path(root) / "pyproject.toml"
+    problems = []
+    if not changelog.is_file():
+        problems.append("CHANGELOG.md is missing")
+    if not pyproject.is_file():
+        problems.append("pyproject.toml is missing")
+    if problems:
+        return problems
+    version = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    headings = []
+    for line in changelog.read_text(encoding="utf-8").splitlines():
+        match = VERSION_HEADING.match(line)
+        if match:
+            headings.append(match.group(1))
+    if not headings:
+        return ["CHANGELOG.md has no version heading"]
+    if headings[0] != version:
+        problems.append(
+            f"newest CHANGELOG version heading {headings[0]!r} "
+            f"does not equal pyproject.toml version {version!r}"
+        )
+    return problems
+
+
+# Files that must never ship in the sdist. `.env.example` is the deliberate
+# exception: it is the tracked template with no secrets.
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore")
+SECRET_NAMES = {
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+    ".netrc", ".npmrc", ".pypirc", ".htpasswd",
+    "credentials", "credentials.json", "secrets.json",
+    "secrets.yaml", "secrets.yml",
+}
+
+
+def check_sdist_members(members: list) -> list:
+    """Return problems for sdist member paths (empty = OK).
+
+    A member is flagged when its basename is `.env` (or `.env.<something>`
+    other than `.env.example`), when any path component is exactly `.git`
+    (so `.gitignore` and `.github/...` are fine), or when its basename looks
+    like a secret-bearing file (private keys, keystores, credential files).
+    """
+    problems = []
+    for member in members:
+        parts = PurePosixPath(member).parts
+        name = parts[-1] if parts else ""
+        if name.startswith(".env") and name != ".env.example":
+            problems.append(f"sdist contains an environment file: {member}")
+        if ".git" in parts:
+            problems.append(f"sdist contains git internals: {member}")
+        if name in SECRET_NAMES or name.endswith(SECRET_SUFFIXES):
+            problems.append(f"sdist contains a secret-bearing file: {member}")
+    return problems
+
+
+def build_sdist_members(root: Path, outdir: Path) -> list:
+    """Build the sdist of the tree at ``root`` and return its member paths.
+
+    Raises AssertionError when the build fails or does not produce exactly
+    one .tar.gz, so a broken build cannot silently pass the content check.
+    """
+    outdir.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [sys.executable, "-m", "build", "--sdist", "--outdir", str(outdir), str(root)],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"python -m build --sdist failed in {root}:\n{result.stdout}\n{result.stderr}"
+        )
+    archives = sorted(outdir.glob("*.tar.gz"))
+    if len(archives) != 1:
+        raise AssertionError(f"expected exactly one sdist in {outdir}, got {archives}")
+    with tarfile.open(archives[0], "r:gz") as tar:
+        return tar.getnames()
 
 
 def make_git_repo(root: Path, files: dict) -> Path:
@@ -336,6 +439,151 @@ class TestPlanningDocsStayOut(unittest.TestCase):
             )
             self.assertEqual(check_tracked_planning_docs(repo), [])
             self.assertEqual(check_gitignore_planning_entries(repo), [])
+
+
+class TestChangelogVersionAgrees(unittest.TestCase):
+    """The newest CHANGELOG version heading must equal the package version."""
+
+    def test_real_tree_versions_agree(self):
+        self.assertEqual(check_changelog_version(REPO_ROOT), [])
+
+    def test_fails_on_copy_with_mismatched_heading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = copy_repo(Path(tmp) / "repo")
+            path = copy / "CHANGELOG.md"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace("## [0.2.0]", "## [0.3.0]", 1),
+                encoding="utf-8",
+            )
+            problems = check_changelog_version(copy)
+            self.assertTrue(problems)
+            self.assertIn(
+                "newest CHANGELOG version heading '0.3.0' "
+                "does not equal pyproject.toml version '0.2.0'",
+                problems,
+            )
+
+    def test_fails_on_missing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = copy_repo(Path(tmp) / "repo")
+            (copy / "CHANGELOG.md").unlink()
+            self.assertEqual(check_changelog_version(copy), ["CHANGELOG.md is missing"])
+            (copy / "pyproject.toml").unlink()
+            self.assertEqual(
+                check_changelog_version(copy),
+                ["CHANGELOG.md is missing", "pyproject.toml is missing"],
+            )
+
+    def test_fails_when_no_version_heading(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = copy_repo(Path(tmp) / "repo")
+            (copy / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- stuff\n", encoding="utf-8"
+            )
+            self.assertEqual(
+                check_changelog_version(copy), ["CHANGELOG.md has no version heading"]
+            )
+
+    def test_untouched_copy_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = copy_repo(Path(tmp) / "repo")
+            self.assertEqual(check_changelog_version(copy), [])
+
+    def test_known_good_minimal_files_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "x"\nversion = "1.2.3"\n', encoding="utf-8"
+            )
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n"
+                "## [1.2.3] - 2026-01-02\n\n- new\n\n"
+                "## [1.0.0] - 2025-01-01\n\n- old\n\n"
+                "[Unreleased]: https://example.com/compare/v1.2.3...HEAD\n"
+                "[1.2.3]: https://example.com/compare/v1.0.0...v1.2.3\n",
+                encoding="utf-8",
+            )
+            # Newest heading matches; the older 1.0.0 heading is history.
+            self.assertEqual(check_changelog_version(root), [])
+
+
+class TestSdistMembers(unittest.TestCase):
+    """The member check must catch secrets and pass known-good archives."""
+
+    def test_check_fails_on_env_file(self):
+        problems = check_sdist_members(["video-subtitles-0.2.0/.env"])
+        self.assertEqual(
+            problems, ["sdist contains an environment file: video-subtitles-0.2.0/.env"]
+        )
+
+    def test_check_fails_on_env_variant(self):
+        self.assertTrue(check_sdist_members(["pkg/.env.local"]))
+        self.assertTrue(check_sdist_members(["pkg/nested/.env.production"]))
+
+    def test_check_fails_on_git_internals(self):
+        for member in ("pkg/.git/config", "pkg/.git/objects/ab/cdef", "pkg/sub/.git/HEAD"):
+            with self.subTest(member=member):
+                self.assertEqual(
+                    check_sdist_members([member]),
+                    [f"sdist contains git internals: {member}"],
+                )
+
+    def test_check_fails_on_secret_bearing_files(self):
+        for member in (
+            "pkg/server.key", "pkg/tls.pem", "pkg/id_rsa", "pkg/id_ed25519",
+            "pkg/store.p12", "pkg/.netrc", "pkg/.pypirc", "pkg/credentials.json",
+        ):
+            with self.subTest(member=member):
+                self.assertEqual(
+                    check_sdist_members([member]),
+                    [f"sdist contains a secret-bearing file: {member}"],
+                )
+
+    def test_check_passes_known_good_members(self):
+        good = [
+            "video-subtitles-0.2.0",
+            "video-subtitles-0.2.0/PKG-INFO",
+            "video-subtitles-0.2.0/pyproject.toml",
+            "video-subtitles-0.2.0/video_subtitles.py",
+            "video-subtitles-0.2.0/requirements.txt",
+            "video-subtitles-0.2.0/README.md",
+            "video-subtitles-0.2.0/LICENSE",
+            "video-subtitles-0.2.0/.env.example",
+            "video-subtitles-0.2.0/.gitignore",
+            "video-subtitles-0.2.0/.github/workflows/ci.yml",
+            "video-subtitles-0.2.0/environment_notes.md",
+        ]
+        self.assertEqual(check_sdist_members(good), [])
+
+
+class TestBuiltSdist(unittest.TestCase):
+    """Build the real sdist: it must pass, and a `.env` pulled in must fail."""
+
+    def test_built_sdist_passes_and_members_are_printed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = copy_repo(Path(tmp) / "repo")
+            members = build_sdist_members(copy, Path(tmp) / "dist")
+            print("\nsdist members:\n" + "\n".join(members))
+            self.assertTrue(members, "sdist has no members?")
+            self.assertEqual(check_sdist_members(members), [])
+
+    def test_built_sdist_fails_on_copy_with_env_added(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = copy_repo(Path(tmp) / "repo")
+            (copy / ".env").write_text(
+                "VIDEO_SUBTITLES_API_KEY=not-a-real-key\n", encoding="utf-8"
+            )
+            # A misconfigured MANIFEST.in is how a .env gets into an sdist;
+            # setuptools would not include it on its own.
+            (copy / "MANIFEST.in").write_text("include .env\n", encoding="utf-8")
+            members = build_sdist_members(copy, Path(tmp) / "dist")
+            print("\nsdist members (bad copy):\n" + "\n".join(members))
+            problems = check_sdist_members(members)
+            self.assertTrue(problems)
+            self.assertTrue(
+                any(p.endswith("/.env") and "environment file" in p for p in problems),
+                problems,
+            )
 
 
 if __name__ == "__main__":

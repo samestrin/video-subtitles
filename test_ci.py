@@ -20,6 +20,7 @@ except ModuleNotFoundError:  # Python < 3.11
 REPO_ROOT = Path(__file__).resolve().parent
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 
 RUFF_SELECT = ["E4", "E7", "E9", "F"]  # owner decision 2026-11-24
 
@@ -37,6 +38,12 @@ def load_workflow():
     if not CI_WORKFLOW.exists():
         raise AssertionError(".github/workflows/ci.yml is missing")
     return yaml.safe_load(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def load_release_workflow():
+    if not RELEASE_WORKFLOW.exists():
+        raise AssertionError(".github/workflows/release.yml is missing")
+    return yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
 
 
 def workflow_triggers(workflow):
@@ -162,6 +169,97 @@ class TestCiWorkflow(unittest.TestCase):
             any("ffmpeg tests run" in c.lower() for c in comments),
             "no comment says the FFmpeg tests run",
         )
+
+    def test_actionlint_step(self):
+        self.assertTrue(
+            any("actionlint" in run for run in run_texts(self.workflow)),
+            "no step runs actionlint",
+        )
+
+    def test_build_step_produces_sdist_and_wheel(self):
+        runs = run_texts(self.workflow)
+        self.assertTrue(
+            any("python -m build" in run for run in runs),
+            "no step runs `python -m build`",
+        )
+        self.assertTrue(
+            any("python -m build" in run and ".tar.gz" in run and ".whl" in run for run in runs),
+            "the build step does not verify both the sdist and the wheel exist",
+        )
+
+
+class TestReleaseWorkflow(unittest.TestCase):
+    """release.yml matches the epic's T6 criterion."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = load_release_workflow()
+
+    def test_triggers_on_v_tags_only(self):
+        triggers = workflow_triggers(self.workflow)
+        self.assertEqual(set(triggers), {"push"})
+        self.assertEqual(triggers["push"].get("tags"), ["v*"])
+        self.assertNotIn("branches", triggers["push"])
+
+    def test_workflow_permissions_are_read(self):
+        self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
+
+    def test_contents_write_only_on_the_upload_job(self):
+        write_jobs = [
+            name
+            for name, job in self.workflow["jobs"].items()
+            if job.get("permissions", {}).get("contents") == "write"
+        ]
+        self.assertEqual(len(write_jobs), 1, "exactly one job may get contents: write")
+        upload_job = self.workflow["jobs"][write_jobs[0]]
+        self.assertEqual(upload_job["permissions"], {"contents": "write"})
+        runs = "\n".join(step.get("run", "") for step in upload_job["steps"])
+        self.assertIn("gh release", runs, "the write job must create the GitHub release")
+        # The build happens in a different, read-only job.
+        self.assertNotIn("python -m build", runs)
+
+    def test_build_job_builds_sdist_and_wheel(self):
+        runs = [
+            step["run"]
+            for name, job in self.workflow["jobs"].items()
+            if job.get("permissions", {}).get("contents") != "write"
+            for step in job.get("steps", [])
+            if "run" in step
+        ]
+        self.assertTrue(
+            any("python -m build" in run and "--sdist" not in run for run in runs),
+            "a read-only job must run `python -m build` (both sdist and wheel)",
+        )
+
+    def test_no_pypi_upload(self):
+        for step in all_steps(self.workflow):
+            self.assertNotIn("pypi", step.get("uses", "").lower())
+            run = step.get("run", "").lower()
+            self.assertNotIn("twine", run)
+            self.assertNotIn("pypi", run)
+
+    def test_every_action_is_pinned(self):
+        uses = [step["uses"] for step in all_steps(self.workflow) if "uses" in step]
+        self.assertTrue(uses, "workflow uses no actions at all?")
+        for ref in uses:
+            self.assertRegex(
+                ref,
+                PINNED_ACTION,
+                f"action {ref} is not pinned to a full commit SHA or major version",
+            )
+
+    def test_runners_are_pinned_not_latest(self):
+        for name, job in self.workflow["jobs"].items():
+            self.assertRegex(
+                str(job.get("runs-on", "")),
+                r"^ubuntu-\d{2}\.\d{2}$",
+                f"job {name} must pin a specific Ubuntu release",
+            )
+
+    def test_release_attaches_both_files(self):
+        runs = "\n".join(run_texts(self.workflow))
+        self.assertIn("gh release create", runs)
+        self.assertIn("dist/", runs, "the release must attach the built dist files")
 
 
 if __name__ == "__main__":

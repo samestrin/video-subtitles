@@ -34,9 +34,39 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -e .
-          pip install pytest pytest-cov ruff pyyaml tomli
+          pip install pytest pytest-cov ruff pyyaml tomli build
       - name: Ruff
         run: ruff check .
       - name: Tests with coverage
         # fail_under and precision come from [tool.coverage.report] in pyproject.toml.
         run: pytest --cov=video_subtitles --cov-report=term-missing
+
+  actionlint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: actionlint (pinned release, checksum-verified)
+        run: |
+          version=1.7.7
+          base="https://github.com/rhysd/actionlint/releases/download/v${version}"
+          curl -sSfL -O "${base}/actionlint_${version}_linux_amd64.tar.gz"
+          curl -sSfL -o checksums.txt "${base}/actionlint_${version}_checksums.txt"
+          grep " actionlint_${version}_linux_amd64.tar.gz$" checksums.txt | sha256sum -c -
+          tar -xzf "actionlint_${version}_linux_amd64.tar.gz" actionlint
+          ./actionlint -color
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build sdist and wheel
+        run: |
+          python -m pip install --upgrade pip
+          pip install build
+          python -m build
+          ls -l dist
+          # Both files must exist: ls exits non-zero if either glob misses.
+          ls dist/*.tar.gz dist/*.whl

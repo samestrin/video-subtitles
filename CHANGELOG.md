@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Release workflow: pushing a `v*` tag builds the sdist and wheel and attaches them to a GitHub release (no PyPI upload; only the release job gets `contents: write`, and every action is pinned to a full commit SHA). CI gains an `actionlint` job (pinned actionlint release, checksum-verified) and a `python -m build` job that verifies both artifacts exist. New hygiene tests keep the newest CHANGELOG version heading equal to the `pyproject.toml` version and inspect every built-sdist member, failing on `.env`, anything under `.git`, or a secret-bearing file.
+
 ## [0.2.0] - 2026-11-25
 
 ### Added
