@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Repetition guard: runs of 3+ consecutive identical cues are flagged with a `Possible transcription loop` warning. Whisper in translate mode with beam search can latch onto a phrase during silence and repeat it until the end of the file (this happened in 7 of 8 Petra episodes); the warning names the file, the cue range, and the repeated text, and suggests re-transcribing with sampling decoding.
 - Cue timing fixes: each subtitle ends ~0.5s after the speech under it stops, using Silero VAD speech regions detected from the temporary WAV; speech that starts just before the next subtitle's start belongs to that subtitle. Cues with no detected speech are left alone, and cues never get longer. If voice detection fails, a warning is logged and Whisper end times are kept. `--no-vad` disables it.
 - Reading-time cap as a backup: a cue never stays on screen much longer than it takes to read it (12 chars/s + 0.8s pad, between 1.5s and 7s).
+- `servers/parakeet/`: a small Docker server that runs NVIDIA Parakeet TDT 0.6B v3 behind the OpenAI-compatible speech-to-text API, so `--api-url` can use it with no code change. Parakeet rarely loops on long files. It does not report the detected language, so pass `--language`.
+- `--fill-gaps` (with `--fill-gaps-url` and `--fill-gaps-model`): after the main pass, each 3s+ span with no words is transcribed again with Whisper as its own short clip with VAD off, so shouting and speech over loud music are no longer lost. Lines Whisper rates as noise, and runs of 3+ identical lines, are dropped. On a Mexican Spanish episode, missed lines fell from 10% to 4%.
 
 ### Changed
 

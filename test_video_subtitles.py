@@ -20,6 +20,8 @@ from video_subtitles import (
     WordTiming,
     can_fit_in_cue,
     cap_cue_durations,
+    fill_transcript_gaps,
+    find_transcript_gaps,
     detect_repeated_cue_runs,
     trim_cues_to_speech,
     check_ffmpeg_installed,
@@ -1632,6 +1634,14 @@ class TestTwoPassMain(unittest.TestCase):
             args = build_parser().parse_args(["x"])
         self.assertEqual((args.llm_url, args.llm_model, args.llm_api_key), ("http://env-llm", "env-model", "env-key"))
 
+    def test_help_never_prints_api_keys(self):
+        env = {"VIDEO_SUBTITLES_API_KEY": "secret-stt", "VIDEO_SUBTITLES_LLM_API_KEY": "secret-llm"}
+        with mock.patch.dict(os.environ, env):
+            text = build_parser().format_help()
+        self.assertNotIn("secret-stt", text)
+        self.assertNotIn("secret-llm", text)
+        self.assertIn("(default: srt)", text)
+
     def test_writes_source_and_target_files(self):
         code, fake_transcribe, _, _ = self.run_main([])
         self.assertEqual(code, 0)
@@ -1751,6 +1761,109 @@ class TestLiveLLMTranslation(unittest.TestCase):
         self.assertTrue(all(c.text for c in result))
         self.assertIn("girl", result[1].text.lower())
 
+
+
+class TestGapFill(unittest.TestCase):
+    def test_finds_gaps_at_start_middle_and_end(self):
+        segs = [
+            {"start": 5.0, "end": 8.0, "text": "uno"},
+            {"start": 8.5, "end": 9.0, "text": "dos"},
+            {"start": 20.0, "end": 22.0, "text": "tres"},
+            {"start": 12.0, "end": 13.0, "text": "   "},  # empty text does not cover anything
+        ]
+        self.assertEqual(find_transcript_gaps(segs, 30.0), [(0.0, 5.0), (9.0, 20.0), (22.0, 30.0)])
+
+    def test_word_times_reveal_gap_hidden_by_stretched_segment(self):
+        # The segment claims 0-20s, but its words end at 4s
+        segs = [{"start": 0.0, "end": 20.0, "text": "hola amigo",
+                 "words": [{"word": " hola", "start": 0.0, "end": 2.0}, {"word": " amigo", "start": 2.0, "end": 4.0}]}]
+        self.assertEqual(find_transcript_gaps(segs, 20.0), [(4.0, 20.0)])
+
+    def test_short_gaps_are_ignored(self):
+        segs = [{"start": 0.0, "end": 4.0, "text": "a"}, {"start": 6.0, "end": 10.0, "text": "b"}]
+        self.assertEqual(find_transcript_gaps(segs, 11.0), [])
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required to cut gap clips")
+    def test_fill_shifts_times_and_drops_noise_and_repeats(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test_gapfill_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        wav = tmp / "a.wav"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "30", str(wav)],
+            check=True,
+        )
+        main_pass = [{"start": 0.0, "end": 10.0, "text": "hola"}, {"start": 20.0, "end": 30.0, "text": "adios"}]
+        good = {"start": 1.0, "end": 2.0, "text": " ¡Auxilio!", "no_speech_prob": 0.1, "avg_logprob": -0.3,
+                "compression_ratio": 1.2, "words": [{"word": " ¡Auxilio!", "start": 1.0, "end": 2.0}]}
+        noise = dict(good, text=" Gracias.", no_speech_prob=0.9)
+        loop = [dict(good, text=" ¡Vamos!", start=3.0 + i, end=3.5 + i) for i in range(3)]
+        reply = {"segments": [good, noise, *loop]}
+        with mock.patch.object(video_subtitles, "request_remote_inference", return_value=reply) as req:
+            added = fill_transcript_gaps(wav, main_pass, 30.0, api_url="http://whisper")
+        self.assertFalse(req.call_args.kwargs["vad_filter"])
+        self.assertEqual([seg["text"] for seg in added], [" ¡Auxilio!"])
+        # The gap starts at 10.0, the clip 0.3s earlier
+        self.assertAlmostEqual(added[0]["start"], 10.7)
+        self.assertAlmostEqual(added[0]["words"][0]["end"], 11.7)
+
+    def test_no_gaps_means_no_requests(self):
+        main_pass = [{"start": 0.0, "end": 10.0, "text": "hola"}]
+        with mock.patch.object(video_subtitles, "request_remote_inference") as req:
+            self.assertEqual(fill_transcript_gaps(Path("unused.wav"), main_pass, 10.0, api_url="http://w"), [])
+        req.assert_not_called()
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required to cut gap clips")
+    def test_local_model_fill_drops_empty_and_low_confidence_lines(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test_gapfill_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        wav = tmp / "a.wav"
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "10", str(wav)],
+            check=True,
+        )
+        seg = lambda text, logprob: SimpleNamespace(  # noqa: E731
+            start=0.5, end=1.0, text=text, no_speech_prob=0.1, avg_logprob=logprob,
+            compression_ratio=1.0, words=None,
+        )
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter([seg("  ", -0.2), seg(" Mumble", -1.5), seg(" Hola", -0.2)]), None)
+        added = fill_transcript_gaps(wav, [], 10.0, model=fake_model)
+        self.assertFalse(fake_model.transcribe.call_args.kwargs["vad_filter"])
+        self.assertEqual([a["text"] for a in added], [" Hola"])
+        self.assertIsNone(added[0]["words"])
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+    def test_failed_gap_fill_keeps_main_pass(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test_gapfill_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        vid = tmp / "clip.mp4"
+        make_test_video(vid)
+        info = SimpleNamespace(duration=2.0, language="es", language_probability=1.0)
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter([SimpleNamespace(start=0.0, end=0.4, text=" Hola", words=None)]), info)
+        with mock.patch.object(video_subtitles, "fill_transcript_gaps", side_effect=RuntimeError("server down")), \
+                self.assertLogs(video_subtitles.logger, "WARNING") as logs:
+            result = transcribe_video_file(vid, model=fake_model, show_progress=False, vad_filter=False, fill_gaps=True)
+        self.assertEqual([c.text for c in result.cues], ["Hola"])
+        self.assertIn("Gap fill failed", "\n".join(logs.output))
+
+    @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+    def test_gap_segments_become_cues_in_order(self):
+        tmp = Path(tempfile.mkdtemp(prefix="test_gapfill_"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        vid = tmp / "clip.mp4"
+        make_test_video(vid)
+        segments = [SimpleNamespace(start=0.0, end=0.4, text=" Hola", words=None)]
+        info = SimpleNamespace(duration=2.0, language="es", language_probability=1.0)
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter(segments), info)
+        extra = [{"start": 1.0, "end": 1.5, "text": " ¡Auxilio!", "words": None}]
+        with mock.patch.object(video_subtitles, "fill_transcript_gaps", return_value=extra) as fill:
+            result = transcribe_video_file(
+                vid, model=fake_model, show_progress=False, vad_filter=False, fill_gaps=True
+            )
+        self.assertIs(fill.call_args.kwargs["model"], fake_model)
+        self.assertEqual([c.text for c in result.cues], ["Hola", "¡Auxilio!"])
 
 if __name__ == "__main__":
     unittest.main()

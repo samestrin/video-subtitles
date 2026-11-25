@@ -631,6 +631,128 @@ def detect_speech_regions(wav_path: Path, min_silence_ms: int = 500) -> List[Tup
     ]
 
 
+def _seg_value(seg: Any, key: str, default: Any = None) -> Any:
+    """Reads a field from a remote API segment dict or a local faster-whisper segment object."""
+    return seg.get(key, default) if isinstance(seg, dict) else getattr(seg, key, default)
+
+
+def find_transcript_gaps(
+    segments: Sequence[Any], duration: float, min_gap: float = 3.0
+) -> List[Tuple[float, float]]:
+    """
+    Returns (start, end) spans of at least min_gap seconds that no speech covers.
+    Word times are used when present, because Whisper often stretches a segment's
+    end over the silence after it, which would hide a gap.
+    """
+    spans = []
+    for s in segments:
+        if not str(_seg_value(s, "text", "") or "").strip():
+            continue
+        words = _seg_value(s, "words") or []
+        if words:
+            spans.extend(
+                (_safe_float(_seg_value(w, "start"), 0.0), _safe_float(_seg_value(w, "end"), 0.0))
+                for w in words
+            )
+        else:
+            spans.append((_safe_float(_seg_value(s, "start"), 0.0), _safe_float(_seg_value(s, "end"), 0.0)))
+    spans.sort()
+    gaps = []
+    covered_to = 0.0
+    for start, end in spans:
+        if start - covered_to >= min_gap:
+            gaps.append((covered_to, start))
+        covered_to = max(covered_to, end)
+    if duration - covered_to >= min_gap:
+        gaps.append((covered_to, duration))
+    return gaps
+
+
+def _gap_segment_is_trusted(seg: Any) -> bool:
+    """Drops segments Whisper itself rates as likely silence, noise, or a loop."""
+    if not str(_seg_value(seg, "text", "") or "").strip():
+        return False
+    if _safe_float(_seg_value(seg, "no_speech_prob", 0.0), 0.0) > 0.6:
+        return False
+    if _safe_float(_seg_value(seg, "avg_logprob", 0.0), 0.0) < -1.0:
+        return False
+    return _safe_float(_seg_value(seg, "compression_ratio", 0.0), 0.0) <= 2.4
+
+
+def fill_transcript_gaps(
+    wav_path: Path,
+    segments: Sequence[Any],
+    duration: float,
+    model: Optional[WhisperModel] = None,
+    api_url: Optional[str] = None,
+    remote_model: str = "large-v3",
+    language: Optional[str] = None,
+    api_key: Optional[str] = None,
+    timeout: float = 600.0,
+    min_gap: float = 3.0,
+    pad: float = 0.3,
+) -> List[dict]:
+    """
+    Transcribes the spans the main pass left empty, one short clip at a time, with
+    the VAD filter off. VAD and some models (e.g. Parakeet) skip shouting or speech
+    over loud music; short clips keep a Whisper loop from running past one gap.
+    Returns new segments as dicts, with times on the full-file clock.
+    """
+    added: List[dict] = []
+    gaps = find_transcript_gaps(segments, duration, min_gap=min_gap)
+    if not gaps:
+        return added
+    logger.info(f"Filling {len(gaps)} gap(s) of {min_gap:g}s+ with no subtitles...")
+    with tempfile.TemporaryDirectory(prefix="gapfill_") as tmp:
+        clip = Path(tmp) / "gap.wav"
+        for gap_start, gap_end in gaps:
+            start = max(0.0, gap_start - pad)
+            length = min(duration, gap_end + pad) - start
+            subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
+                 "-i", str(wav_path), str(clip)],
+                check=True, capture_output=True,
+            )
+            if api_url:
+                resp = request_remote_inference(
+                    api_url=api_url, wav_path=clip, model=remote_model, language=language,
+                    temperature=0.0, vad_filter=False, word_timestamps=True,
+                    timeout=timeout, api_key=api_key,
+                )
+                clip_segments = resp.get("segments") or []
+            else:
+                gen, _ = model.transcribe(
+                    str(clip), language=language, temperature=0.0,
+                    vad_filter=False, word_timestamps=True,
+                )
+                clip_segments = list(gen)
+            for seg in clip_segments:
+                if not _gap_segment_is_trusted(seg):
+                    continue
+                words = []
+                for w in _seg_value(seg, "words") or []:
+                    words.append({
+                        "word": _seg_value(w, "word", ""),
+                        "start": start + _safe_float(_seg_value(w, "start"), 0.0),
+                        "end": start + _safe_float(_seg_value(w, "end"), 0.0),
+                        "probability": _safe_float(_seg_value(w, "probability", 1.0), 1.0),
+                    })
+                added.append({
+                    "start": start + _safe_float(_seg_value(seg, "start"), 0.0),
+                    "end": start + _safe_float(_seg_value(seg, "end"), 0.0),
+                    "text": str(_seg_value(seg, "text", "")),
+                    "words": words or None,
+                })
+    # Three or more identical lines in a row is Whisper repeating itself over noise
+    norm = [re.sub(r"\W+", "", s["text"]).lower() for s in added]
+    kept = [
+        seg for i, seg in enumerate(added)
+        if sum(1 for t in norm[max(0, i - 2): i + 3] if t == norm[i]) < 3
+    ]
+    logger.info(f"Gap fill added {len(kept)} segment(s).")
+    return kept
+
+
 def trim_cues_to_speech(
     cues: Sequence[SubtitleCue],
     regions: Sequence[Tuple[float, float]],
@@ -998,6 +1120,9 @@ def transcribe_video_file(
     remote_model: str = "large-v3",
     api_timeout: float = 600.0,
     api_key: Optional[str] = None,
+    fill_gaps: bool = False,
+    fill_gaps_url: Optional[str] = None,
+    fill_gaps_model: str = "large-v3",
 ) -> TranscriptionResult:
     """
     Extracts audio from video_path and performs Whisper transcription or translation,
@@ -1097,6 +1222,24 @@ def transcribe_video_file(
             finally:
                 if pbar is not None:
                     pbar.close()
+
+        if fill_gaps and task == "transcribe" and duration > 0:
+            gap_url = fill_gaps_url or api_url
+            try:
+                extra = fill_transcript_gaps(
+                    wav_path, raw_segments, duration,
+                    model=None if gap_url else model, api_url=gap_url,
+                    remote_model=fill_gaps_model, language=language,
+                    api_key=api_key, timeout=api_timeout,
+                )
+            except Exception as e:
+                logger.warning(f"Gap fill failed, keeping the main pass only: {e}")
+                extra = []
+            if extra:
+                raw_segments = sorted(
+                    list(raw_segments) + extra,
+                    key=lambda seg: _safe_float(_seg_value(seg, "start"), 0.0),
+                )
 
         # Find where people actually talk, so cues can end when the voice stops
         speech_regions: Optional[List[Tuple[float, float]]] = None
@@ -1782,6 +1925,17 @@ def discover_video_files(input_target: Path) -> List[Path]:
 # CLI Interface
 # ----------------------------------------------------------------------
 
+class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
+    """Shows defaults in --help, except for secrets read from the environment."""
+
+    SECRET_DESTS = {"api_key", "llm_api_key"}
+
+    def _get_help_string(self, action: argparse.Action) -> str:
+        if action.dest in self.SECRET_DESTS:
+            return action.help or ""
+        return super()._get_help_string(action)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="video_subtitles.py",
@@ -1789,7 +1943,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Extract audio from video files and generate accurate SRT/VTT subtitle files "
             "using local Whisper inference (faster-whisper)."
         ),
-        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+        formatter_class=_HelpFormatter,
     )
 
     parser.add_argument(
@@ -1905,6 +2059,27 @@ def build_parser() -> argparse.ArgumentParser:
         default=os.environ.get("VIDEO_SUBTITLES_API_KEY"),
         help="Bearer token for remote servers that require auth (e.g. OpenAI). "
              "Defaults to the VIDEO_SUBTITLES_API_KEY environment variable.",
+    )
+    parser.add_argument(
+        "--fill-gaps",
+        action="store_true",
+        default=False,
+        help="After the main pass, transcribe each 3s+ span with no subtitles again with Whisper, "
+             "one short clip at a time and with VAD off. Recovers shouting and speech over loud music "
+             "that VAD or Parakeet skip. Lines Whisper rates as noise or repeats are dropped.",
+    )
+    parser.add_argument(
+        "--fill-gaps-url",
+        type=str,
+        default=None,
+        help="Whisper server for --fill-gaps (defaults to --api-url, or the local model). "
+             "Set it when --api-url points at a Parakeet server.",
+    )
+    parser.add_argument(
+        "--fill-gaps-model",
+        type=str,
+        default="large-v3",
+        help="Whisper model name sent to the --fill-gaps server.",
     )
     parser.add_argument(
         "--api-timeout",
@@ -2115,6 +2290,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             remote_model=model_size,
             api_timeout=args.api_timeout,
             api_key=args.api_key,
+            fill_gaps=args.fill_gaps,
+            fill_gaps_url=args.fill_gaps_url,
+            fill_gaps_model=args.fill_gaps_model,
         )
         try:
             return transcribe_video_file(model=model, **options)

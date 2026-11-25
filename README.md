@@ -14,7 +14,7 @@ A standalone, production-ready Python CLI tool that extracts audio from video fi
   - Standard SRT numbering and timecode format (`00:00:00,000 --> 00:00:00,000`).
   - Standard WebVTT format (`WEBVTT` header, `00:00:00.000 --> 00:00:00.000`).
   - **Broadcast-standard line wrapping:** Subtitles never exceed **2 lines** or **~42 characters per line**, with balanced line lengths and natural punctuation breaks.
-- **Remote Inference (Optional):** `--api-url` sends the audio to any server that implements the OpenAI speech-to-text API (`/v1/audio/transcriptions`), for example a GPU box on your network running speaches (formerly faster-whisper-server). Other servers with this endpoint, such as vLLM or LocalAI, should also work but are untested. Ollama does not provide this endpoint.
+- **Remote Inference (Optional):** `--api-url` sends the audio to any server that implements the OpenAI speech-to-text API (`/v1/audio/transcriptions`), for example a GPU box on your network running speaches (formerly faster-whisper-server). Other servers with this endpoint, such as vLLM or LocalAI, should also work but are untested. Ollama does not provide this endpoint. For European languages, the included [Parakeet server](#parakeet-server-optional) is a faster option that rarely loops. No single setup is best for every video; see [Choosing a Speech-to-Text Setup](#choosing-a-speech-to-text-setup).
 - **Two-Pass Translation (Optional):** `--translate-to LANG` transcribes the speech in its original language, then translates the subtitle text with a text LLM behind any OpenAI-compatible chat API (`/v1/chat/completions`), such as litellm, vLLM, or OpenAI. Both files keep the same timecodes. It works for any target language, and it avoids the repeat loops that Whisper translate mode can produce on long files.
 - **Container Soft-Embedding:** `--embed` flag soft-embeds generated subtitles directly into an output MKV (`-c:s srt`) or MP4 (`-c:s mov_text`) container using stream copy without re-encoding video/audio tracks.
 - **Interactive Progress Bar:** Visual progress tracking via `tqdm` indicating processed audio duration in seconds, transcription speed, and active text snippet.
@@ -71,6 +71,8 @@ usage: video_subtitles.py [-h]
                           [--beam-size BEAM_SIZE]
                           [--temperature TEMPERATURE]
                           [--no-vad]
+                          [--fill-gaps] [--fill-gaps-url FILL_GAPS_URL]
+                          [--fill-gaps-model FILL_GAPS_MODEL]
                           [--no-word-timestamps]
                           [--api-url API_URL]
                           [--api-key API_KEY]
@@ -111,6 +113,9 @@ usage: video_subtitles.py [-h]
 | `--beam-size` | Beam size for decoding | `5` |
 | `--temperature` | Sampling temperature | `0.0` |
 | `--no-vad` | Disable Silero Voice Activity Detection (VAD), used to skip silence and to end each subtitle when the voice stops | `False` |
+| `--fill-gaps` | After the main pass, transcribe each 3s+ span with no subtitles again with Whisper (see [Filling Gaps](#filling-gaps)) | `False` |
+| `--fill-gaps-url` | Whisper server for `--fill-gaps` | `--api-url`, or the local model |
+| `--fill-gaps-model` | Whisper model name for `--fill-gaps` | `large-v3` |
 | `--no-word-timestamps` | Disable word-level timing extraction | `False` |
 | `--verbose`, `-v` | Enable debug-level logging | `False` |
 
@@ -183,6 +188,126 @@ python video_subtitles.py interview.mkv --language es --output-format both
 Process all video files (`.mp4`, `.mkv`, `.mov`, `.webm`, etc.) in a folder, saving outputs to a dedicated subtitles folder:
 ```bash
 python video_subtitles.py /path/to/videos/ --output-dir /path/to/subtitles/ --output-format both
+```
+
+---
+
+## Choosing a Speech-to-Text Setup
+
+No single speech-to-text model or setting works best for every video. Results depend on the language, the accent, the background sound, and the length of the file. The same model can be the best choice for one show and the worst for the next. For this reason, the tool supports more than one speech-to-text backend, and options that fix the problems each one has:
+
+- **Whisper** (local, or a remote server with `--api-url`): about 99 languages. On long files it can loop, which means it repeats one line for minutes.
+- **Parakeet** (the included server, see [Parakeet Server](#parakeet-server-optional)): 25 European languages. It rarely loops and is much faster. It skips noisy speech, and on some accents it switches to English words.
+- **`--fill-gaps`**: sends the spots with no subtitles to Whisper again as short clips, to recover shouting and speech over loud music.
+- **`--temperature`, `--model`** (for example `large-v2` instead of `large-v3`): other Whisper settings that can stop a loop.
+
+### Results from real shows
+
+| Show | Audio | Setup | Result |
+|---|---|---|---|
+| Culte (2024) | French, 47 min | Whisper `large-v3` | Looped: one line 38 times. Translation stopped. |
+| Culte (2024) | French, 47 min | Whisper `large-v3`, `--temperature 0.2` | Looped worse: one line 123 times. |
+| Culte (2024) | French, 47 min | Whisper `large-v2` | Worked. |
+| Culte (2024) | French, 12 episodes | Parakeet | Worked on all 12, with no loops. About 12 seconds per episode for the speech-to-text step. |
+| Juegos de amor y poder (2025) | Mexican Spanish, 49 min | Parakeet | Missed 7% of the lines (shouting, parties). 23 lines had English words mixed in, such as "And you también". |
+| Juegos de amor y poder (2025) | Mexican Spanish, 49 min | Whisper `large-v3` | No loops and no English words, but missed 10% of the lines. |
+| Juegos de amor y poder (2025) | Mexican Spanish, 49 min | Whisper `large-v3`, `--fill-gaps` | Missed 4% of the lines. Some recovered lines in loud scenes were misheard. |
+
+The missed-line numbers come from a comparison with the human-made subtitles in the video file.
+
+### How to choose
+
+1. **Test one episode first.** Do not start with a whole season.
+2. **Start with Whisper** for most languages. Add `--fill-gaps` if the show has loud music, action, or party scenes.
+3. **Watch the log.** If it shows a `Possible transcription loop` warning with 10 or more repeats, or translation stops, try Parakeet (for European languages) or Whisper `--model large-v2`.
+4. **Watch a few minutes with subtitles.** Check one quiet scene and one loud scene. If you see English words in the source-language file, or long blank spots, change the setup and test again.
+5. **When one setup works, run it on the rest of the show.** Keep the same setup for the whole season, so the subtitles stay consistent.
+
+| What you see | What to try |
+|---|---|
+| The same line repeated many times | Parakeet, or Whisper `--model large-v2` |
+| Blank spots in loud or busy scenes | `--fill-gaps` (with `--fill-gaps-url` when you use Parakeet) |
+| English words inside non-English subtitles | Whisper instead of Parakeet |
+| A language Parakeet does not support (e.g. Japanese, Korean, Chinese, Arabic) | Whisper |
+| A line stays on screen after the speaker stops | Keep VAD on (do not use `--no-vad`) |
+
+### Parakeet or Whisper?
+
+| | Parakeet TDT 0.6B v3 | Whisper |
+|---|---|---|
+| Languages | 25 European languages | About 99 languages |
+| Repeat loops on long files | Rare | Common in some files |
+| Shouting, speech over loud music | Often skipped, with no text | Skipped when VAD is on; use `--fill-gaps` |
+| Mixing in English words | Sometimes, on accented speech (e.g. Mexican Spanish) | Rare when `--language` is set |
+| Translation | No (use `--translate-to`) | To English only (`--task translate`) |
+| Speed (speech-to-text step) | About 12 seconds for 40 minutes on an RTX 3090 | About 3 minutes for 47 minutes |
+| GPU memory | About 2-3 GB | About 3-4 GB for `large-v3` |
+
+---
+
+## Filling Gaps
+
+VAD skips speech it cannot tell apart from noise, such as shouting or talking over loud music. Parakeet skips the same speech. Without VAD, Whisper hears it, but on a full episode it often loops (one test repeated "¡Gracias!" 1,254 times).
+
+`--fill-gaps` gets both: after the main pass, it finds every span of 3 seconds or more with no words, and sends each one to Whisper as its own short clip with VAD off. A short clip cannot loop for long. Lines that Whisper itself rates as likely noise (no-speech probability over 0.6, average log probability under -1.0, or compression ratio over 2.4) are dropped, and so are 3 or more identical lines in a row.
+
+```bash
+python video_subtitles.py /path/to/spanish_show/ \
+  --api-url http://gpu-server:8000 \
+  --language es \
+  --fill-gaps \
+  --translate-to en \
+  --llm-url http://litellm:4000 \
+  --llm-model your-model-name
+```
+
+On a 49-minute Mexican Spanish episode, measured against the human subtitles in the file, Whisper alone missed 10% of the lines. With `--fill-gaps` it missed 4%, and added 7 short lines (such as "¡Salud!") with no human line at that time. It took about 1 minute more.
+
+When `--api-url` points at a Parakeet server, set `--fill-gaps-url` to a Whisper server. Gap filling works only for `--task transcribe`.
+
+---
+
+## Parakeet Server (Optional)
+
+Whisper can get stuck on long files and repeat one line for minutes. NVIDIA Parakeet TDT 0.6B v3 does not decode word by word from its own past output, so it rarely loops. It is also much faster. `servers/parakeet/` contains a small server that runs Parakeet behind the same OpenAI-compatible API that `--api-url` uses, so `video_subtitles.py` needs no change.
+
+See [Choosing a Speech-to-Text Setup](#choosing-a-speech-to-text-setup) for when to use Parakeet instead of Whisper.
+
+### Limitations
+
+- **Noisy speech is skipped.** Parakeet returns no text for shouting or speech over loud music. Add `--fill-gaps --fill-gaps-url <whisper-server>` to fill those spots with Whisper.
+- **Always pass `--language`.** Parakeet detects the language internally but does not report it. Without `--language`, the source subtitle file is named `<name>.und.srt`.
+- **No translate mode.** `--task translate` fails with Parakeet. Use `--translate-to` with a text LLM instead.
+- **No decoding options.** `--temperature` and `--model` are ignored. The server always uses the model set in `PARAKEET_MODEL`.
+
+### Run the server
+
+You need Docker with the NVIDIA Container Toolkit on a machine with an NVIDIA GPU.
+
+```bash
+cd servers/parakeet
+docker compose up -d --build
+```
+
+The first build installs NeMo and takes several minutes. The first start downloads the model to `./hf-cache`. The server listens on port 8083.
+
+Settings (environment variables in `docker-compose.yml`):
+
+| Variable | Default | Description |
+|---|---|---|
+| `PARAKEET_MODEL` | `nvidia/parakeet-tdt-0.6b-v3` | Hugging Face model name |
+| `PARAKEET_CHUNK_SECONDS` | `120` | Long audio is cut into chunks of about this length, at the quietest point near each cut |
+| `PARAKEET_BATCH_SIZE` | `4` | Chunks sent to the GPU at once |
+
+### Use it
+
+```bash
+python video_subtitles.py /path/to/french_show/ \
+  --api-url http://gpu-server:8083 \
+  --language fr \
+  --translate-to en \
+  --llm-url http://litellm:4000 \
+  --llm-model your-model-name
 ```
 
 ---
