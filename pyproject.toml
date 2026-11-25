@@ -27,6 +27,10 @@ py-modules = ["video_subtitles"]
 # The API service; service/tests stays out of the wheel.
 packages = ["service"]
 
+[tool.setuptools.package-data]
+# The service reads its provider presets at import.
+service = ["presets.json"]
+
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
 

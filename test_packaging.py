@@ -130,6 +130,13 @@ class TestConsoleScript(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 
+SERVICE_MEMBERS = (
+    "service/__init__.py", "service/main.py", "service/limits.py", "service/credentials.py",
+    "service/presets.json",  # data file: the service refuses to import without it
+    "video_subtitles.py",
+)
+
+
 class TestBuiltArtifactsCarryTheService(unittest.TestCase):
     """`uvicorn service.main:app` must work from the wheel and the sdist, not only a checkout."""
 
@@ -165,11 +172,11 @@ class TestBuiltArtifactsCarryTheService(unittest.TestCase):
         cls._tmp.cleanup()
 
     def test_wheel_has_service_package(self):
-        for member in ("service/__init__.py", "service/main.py", "service/limits.py", "video_subtitles.py"):
+        for member in SERVICE_MEMBERS:
             self.assertIn(member, self.wheel_members)
 
     def test_sdist_has_service_package(self):
-        for member in ("service/__init__.py", "service/main.py", "service/limits.py", "video_subtitles.py"):
+        for member in SERVICE_MEMBERS:
             self.assertIn(member, self.sdist_members)
 
 

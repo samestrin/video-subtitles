@@ -241,9 +241,9 @@ async def save_upload(request: Request, dest_dir: Path) -> Upload:
 # Duration
 # ----------------------------------------------------------------------
 
-def duration_cap_for(headers) -> float:
-    """900 s for a visitor's own key, otherwise the stricter demo cap."""
-    return VISITOR_DURATION_CAP if headers.get("x-model-key") else DEMO_DURATION_CAP
+def duration_cap_for(kind: str) -> float:
+    """900 s for a visitor's own key (credential kind `model_key`), otherwise the stricter demo cap."""
+    return VISITOR_DURATION_CAP if kind == "model_key" else DEMO_DURATION_CAP
 
 
 def probe_duration(path: Path) -> float:

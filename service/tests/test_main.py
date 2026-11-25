@@ -30,6 +30,8 @@ needs_ffmpeg = pytest.mark.skipif(not HAVE_FFMPEG, reason="ffmpeg and ffprobe ar
 
 DEMO = {"X-Demo-Code": "demo-code"}
 VISITOR = {"X-Model-Key": "visitor-key", "X-Model-Preset": "openai"}
+# Raw ASGI header form of VISITOR: /v1/subtitles refuses a request without credentials (T3).
+VISITOR_RAW = {k.lower(): v for k, v in VISITOR.items()}
 GENERIC_500 = "Something went wrong on our side. Please try again."
 
 
@@ -183,7 +185,9 @@ def test_streamed_body_over_cap_rejected_before_fully_read(job_root):
         for _ in range(total_chunks):
             yield b"\0" * mb
 
-    status, body, pulled = _run_asgi({"content-type": f"multipart/form-data; boundary={boundary}"}, chunks())
+    status, body, pulled = _run_asgi(
+        {"content-type": f"multipart/form-data; boundary={boundary}", **VISITOR_RAW}, chunks()
+    )
     assert status == 413
     assert "25,000,000 bytes" in body["message"]
     assert pulled <= 1 + 26  # stopped at the cap, not at the end of the body
@@ -210,7 +214,9 @@ def test_body_over_cap_with_audio_under_cap_rejected_by_the_counter(job_root):
         for _ in range(8):
             yield b"p" * mb
 
-    status, body, pulled = _run_asgi({"content-type": f"multipart/form-data; boundary={boundary}"}, chunks())
+    status, body, pulled = _run_asgi(
+        {"content-type": f"multipart/form-data; boundary={boundary}", **VISITOR_RAW}, chunks()
+    )
     assert status == 413
     assert body["error"] == "audio_too_large"
     assert pulled < 1 + 20 + 1 + 8  # stopped before the end of the body
@@ -262,7 +268,8 @@ def test_lying_content_length_still_counted(job_root):
             yield b"a" * 1_000_000
 
     status, body, pulled = _run_asgi(
-        {"content-type": f"multipart/form-data; boundary={boundary}", "content-length": "100"}, chunks()
+        {"content-type": f"multipart/form-data; boundary={boundary}", "content-length": "100", **VISITOR_RAW},
+        chunks(),
     )
     assert status == 413
     assert body["error"] == "audio_too_large"
@@ -272,7 +279,9 @@ def test_lying_content_length_still_counted(job_root):
 
 def test_truncated_multipart_is_400(client, job_root):
     body = b'--zz\r\nContent-Disposition: form-data; name="audio"; filename="a.wav"\r\n\r\npartial audio'
-    r = client.post("/v1/subtitles", content=body, headers={"content-type": "multipart/form-data; boundary=zz"})
+    r = client.post(
+        "/v1/subtitles", content=body, headers={"content-type": "multipart/form-data; boundary=zz", **VISITOR}
+    )
     assert r.status_code == 400
     assert r.json()["error"] == "bad_request"
     assert all_files(job_root) == []
@@ -338,11 +347,13 @@ def test_visitor_key_over_900_s_is_422(client, audio_dir):
 
 
 @needs_ffmpeg
-def test_no_credentials_gets_the_stricter_demo_cap(client, audio_dir):
+def test_no_credentials_is_refused_before_the_duration_check(client, job_root, audio_dir):
+    """T2 gave a request without credentials the demo cap; since T3 it is a 401 before any read."""
     path = make_tone(audio_dir / "long181.flac", 181)
     r = post_audio(client, path)
-    assert r.status_code == 422
-    assert "180 s" in r.json()["message"]
+    assert r.status_code == 401
+    assert r.json()["error"] == "missing_credentials"
+    assert all_files(job_root) == []
 
 
 def test_unreadable_audio_is_422(client, job_root, audio_dir):
@@ -378,14 +389,14 @@ def test_missing_ffprobe_is_a_server_error(client, job_root, monkeypatch):
 # ----------------------------------------------------------------------
 
 def test_missing_audio_part_is_422(client, job_root):
-    r = client.post("/v1/subtitles", data={"language": "en"}, files={"other": ("x.txt", b"x")})
+    r = client.post("/v1/subtitles", data={"language": "en"}, files={"other": ("x.txt", b"x")}, headers=VISITOR)
     assert r.status_code == 422
     assert r.json()["error"] == "missing_audio"
     assert all_files(job_root) == []
 
 
 def test_not_multipart_is_400(client, job_root):
-    r = client.post("/v1/subtitles", content=b"{}", headers={"content-type": "application/json"})
+    r = client.post("/v1/subtitles", content=b"{}", headers={"content-type": "application/json", **VISITOR})
     assert r.status_code == 400
     assert r.json()["error"] == "bad_request"
     assert all_files(job_root) == []
@@ -395,7 +406,7 @@ def test_malformed_multipart_is_400(client, job_root):
     r = client.post(
         "/v1/subtitles",
         content=b"garbage without boundary lines",
-        headers={"content-type": "multipart/form-data; boundary=zz"},
+        headers={"content-type": "multipart/form-data; boundary=zz", **VISITOR},
     )
     assert r.status_code == 400
     assert all_files(job_root) == []
@@ -405,13 +416,16 @@ def test_two_audio_parts_is_400(client, job_root):
     r = client.post(
         "/v1/subtitles",
         files=[("audio", ("a.wav", b"1")), ("audio", ("b.wav", b"2"))],
+        headers=VISITOR,
     )
     assert r.status_code == 400
     assert all_files(job_root) == []
 
 
 def test_oversize_text_field_is_400(client, job_root):
-    r = client.post("/v1/subtitles", data={"language": "x" * 5000}, files={"audio": ("a.wav", b"1")})
+    r = client.post(
+        "/v1/subtitles", data={"language": "x" * 5000}, files={"audio": ("a.wav", b"1")}, headers=VISITOR
+    )
     assert r.status_code == 400
     assert all_files(job_root) == []
 
