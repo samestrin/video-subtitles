@@ -23,3 +23,17 @@ py-modules = ["video_subtitles"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
+
+[tool.coverage.run]
+source = ["video_subtitles"]
+
+[tool.coverage.report]
+# Floor = the figure the first green CI run measured, rounded down:
+# 97.13% (3.9) / 97.03% (3.12) on PR #4 run 45543542884 -> 97, green on both legs.
+# precision=2 keeps the exact number in the log.
+fail_under = 97
+precision = 2
+
+[tool.ruff.lint]
+# Owner decision 2026-11-24.
+select = ["E4", "E7", "E9", "F"]
