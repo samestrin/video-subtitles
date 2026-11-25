@@ -2024,6 +2024,7 @@ class TestBuildCues(unittest.TestCase):
         self.assertIsInstance(stages["speech_regions"]["found"], int)
         self.assertEqual(stages["line_rules"]["segments_in"], 2)
         self.assertEqual(stages["line_rules"]["cues_out"], 2)
+        self.assertEqual(stages["line_rules"]["cues_in"], 2)
         self.assertEqual(stages["repetition_guard"]["runs"], 0)
         self.assertEqual(stages["repetition_guard"]["longest"], 0)
         for name, stage in stages.items():

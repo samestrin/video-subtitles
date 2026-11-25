@@ -19,10 +19,12 @@ import logging
 import os
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
+import httpx
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -38,10 +40,24 @@ from service.limits import (
     probe_duration,
     save_upload,
 )
-from video_subtitles import extract_audio_track
+from service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse
+from video_subtitles import (
+    InferenceError,
+    PipelineResult,
+    SubtitleCue,
+    TranslationError,
+    build_cues,
+    extract_audio_track,
+    render_srt,
+    render_vtt,
+)
 
 TMPDIR_ENV = "VIDEO_SUBTITLES_SERVICE_TMPDIR"
 GENERIC_ERROR = "Something went wrong on our side. Please try again."
+STT_TIMEOUT = 120.0  # seconds for the speech-to-text call
+STT_FAILED_MESSAGE = "Speech-to-text failed. Please try again."
+STT_TIMEOUT_MESSAGE = "Speech-to-text took too long to answer. Please try again."
+TRANSLATION_FAILED_MESSAGE = "Translation failed. Please try again."
 
 log = logging.getLogger("video_subtitles.service")
 
@@ -110,11 +126,85 @@ class Job:
     duration_cap: float
     credentials: Credentials  # base URL, key and models for this request's model calls
     fields: Dict[str, str] = field(default_factory=dict)
+    extract_ms: int = 0  # time spent making wav_path
+
+
+def _ms(seconds: float) -> int:
+    return int(round(seconds * 1000))
+
+
+def pipeline_error(exc: RuntimeError) -> LimitError:
+    """A fixed code and wording for a failed model call; the upstream text is dropped.
+
+    TranslationError and InferenceError are RuntimeErrors too, so they are matched first.
+    """
+    if isinstance(exc, TranslationError):
+        return LimitError(502, "translation_failed", TRANSLATION_FAILED_MESSAGE)
+    if isinstance(exc, InferenceError):
+        return LimitError(502, "stt_failed", STT_FAILED_MESSAGE)
+    if isinstance(exc.__cause__, httpx.TimeoutException):
+        return LimitError(504, "stt_timeout", STT_TIMEOUT_MESSAGE)
+    return LimitError(502, "stt_failed", STT_FAILED_MESSAGE)
+
+
+def cue_list(cues: List[SubtitleCue]) -> List[Cue]:
+    # Seconds rounded to milliseconds, as in the SRT, so the JSON and the SRT carry the same times.
+    return [Cue(start=round(c.start, 3), end=round(c.end, 3), text=c.text) for c in cues]
+
+
+def stage_list(job: Job, result: PipelineResult) -> List[Stage]:
+    """build_cues' per-step numbers as the seven ordered stages of the design."""
+    st = result.stages
+
+    def ran(count: Optional[int], seconds: float) -> Dict[str, Any]:
+        return {"status": "ran", "count": count, "ms": _ms(seconds)}
+
+    regions = st["speech_regions"]
+    by_id = {
+        "audio_extracted": {"status": "ran", "ms": job.extract_ms},
+        "transcribed": ran(st["transcribed"]["words"], st["transcribed"]["seconds"]),
+        "speech_found": (ran(regions["found"], regions["seconds"]) if regions["found"] is not None
+                         else {"status": "skipped", "ms": _ms(regions["seconds"])}),
+        # build_cues times chunking and the line rules as one step (line_rules):
+        # its time goes on lines_wrapped, and cues_built gets 0.
+        "cues_built": ran(st["line_rules"]["cues_in"], 0.0),
+        "lines_wrapped": ran(st["line_rules"]["cues_out"], st["line_rules"]["seconds"]),
+        "repetition_check": ran(st["repetition_guard"]["runs"], st["repetition_guard"]["seconds"]),
+        "translated": {"status": "skipped", "ms": 0},
+    }
+    return [Stage(id=sid, **by_id[sid]) for sid in STAGE_IDS]
 
 
 def run_job(job: Job) -> Dict[str, Any]:
-    """The work done on an accepted upload. POST /v1/subtitles (T4) fills this in."""
-    return {"duration": round(job.duration, 3)}
+    """Speech-to-text and the pipeline on an accepted upload, rendered as SRT and VTT."""
+    creds = job.credentials
+    try:
+        result = build_cues(
+            job.wav_path,
+            stt_audio_path=job.audio_path,
+            stt_content_type=job.content_type or None,
+            api_url=creds.base_url,
+            api_key=creds.api_key,
+            remote_model=creds.stt_model,
+            language=(job.fields.get("language") or "").strip() or None,
+            api_timeout=STT_TIMEOUT,
+            show_progress=False,
+        )
+    except RuntimeError as exc:
+        # Type name only: the message can carry the upstream body or the URL.
+        log.warning("model call failed: %s", type(exc).__name__)
+        raise pipeline_error(exc) from None
+    stages = stage_list(job, result)
+    response = SubtitlesResponse(
+        language=result.language,
+        cues=cue_list(result.cues),
+        srt=render_srt(result.cues),
+        vtt=render_vtt(result.cues),
+        duration=round(job.duration, 3),
+        stages=stages,
+    ).model_dump(exclude={"stages"})
+    response["stages"] = [s.model_dump(exclude_none=True) for s in stages]  # count is left out, not null
+    return response
 
 
 def prepare_wav(stack: contextlib.ExitStack, job_dir: Path, audio_path: Path) -> Path:
@@ -127,7 +217,9 @@ def prepare_wav(stack: contextlib.ExitStack, job_dir: Path, audio_path: Path) ->
 
 def _process(job_dir: Path, upload, duration: float, creds: Credentials) -> Dict[str, Any]:
     with contextlib.ExitStack() as stack:
+        clock = time.perf_counter()
         wav_path = prepare_wav(stack, job_dir, upload.path)
+        extract_ms = _ms(time.perf_counter() - clock)
         job = Job(
             audio_path=upload.path,
             wav_path=wav_path,
@@ -137,6 +229,7 @@ def _process(job_dir: Path, upload, duration: float, creds: Credentials) -> Dict
             duration_cap=creds.duration_cap,
             credentials=creds,
             fields=upload.fields,
+            extract_ms=extract_ms,
         )
         return run_job(job)
 
@@ -152,7 +245,11 @@ async def presets() -> Dict[str, List[Dict[str, str]]]:
     return {"presets": public_presets()}
 
 
-@app.post("/v1/subtitles")
+@app.post(
+    "/v1/subtitles",
+    response_model=SubtitlesResponse,
+    responses={code: {"model": ErrorResponse} for code in (400, 401, 413, 422, 500, 502, 503, 504)},
+)
 async def subtitles(request: Request, creds: Credentials = Depends(require_credentials)) -> JSONResponse:
     job_dir = Path(tempfile.mkdtemp(prefix="vs-job-", dir=os.environ.get(TMPDIR_ENV) or None))
     try:

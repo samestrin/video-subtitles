@@ -1493,6 +1493,8 @@ def build_cues(
         if prev_cue.end > next_cue.start:
             prev_cue.end = max(prev_cue.start, next_cue.start)
 
+    cues_in = len(all_cues)
+
     # Whisper often stretches a segment's end over the silence that follows it
     if speech_regions:
         trim_cues_to_speech(all_cues, speech_regions)
@@ -1501,6 +1503,7 @@ def build_cues(
     extend_short_cues(all_cues)
     stages["line_rules"] = {
         "segments_in": len(raw_segments),
+        "cues_in": cues_in,
         "cues_out": len(all_cues),
         "seconds": round(time.perf_counter() - clock, 3),
     }

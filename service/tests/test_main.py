@@ -48,6 +48,14 @@ def job_root(tmp_path, monkeypatch):
     return root
 
 
+@pytest.fixture(autouse=True)
+def intake_only(monkeypatch):
+    """These tests cover the intake; the real job (T4) would call the preset's
+    STT provider over the network, so it is replaced by T2's placeholder.
+    service/tests/test_subtitles.py runs the real job against a fake server."""
+    monkeypatch.setattr(main, "run_job", lambda job: {"duration": round(job.duration, 3)})
+
+
 @pytest.fixture
 def client(job_root):
     with TestClient(main.app, raise_server_exceptions=False) as c:
