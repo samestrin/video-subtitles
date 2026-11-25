@@ -1,0 +1,268 @@
+"""
+service/limits.py - upload limits for the subtitle service.
+
+- BodySizeLimitMiddleware: an ASGI byte counter. It refuses a request whose
+  Content-Length is over the body cap without reading it, and counts the bytes
+  as they arrive so a missing or lying Content-Length cannot get past it.
+- save_upload: streams the multipart body straight into the request temp dir,
+  counting the audio part against the 25 MB cap as it is written.
+- probe_duration: reads the duration with ffprobe, for any format it supports.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+AUDIO_SIZE_CAP = 25_000_000
+# Room for the multipart boundaries, part headers and the small text fields.
+MULTIPART_ALLOWANCE = 64 * 1024
+BODY_SIZE_CAP = AUDIO_SIZE_CAP + MULTIPART_ALLOWANCE
+MAX_FIELD_BYTES = 1024
+
+DEMO_DURATION_CAP = 180.0
+VISITOR_DURATION_CAP = 900.0
+FFPROBE_TIMEOUT = 30.0
+
+AUDIO_FIELD = "audio"
+
+
+class LimitError(Exception):
+    """A client-side error with a fixed code and fixed wording."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(code)
+        self.status = status
+        self.code = code
+        self.message = message
+
+    def response(self) -> JSONResponse:
+        return JSONResponse({"error": self.code, "message": self.message}, status_code=self.status)
+
+
+def audio_too_large() -> LimitError:
+    return LimitError(
+        413, "audio_too_large",
+        f"The audio is larger than the 25 MB limit ({AUDIO_SIZE_CAP:,} bytes).",
+    )
+
+
+def audio_too_long(cap: float) -> LimitError:
+    return LimitError(
+        422, "audio_too_long",
+        f"The audio is longer than the {int(cap)} s limit for this kind of access.",
+    )
+
+
+def audio_unreadable() -> LimitError:
+    return LimitError(422, "audio_unreadable", "The audio file could not be read.")
+
+
+def missing_audio() -> LimitError:
+    return LimitError(422, "missing_audio", "Send the audio as a multipart file field named audio.")
+
+
+def bad_request() -> LimitError:
+    return LimitError(400, "bad_request", "The request is not a valid multipart upload.")
+
+
+# ----------------------------------------------------------------------
+# ASGI byte counter
+# ----------------------------------------------------------------------
+
+class BodySizeLimitMiddleware:
+    """Rejects request bodies over `max_body` bytes before they are fully read."""
+
+    def __init__(self, app, max_body: int = BODY_SIZE_CAP):
+        self.app = app
+        self.max_body = max_body
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        length = None
+        for name, value in scope.get("headers", []):
+            if name == b"content-length":
+                length = value
+        if length is not None:
+            try:
+                declared = int(length)
+            except ValueError:
+                await bad_request().response()(scope, receive, send)
+                return
+            if declared > self.max_body:
+                await audio_too_large().response()(scope, receive, send)
+                return
+
+        received = 0
+
+        async def counted_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > self.max_body:
+                    raise audio_too_large()
+            return message
+
+        await self.app(scope, counted_receive, send)
+
+
+# ----------------------------------------------------------------------
+# Streaming multipart intake
+# ----------------------------------------------------------------------
+
+@dataclass
+class Upload:
+    path: Path
+    filename: str
+    content_type: str
+    fields: Dict[str, str] = field(default_factory=dict)
+
+
+_SAFE_SUFFIX = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
+
+
+def _safe_suffix(filename: str) -> str:
+    """Keep only a plain extension from the client's name; the name itself is never a path."""
+    suffix = Path(filename.replace("\\", "/")).suffix
+    return suffix.lower() if _SAFE_SUFFIX.match(suffix) else ""
+
+
+async def save_upload(request: Request, dest_dir: Path) -> Upload:
+    """Stream the multipart body into dest_dir, enforcing the audio size cap as bytes arrive."""
+    ctype, params = parse_options_header(request.headers.get("content-type", ""))
+    boundary = params.get(b"boundary")
+    if ctype != b"multipart/form-data" or not boundary:
+        raise bad_request()
+
+    state = {"headers": {}, "field": b"", "value": b"", "name": None, "text": None, "file": None,
+             "size": 0, "ended": False}
+    upload: Optional[Upload] = None
+    fields: Dict[str, str] = {}
+    open_files: List = []
+
+    def on_part_begin():
+        state.update(headers={}, name=None, text=None, file=None, size=0)
+
+    def on_header_field(data, start, end):
+        state["field"] += data[start:end]
+
+    def on_header_value(data, start, end):
+        state["value"] += data[start:end]
+
+    def on_header_end():
+        state["headers"][state["field"].lower()] = state["value"]
+        state["field"] = b""
+        state["value"] = b""
+
+    def on_headers_finished():
+        nonlocal upload
+        _, disp = parse_options_header(state["headers"].get(b"content-disposition", b""))
+        name = disp.get(b"name", b"").decode("utf-8", "replace")
+        state["name"] = name
+        if name == AUDIO_FIELD:
+            if upload is not None:
+                raise bad_request()
+            filename = disp.get(b"filename", b"").decode("utf-8", "replace")
+            path = dest_dir / ("upload" + _safe_suffix(filename))
+            f = open(path, "wb")
+            open_files.append(f)
+            state["file"] = f
+            upload = Upload(
+                path=path,
+                filename=Path(filename.replace("\\", "/")).name,
+                content_type=state["headers"].get(b"content-type", b"").decode("latin-1"),
+            )
+        else:
+            state["text"] = bytearray()
+
+    def on_part_data(data, start, end):
+        chunk = data[start:end]
+        if state["file"] is not None:
+            state["size"] += len(chunk)
+            if state["size"] > AUDIO_SIZE_CAP:
+                raise audio_too_large()
+            state["file"].write(chunk)
+        else:
+            state["text"] += chunk
+            if len(state["text"]) > MAX_FIELD_BYTES:
+                raise bad_request()
+
+    def on_part_end():
+        if state["file"] is not None:
+            state["file"].close()
+        elif state["name"]:
+            fields[state["name"]] = state["text"].decode("utf-8", "replace")
+
+    def on_end():
+        state["ended"] = True
+
+    parser = MultipartParser(boundary, {
+        "on_part_begin": on_part_begin,
+        "on_header_field": on_header_field,
+        "on_header_value": on_header_value,
+        "on_header_end": on_header_end,
+        "on_headers_finished": on_headers_finished,
+        "on_part_data": on_part_data,
+        "on_part_end": on_part_end,
+        "on_end": on_end,
+    })
+    try:
+        async for chunk in request.stream():
+            if chunk:
+                parser.write(chunk)
+        parser.finalize()
+    except MultipartParseError as exc:
+        raise bad_request() from exc
+    finally:
+        for f in open_files:
+            f.close()
+
+    if not state["ended"]:
+        raise bad_request()  # the body stopped before the closing boundary
+    if upload is None:
+        raise missing_audio()
+    upload.fields = fields
+    return upload
+
+
+# ----------------------------------------------------------------------
+# Duration
+# ----------------------------------------------------------------------
+
+def duration_cap_for(headers) -> float:
+    """900 s for a visitor's own key, otherwise the stricter demo cap."""
+    return VISITOR_DURATION_CAP if headers.get("x-model-key") else DEMO_DURATION_CAP
+
+
+def probe_duration(path: Path) -> float:
+    """Duration in seconds read with ffprobe; any unreadable file is a plain 422."""
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        raise RuntimeError("ffprobe is not installed")
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=FFPROBE_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise audio_unreadable() from exc
+    try:
+        duration = float(proc.stdout.strip())
+    except ValueError:
+        duration = -1.0
+    if proc.returncode != 0 or not duration > 0:
+        raise audio_unreadable()
+    return duration

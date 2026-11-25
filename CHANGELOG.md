@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Subtitle API service skeleton (`service/`, install with `pip install -e ".[service]"`, run with `uvicorn service.main:app`): `GET /healthz`, and an upload intake for `POST /v1/subtitles` that streams the `audio` part into a per-request temp dir (removed in a `finally`, after success and after every error), rejects bodies over 25 MB (25,000,000 bytes of audio) while they arrive with a plain 413, reads the duration with ffprobe for any format and rejects audio over 180 s with a demo code or 900 s with a visitor key with a plain 422, and makes the 16 kHz WAV for voice detection in the same temp dir. Unexpected errors return a fixed message, never the exception text. `extract_audio_track` gains an optional `temp_dir`. The cue pipeline is wired into the route by a later task.
 - Release workflow: pushing a `v*` tag builds the sdist and wheel and attaches them to a GitHub release (no PyPI upload; only the release job gets `contents: write`, and every action is pinned to a full commit SHA). CI gains an `actionlint` job (pinned actionlint release, checksum-verified) and a `python -m build` job that verifies both artifacts exist. New hygiene tests keep the newest CHANGELOG version heading equal to the `pyproject.toml` version and inspect every built-sdist member, failing on `.env`, anything under `.git`, or a secret-bearing file.
 
 ## [0.2.0] - 2026-11-25

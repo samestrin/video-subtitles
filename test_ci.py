@@ -139,10 +139,19 @@ class TestCiWorkflow(unittest.TestCase):
         )
 
     def test_installs_package_editable(self):
+        # `pip install -e .` or with extras, e.g. `pip install -e ".[service]"`.
+        editable = re.compile(r"pip install -e (\.|\"\.\[[a-z,]+\]\")(\s|$)")
         self.assertTrue(
-            any("pip install -e ." in run for run in run_texts(self.workflow)),
+            any(editable.search(run) for run in run_texts(self.workflow)),
             "no step runs `pip install -e .`",
         )
+
+    def test_installs_service_extra_and_covers_it(self):
+        runs = run_texts(self.workflow)
+        self.assertTrue(any('pip install -e ".[service]"' in run for run in runs),
+                        "CI must install the service extra so service/tests/ runs")
+        self.assertTrue(any("pytest" in run and "--cov=service" in run for run in runs),
+                        "CI must measure coverage of service/")
 
     def test_pytest_with_coverage(self):
         self.assertTrue(

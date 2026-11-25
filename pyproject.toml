@@ -12,6 +12,10 @@ authors = [{name = "Sam Estrin"}]
 requires-python = ">=3.9"
 dynamic = ["dependencies"]
 
+[project.optional-dependencies]
+# The subtitle API service (service/main.py); run with `uvicorn service.main:app`.
+service = ["fastapi>=0.110", "python-multipart>=0.0.18", "uvicorn>=0.29"]
+
 [project.urls]
 Repository = "https://github.com/samestrin/video-subtitles"
 
@@ -20,12 +24,15 @@ video-subtitles = "video_subtitles:main"
 
 [tool.setuptools]
 py-modules = ["video_subtitles"]
+# The API service; service/tests stays out of the wheel.
+packages = ["service"]
 
 [tool.setuptools.dynamic]
 dependencies = {file = ["requirements.txt"]}
 
 [tool.coverage.run]
-source = ["video_subtitles"]
+source = ["video_subtitles", "service"]
+omit = ["service/tests/*"]
 
 [tool.coverage.report]
 # Floor = the figure the first green CI run measured, rounded down:

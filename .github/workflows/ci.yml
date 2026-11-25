@@ -12,6 +12,8 @@ permissions:
 #   VIDEO_SUBTITLES_TEST_LLM_MODEL), which are not set here.
 # - FFmpeg tests run: ffmpeg is installed below, so the audio-extraction and
 #   container-embedding tests are not skipped.
+# - service/tests/ runs on both legs: the `service` extra installs FastAPI,
+#   and its size/duration tests need the ffmpeg and ffprobe installed below.
 
 jobs:
   test:
@@ -33,13 +35,13 @@ jobs:
       - name: Install package and test dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
+          pip install -e ".[service]"
           pip install pytest pytest-cov ruff pyyaml tomli build
       - name: Ruff
         run: ruff check .
       - name: Tests with coverage
         # fail_under and precision come from [tool.coverage.report] in pyproject.toml.
-        run: pytest --cov=video_subtitles --cov-report=term-missing
+        run: pytest --cov=video_subtitles --cov=service --cov-report=term-missing
 
   actionlint:
     runs-on: ubuntu-24.04

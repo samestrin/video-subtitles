@@ -61,11 +61,21 @@ class TestInstalledDistribution(unittest.TestCase):
 
     def test_dependencies_come_from_requirements_txt(self):
         requires = installed_metadata().get_all("Requires-Dist") or []
+        # Optional extras (`service`) carry an `extra == ...` marker; the base
+        # install must still be exactly requirements.txt.
+        base = [r.strip() for r in requires if "extra ==" not in r]
         self.assertEqual(
-            sorted(r.strip() for r in requires),
+            sorted(base),
             sorted(requirement_lines()),
             "Installed dependencies must be exactly requirements.txt, no second list",
         )
+
+    def test_service_extra_declared(self):
+        extras = installed_metadata().get_all("Provides-Extra") or []
+        self.assertIn("service", extras)
+        requires = installed_metadata().get_all("Requires-Dist") or []
+        service = [r for r in requires if 'extra == "service"' in r]
+        self.assertTrue(any(r.startswith("fastapi") for r in service), service)
 
     def test_console_script_entry_point(self):
         eps = importlib.metadata.distribution(DIST_NAME).entry_points
@@ -118,6 +128,49 @@ class TestConsoleScript(unittest.TestCase):
                 timeout=120,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class TestBuiltArtifactsCarryTheService(unittest.TestCase):
+    """`uvicorn service.main:app` must work from the wheel and the sdist, not only a checkout."""
+
+    @classmethod
+    def setUpClass(cls):
+        import tarfile
+        import zipfile
+
+        cls._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls._tmp.name)
+        src = tmp / "src"
+        shutil.copytree(
+            REPO_ROOT, src,
+            ignore=shutil.ignore_patterns(".git", ".paperclip", "__pycache__", ".venv", "*.egg-info",
+                                          "build", "dist", ".pytest_cache", ".ruff_cache", ".env"),
+        )
+        out = tmp / "dist"
+        result = subprocess.run(
+            [sys.executable, "-m", "build", "--outdir", str(out), str(src)],
+            capture_output=True, text=True, timeout=600,
+        )
+        if result.returncode != 0:
+            raise AssertionError(f"python -m build failed:\n{result.stdout}\n{result.stderr}")
+        (wheel,) = out.glob("*.whl")
+        (sdist,) = out.glob("*.tar.gz")
+        with zipfile.ZipFile(wheel) as z:
+            cls.wheel_members = set(z.namelist())
+        with tarfile.open(sdist) as t:
+            cls.sdist_members = {m.split("/", 1)[1] for m in t.getnames() if "/" in m}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def test_wheel_has_service_package(self):
+        for member in ("service/__init__.py", "service/main.py", "service/limits.py", "video_subtitles.py"):
+            self.assertIn(member, self.wheel_members)
+
+    def test_sdist_has_service_package(self):
+        for member in ("service/__init__.py", "service/main.py", "service/limits.py", "video_subtitles.py"):
+            self.assertIn(member, self.sdist_members)
 
 
 @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+; metadata tests cover 3.9")

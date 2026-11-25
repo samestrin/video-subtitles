@@ -311,10 +311,13 @@ def ensure_ffmpeg() -> None:
 # ----------------------------------------------------------------------
 
 @contextlib.contextmanager
-def extract_audio_track(video_path: Path, timeout: float = 600.0) -> Generator[Path, None, None]:
+def extract_audio_track(
+    video_path: Path, timeout: float = 600.0, temp_dir: Optional[Path] = None
+) -> Generator[Path, None, None]:
     """
     Extracts the primary audio track from video_path into a temporary 16kHz mono WAV file.
     Cleans up the temporary audio file automatically via context manager.
+    temp_dir: where the WAV is written (the system temp dir when None).
     """
     ensure_ffmpeg()
     if not video_path.is_file():
@@ -322,7 +325,7 @@ def extract_audio_track(video_path: Path, timeout: float = 600.0) -> Generator[P
 
     temp_wav: Optional[Path] = None
     try:
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False, dir=temp_dir) as f:
             temp_wav = Path(f.name)
 
         cmd = [
