@@ -9,6 +9,7 @@ import contextlib
 import json
 import logging
 import math
+import mimetypes
 import os
 from pathlib import Path
 import re
@@ -18,7 +19,7 @@ import sys
 import tempfile
 import textwrap
 import time
-from typing import Any, Generator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
 
 # Third-party dependencies
 try:
@@ -262,6 +263,27 @@ class TranscriptionResult:
         self.language_probability = language_probability
         self.duration = duration
         self.cues = cues
+
+
+class PipelineResult:
+    """
+    Output of build_cues: the cues plus per-step counts and timings (stages).
+    stages holds no transcript text, only numbers, so callers can show it as is.
+    """
+
+    def __init__(
+        self,
+        language: str,
+        language_probability: float,
+        duration: float,
+        cues: List[SubtitleCue],
+        stages: Dict[str, Dict[str, Any]],
+    ):
+        self.language = language
+        self.language_probability = language_probability
+        self.duration = duration
+        self.cues = cues
+        self.stages = stages
 
 
 # ----------------------------------------------------------------------
@@ -1021,8 +1043,13 @@ def request_remote_inference(
     word_timestamps: bool = True,
     timeout: float = 600.0,
     api_key: Optional[str] = None,
+    content_type: str = "audio/wav",
 ) -> dict:
-    """Sends audio to remote faster-whisper-server for transcription or translation."""
+    """
+    Sends audio to remote faster-whisper-server for transcription or translation.
+    The file goes up under its own name and content_type, so a compressed upload
+    (mp3, m4a, ...) is not mislabelled as WAV.
+    """
     if httpx is None:
         raise RuntimeError(
             "httpx is required for remote API calls. Install with: pip install httpx"
@@ -1053,7 +1080,7 @@ def request_remote_inference(
     )
     try:
         with open(wav_path, "rb") as f:
-            files = {"file": (wav_path.name, f, "audio/wav")}
+            files = {"file": (wav_path.name, f, content_type)}
             resp = httpx.post(endpoint, data=data, files=files, headers=headers, timeout=timeout)
     except httpx.TimeoutException as e:
         raise RuntimeError(
@@ -1135,119 +1162,220 @@ def transcribe_video_file(
     logger.info(f"Processing audio track for '{video_path.name}' [{action_label}]...")
 
     with extract_audio_track(video_path, timeout=api_timeout) as wav_path:
-        raw_segments = []
-        duration = 0.0
-        detected_lang = language or "und"
-        lang_prob = 1.0
+        result = build_cues(
+            wav_path,
+            model=model,
+            api_url=api_url,
+            task=task,
+            language=language,
+            vad_filter=vad_filter,
+            word_timestamps=word_timestamps,
+            beam_size=beam_size,
+            temperature=temperature,
+            max_line_len=max_line_len,
+            max_lines=max_lines,
+            show_progress=show_progress,
+            remote_model=remote_model,
+            api_timeout=api_timeout,
+            api_key=api_key,
+            fill_gaps=fill_gaps,
+            fill_gaps_url=fill_gaps_url,
+            fill_gaps_model=fill_gaps_model,
+            source_name=video_path.name,
+        )
 
-        if api_url:
-            # Remote API execution
-            resp_data = request_remote_inference(
-                api_url=api_url,
-                wav_path=wav_path,
-                model=remote_model,
-                task=task,
+    return TranscriptionResult(
+        video_path=video_path,
+        language=result.language,
+        language_probability=result.language_probability,
+        duration=result.duration,
+        cues=result.cues,
+    )
+
+
+def build_cues(
+    wav_path: Path,
+    *,
+    stt_audio_path: Optional[Path] = None,
+    stt_content_type: Optional[str] = None,
+    model: Optional[WhisperModel] = None,
+    api_url: Optional[str] = None,
+    task: str = "transcribe",
+    language: Optional[str] = None,
+    vad_filter: bool = True,
+    word_timestamps: bool = True,
+    beam_size: int = 5,
+    temperature: float = 0.0,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+    show_progress: bool = True,
+    remote_model: str = "large-v3",
+    api_timeout: float = 600.0,
+    api_key: Optional[str] = None,
+    fill_gaps: bool = False,
+    fill_gaps_url: Optional[str] = None,
+    fill_gaps_model: str = "large-v3",
+    source_name: Optional[str] = None,
+) -> PipelineResult:
+    """
+    Turns extracted audio into timed subtitle cues: speech-to-text, optional gap
+    fill, voice detection, line rules, timing rules and the repetition guard.
+    Shared by the CLI (after audio extraction) and the subtitle API service.
+
+    wav_path is the 16 kHz mono 16-bit WAV used for voice detection and gap fill.
+    stt_audio_path, when given, is what goes to speech-to-text instead (e.g. the
+    service's original compressed upload, which stays under the provider's size
+    limit); it is sent as stt_content_type, or a type guessed from its name.
+    source_name only labels log lines and the progress bar.
+    """
+    if model is None and not api_url:
+        raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
+
+    stt_path = stt_audio_path or wav_path
+    if stt_audio_path is None:
+        content_type = "audio/wav"
+    else:
+        content_type = (
+            stt_content_type
+            or mimetypes.guess_type(stt_audio_path.name)[0]
+            or "application/octet-stream"
+        )
+    source_name = source_name or stt_path.name
+    stages: Dict[str, Dict[str, Any]] = {}
+    clock = time.perf_counter()
+
+    raw_segments = []
+    duration = 0.0
+    detected_lang = language or "und"
+    lang_prob = 1.0
+
+    if api_url:
+        # Remote API execution
+        resp_data = request_remote_inference(
+            api_url=api_url,
+            wav_path=stt_path,
+            model=remote_model,
+            task=task,
+            language=language,
+            temperature=temperature,
+            vad_filter=vad_filter,
+            word_timestamps=word_timestamps,
+            timeout=api_timeout,
+            api_key=api_key,
+            content_type=content_type,
+        )
+        duration = _safe_float(resp_data.get("duration", 0.0), 0.0)
+        detected_lang = normalize_language_code(resp_data.get("language")) or (language or "und")
+        raw_segments = resp_data.get("segments") or []
+        top_words = resp_data.get("words") or []
+        if word_timestamps and top_words and not any(
+            isinstance(seg, dict) and seg.get("words") for seg in raw_segments
+        ):
+            # OpenAI returns word timings only at the top level, not per segment
+            raw_segments = [
+                {
+                    "start": top_words[0].get("start"),
+                    "end": top_words[-1].get("end"),
+                    "text": resp_data.get("text", ""),
+                    "words": top_words,
+                }
+            ]
+    else:
+        # Local faster-whisper execution
+        try:
+            segments_gen, info = model.transcribe(
+                str(stt_path),
                 language=language,
+                task=task,
+                beam_size=beam_size,
                 temperature=temperature,
                 vad_filter=vad_filter,
                 word_timestamps=word_timestamps,
-                timeout=api_timeout,
-                api_key=api_key,
             )
-            duration = _safe_float(resp_data.get("duration", 0.0), 0.0)
-            detected_lang = normalize_language_code(resp_data.get("language")) or (language or "und")
-            raw_segments = resp_data.get("segments") or []
-            top_words = resp_data.get("words") or []
-            if word_timestamps and top_words and not any(
-                isinstance(seg, dict) and seg.get("words") for seg in raw_segments
-            ):
-                # OpenAI returns word timings only at the top level, not per segment
-                raw_segments = [
-                    {
-                        "start": top_words[0].get("start"),
-                        "end": top_words[-1].get("end"),
-                        "text": resp_data.get("text", ""),
-                        "words": top_words,
-                    }
-                ]
-        else:
-            # Local faster-whisper execution
-            try:
-                segments_gen, info = model.transcribe(
-                    str(wav_path),
-                    language=language,
-                    task=task,
-                    beam_size=beam_size,
-                    temperature=temperature,
-                    vad_filter=vad_filter,
-                    word_timestamps=word_timestamps,
-                )
-            except Exception as e:
-                raise InferenceError(str(e)) from e
+        except Exception as e:
+            raise InferenceError(str(e)) from e
 
-            duration = _safe_float(info.duration if info.duration else 0.0, 0.0)
-            detected_lang = info.language or "und"
-            lang_prob = _safe_float(
-                info.language_probability if info.language_probability else 1.0, 1.0
+        duration = _safe_float(info.duration if info.duration else 0.0, 0.0)
+        detected_lang = info.language or "und"
+        lang_prob = _safe_float(
+            info.language_probability if info.language_probability else 1.0, 1.0
+        )
+
+        pbar = None
+        if show_progress and tqdm is not None and duration > 0:
+            action_name = "Translating" if task == "translate" else "Transcribing"
+            pbar = tqdm(
+                total=round(duration, 2),
+                unit="s",
+                desc=f"{action_name} {source_name[:22]}",
+                dynamic_ncols=True,
             )
 
-            pbar = None
-            if show_progress and tqdm is not None and duration > 0:
-                action_name = "Translating" if task == "translate" else "Transcribing"
-                pbar = tqdm(
-                    total=round(duration, 2),
-                    unit="s",
-                    desc=f"{action_name} {video_path.name[:22]}",
-                    dynamic_ncols=True,
-                )
-
-            last_pos = 0.0
-            try:
-                for segment in segments_gen:
-                    raw_segments.append(segment)
-                    if pbar is not None:
-                        delta = max(0.0, segment.end - last_pos)
-                        pbar.update(round(delta, 2))
-                        last_pos = segment.end
-                        snippet = segment.text.strip().replace("\n", " ")
-                        if len(snippet) > 28:
-                            snippet = snippet[:25] + "..."
-                        pbar.set_postfix(text=snippet)
-
-                if pbar is not None and last_pos < duration:
-                    pbar.update(round(duration - last_pos, 2))
-            except Exception as e:
-                # Segments are decoded lazily, so most GPU failures surface here
-                raise InferenceError(str(e)) from e
-            finally:
+        last_pos = 0.0
+        try:
+            for segment in segments_gen:
+                raw_segments.append(segment)
                 if pbar is not None:
-                    pbar.close()
+                    delta = max(0.0, segment.end - last_pos)
+                    pbar.update(round(delta, 2))
+                    last_pos = segment.end
+                    snippet = segment.text.strip().replace("\n", " ")
+                    if len(snippet) > 28:
+                        snippet = snippet[:25] + "..."
+                    pbar.set_postfix(text=snippet)
 
-        if fill_gaps and task == "transcribe" and duration > 0:
-            gap_url = fill_gaps_url or api_url
-            try:
-                extra = fill_transcript_gaps(
-                    wav_path, raw_segments, duration,
-                    model=None if gap_url else model, api_url=gap_url,
-                    remote_model=fill_gaps_model, language=language,
-                    api_key=api_key, timeout=api_timeout,
-                )
-            except Exception as e:
-                logger.warning(f"Gap fill failed, keeping the main pass only: {e}")
-                extra = []
-            if extra:
-                raw_segments = sorted(
-                    list(raw_segments) + extra,
-                    key=lambda seg: _safe_float(_seg_value(seg, "start"), 0.0),
-                )
+            if pbar is not None and last_pos < duration:
+                pbar.update(round(duration - last_pos, 2))
+        except Exception as e:
+            # Segments are decoded lazily, so most GPU failures surface here
+            raise InferenceError(str(e)) from e
+        finally:
+            if pbar is not None:
+                pbar.close()
 
-        # Find where people actually talk, so cues can end when the voice stops
-        speech_regions: Optional[List[Tuple[float, float]]] = None
-        if vad_filter:
-            try:
-                speech_regions = detect_speech_regions(wav_path)
-            except Exception as e:
-                logger.warning(f"Voice detection failed, keeping Whisper end times: {e}")
+    stages["transcribed"] = {
+        "segments": len(raw_segments),
+        "words": sum(len(_seg_value(seg, "words") or []) for seg in raw_segments),
+        "seconds": round(time.perf_counter() - clock, 3),
+    }
+
+    clock = time.perf_counter()
+    segments_before_fill = len(raw_segments)
+    if fill_gaps and task == "transcribe" and duration > 0:
+        gap_url = fill_gaps_url or api_url
+        try:
+            extra = fill_transcript_gaps(
+                wav_path, raw_segments, duration,
+                model=None if gap_url else model, api_url=gap_url,
+                remote_model=fill_gaps_model, language=language,
+                api_key=api_key, timeout=api_timeout,
+            )
+        except Exception as e:
+            logger.warning(f"Gap fill failed, keeping the main pass only: {e}")
+            extra = []
+        if extra:
+            raw_segments = sorted(
+                list(raw_segments) + extra,
+                key=lambda seg: _safe_float(_seg_value(seg, "start"), 0.0),
+            )
+
+    stages["gap_fill"] = {
+        "segments_added": len(raw_segments) - segments_before_fill,
+        "seconds": round(time.perf_counter() - clock, 3),
+    }
+
+    # Find where people actually talk, so cues can end when the voice stops
+    clock = time.perf_counter()
+    speech_regions: Optional[List[Tuple[float, float]]] = None
+    if vad_filter:
+        try:
+            speech_regions = detect_speech_regions(wav_path)
+        except Exception as e:
+            logger.warning(f"Voice detection failed, keeping Whisper end times: {e}")
+    stages["speech_regions"] = {
+        "found": None if speech_regions is None else len(speech_regions),
+        "seconds": round(time.perf_counter() - clock, 3),
+    }
 
     # Determine final subtitle language
     # When translating, output subtitle text is in English
@@ -1259,6 +1387,7 @@ def transcribe_video_file(
     )
 
     # Build formatted SubtitleCues
+    clock = time.perf_counter()
     all_cues: List[SubtitleCue] = []
     cue_index = 1
 
@@ -1367,30 +1496,41 @@ def transcribe_video_file(
     cap_cue_durations(all_cues)
     # Short lines ("Sì.") can end in well under a second; keep them up long enough to read
     extend_short_cues(all_cues)
+    stages["line_rules"] = {
+        "segments_in": len(raw_segments),
+        "cues_out": len(all_cues),
+        "seconds": round(time.perf_counter() - clock, 3),
+    }
 
     # A run of identical cues means the model latched onto a phrase (common in
     # translate mode over silence) and repeated it; flag it for re-transcription
+    clock = time.perf_counter()
     repeated = detect_repeated_cue_runs(all_cues)
     if repeated:
         worst = max(repeated, key=lambda r: r[1] - r[0])
         logger.warning(
-            f"Possible transcription loop in '{video_path.name}': "
+            f"Possible transcription loop in '{source_name}': "
             f"{len(repeated)} run(s) of identical cue text, worst is cues "
             f"{worst[0] + 1}-{worst[1] + 1} ({worst[1] - worst[0] + 1}x) "
             f"repeating '{worst[2][:60]}' — re-transcribe with sampling "
             f"decoding (e.g. --beam-size 1, --temperature 0.2)."
         )
+    stages["repetition_guard"] = {
+        "runs": len(repeated),
+        "longest": max((end - begin + 1 for begin, end, _ in repeated), default=0),
+        "seconds": round(time.perf_counter() - clock, 3),
+    }
 
     logger.info(
-        f"Processing complete: generated {len(all_cues)} subtitle cue(s) for '{video_path.name}'."
+        f"Processing complete: generated {len(all_cues)} subtitle cue(s) for '{source_name}'."
     )
 
-    return TranscriptionResult(
-        video_path=video_path,
+    return PipelineResult(
         language=subtitle_lang,
         language_probability=lang_prob,
         duration=duration,
         cues=all_cues,
+        stages=stages,
     )
 
 

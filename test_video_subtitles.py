@@ -3,6 +3,7 @@ test_video_subtitles.py - Unit and Integration Tests for video_subtitles.py
 Uses Python standard library unittest.
 """
 
+import json
 import os
 from pathlib import Path
 import re
@@ -1867,3 +1868,220 @@ class TestGapFill(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeSTTServer:
+    """
+    A local OpenAI-compatible speech-to-text server on a free port. It answers
+    POST /v1/audio/transcriptions with a fixed verbose_json reply and records the
+    uploaded file's name, content type and bytes, so tests see what really went
+    over the wire.
+    """
+
+    def __init__(self, reply):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        self.reply = reply
+        self.uploads = []
+        server = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                from email.parser import BytesParser
+                from email.policy import HTTP
+
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                head = f"Content-Type: {self.headers['Content-Type']}\r\n\r\n".encode()
+                message = BytesParser(policy=HTTP).parsebytes(head + body)
+                fields = {}
+                for part in message.iter_parts():
+                    if part.get_filename() is not None:
+                        server.uploads.append({
+                            "path": self.path,
+                            "filename": part.get_filename(),
+                            "content_type": part.get_content_type(),
+                            "data": part.get_payload(decode=True),
+                        })
+                    else:
+                        fields.setdefault(part.get_param("name", header="content-disposition"), []).append(
+                            part.get_payload(decode=True).decode()
+                        )
+                server.uploads[-1]["fields"] = fields
+                payload = json.dumps(server.reply).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+STT_REPLY = {
+    "duration": 1.0,
+    "language": "french",
+    "text": "Bonjour tout le monde. Encore une fois",
+    "segments": [
+        {"start": 0.0, "end": 0.6, "text": " Bonjour tout le monde.", "words": [
+            {"word": " Bonjour", "start": 0.0, "end": 0.2, "probability": 0.9},
+            {"word": " tout", "start": 0.2, "end": 0.3, "probability": 0.9},
+            {"word": " le", "start": 0.3, "end": 0.4, "probability": 0.9},
+            {"word": " monde.", "start": 0.4, "end": 0.6, "probability": 0.9},
+        ]},
+        {"start": 0.6, "end": 1.0, "text": " Encore une fois"},
+    ],
+}
+
+
+def cue_tuples(cues):
+    return [(c.index, round(c.start, 6), round(c.end, 6), tuple(c.lines)) for c in cues]
+
+
+@unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
+class TestBuildCues(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_build_cues_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+        self.vid_path = self.temp_dir / "clip.mp4"
+        make_test_video(self.vid_path)
+
+    def test_same_cues_as_the_cli_path(self):
+        with FakeSTTServer(STT_REPLY) as server:
+            cli = transcribe_video_file(self.vid_path, api_url=server.url, api_key="k")
+            with extract_audio_track(self.vid_path) as wav_path:
+                result = video_subtitles.build_cues(wav_path, api_url=server.url, api_key="k")
+        self.assertEqual(cue_tuples(result.cues), cue_tuples(cli.cues))
+        self.assertEqual(len(result.cues), 2)
+        self.assertEqual(result.language, cli.language)
+        self.assertEqual(result.language, "fr")
+        self.assertEqual(result.duration, cli.duration)
+        # Without stt_audio_path both paths send the 16 kHz WAV, as before
+        for upload in server.uploads:
+            self.assertEqual(upload["content_type"], "audio/wav")
+            self.assertTrue(upload["filename"].endswith(".wav"))
+            self.assertEqual(upload["path"], "/v1/audio/transcriptions")
+
+    def test_compressed_upload_goes_to_stt_with_its_real_content_type(self):
+        upload = self.temp_dir / "visitor upload.m4a"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(self.vid_path), "-vn", "-c:a", "aac", str(upload)],
+            check=True,
+        )
+        with FakeSTTServer(STT_REPLY) as server:
+            with extract_audio_track(self.vid_path) as wav_path:
+                result = video_subtitles.build_cues(
+                    wav_path, stt_audio_path=upload, stt_content_type="audio/mp4",
+                    api_url=server.url, remote_model="demo-stt", language="fr",
+                )
+        self.assertEqual(len(server.uploads), 1)
+        sent = server.uploads[0]
+        self.assertEqual(sent["filename"], "visitor upload.m4a")
+        self.assertEqual(sent["content_type"], "audio/mp4")
+        self.assertEqual(sent["data"], upload.read_bytes())
+        self.assertEqual(sent["fields"]["model"], ["demo-stt"])
+        self.assertEqual(sent["fields"]["language"], ["fr"])
+        self.assertEqual(len(result.cues), 2)
+
+    def test_content_type_is_guessed_from_the_name_when_not_given(self):
+        upload = self.temp_dir / "voice.mp3"
+        upload.write_bytes(b"ID3 not really mp3")
+        with FakeSTTServer(STT_REPLY) as server:
+            with extract_audio_track(self.vid_path) as wav_path:
+                video_subtitles.build_cues(wav_path, stt_audio_path=upload, api_url=server.url)
+        self.assertEqual(server.uploads[0]["filename"], "voice.mp3")
+        self.assertEqual(server.uploads[0]["content_type"], "audio/mpeg")
+
+    def test_unknown_extension_is_sent_as_octet_stream(self):
+        upload = self.temp_dir / "voice.unknownaudio"
+        upload.write_bytes(b"\x00\x01")
+        with FakeSTTServer(STT_REPLY) as server:
+            with extract_audio_track(self.vid_path) as wav_path:
+                video_subtitles.build_cues(wav_path, stt_audio_path=upload, api_url=server.url)
+        self.assertEqual(server.uploads[0]["content_type"], "application/octet-stream")
+
+    def test_stages_report_counts_and_timings(self):
+        with FakeSTTServer(STT_REPLY) as server:
+            with extract_audio_track(self.vid_path) as wav_path:
+                result = video_subtitles.build_cues(wav_path, api_url=server.url)
+        stages = result.stages
+        self.assertEqual(stages["transcribed"]["segments"], 2)
+        self.assertEqual(stages["transcribed"]["words"], 4)
+        self.assertEqual(stages["gap_fill"]["segments_added"], 0)
+        self.assertIsInstance(stages["speech_regions"]["found"], int)
+        self.assertEqual(stages["line_rules"]["segments_in"], 2)
+        self.assertEqual(stages["line_rules"]["cues_out"], 2)
+        self.assertEqual(stages["repetition_guard"]["runs"], 0)
+        self.assertEqual(stages["repetition_guard"]["longest"], 0)
+        for name, stage in stages.items():
+            with self.subTest(stage=name):
+                self.assertGreaterEqual(stage["seconds"], 0.0)
+        # Counts and timings only: no transcript text in the stages
+        self.assertNotIn("Bonjour", json.dumps(stages))
+
+    def test_stages_without_voice_detection_and_with_a_loop(self):
+        reply = {"duration": 4.0, "segments": [
+            {"start": float(i), "end": i + 0.5, "text": " Again."} for i in range(4)
+        ]}
+        with FakeSTTServer(reply) as server:
+            with extract_audio_track(self.vid_path) as wav_path:
+                with self.assertLogs("video_subtitles", level="WARNING"):
+                    result = video_subtitles.build_cues(wav_path, api_url=server.url, vad_filter=False)
+        self.assertIsNone(result.stages["speech_regions"]["found"])
+        self.assertEqual(result.stages["transcribed"]["words"], 0)
+        self.assertEqual(result.stages["repetition_guard"], {
+            "runs": 1, "longest": 4, "seconds": result.stages["repetition_guard"]["seconds"],
+        })
+
+    def test_local_model_transcribes_the_stt_audio(self):
+        upload = self.temp_dir / "voice.ogg"
+        upload.write_bytes(b"OggS")
+        info = SimpleNamespace(duration=1.0, language="en", language_probability=0.8)
+        segment = SimpleNamespace(start=0.0, end=0.5, text=" Hello", words=None)
+        fake_model = mock.Mock()
+        fake_model.transcribe.return_value = (iter([segment]), info)
+        with extract_audio_track(self.vid_path) as wav_path:
+            result = video_subtitles.build_cues(
+                wav_path, stt_audio_path=upload, model=fake_model, show_progress=False
+            )
+        self.assertEqual(fake_model.transcribe.call_args[0][0], str(upload))
+        self.assertEqual(result.language, "en")
+        self.assertEqual(result.language_probability, 0.8)
+        self.assertEqual([c.text for c in result.cues], ["Hello"])
+
+    def test_requires_model_or_api(self):
+        with self.assertRaises(ValueError):
+            video_subtitles.build_cues(self.temp_dir / "audio.wav")
+
+
+class TestRemoteInferenceContentType(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_content_type_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, ignore_errors=True)
+
+    def test_default_is_audio_wav_and_explicit_type_is_sent(self):
+        wav = self.temp_dir / "audio.wav"
+        wav.write_bytes(b"RIFF")
+        flac = self.temp_dir / "audio.flac"
+        flac.write_bytes(b"fLaC")
+        resp = SimpleNamespace(status_code=200, json=lambda: {})
+        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+            request_remote_inference("http://host:1", wav)
+            self.assertEqual(fake_post.call_args[1]["files"]["file"][0], "audio.wav")
+            self.assertEqual(fake_post.call_args[1]["files"]["file"][2], "audio/wav")
+            request_remote_inference("http://host:1", flac, content_type="audio/flac")
+            self.assertEqual(fake_post.call_args[1]["files"]["file"][0], "audio.flac")
+            self.assertEqual(fake_post.call_args[1]["files"]["file"][2], "audio/flac")
