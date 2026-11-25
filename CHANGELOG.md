@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-25
+
 ### Added
 
 - Repo hygiene: `.gitignore` now excludes `.planning/`, `.cadence/` and `.claude/` (planning docs live in the private `video-subtitles-planning` repo), and `test_repo_hygiene.py` fails if any tracked file path has one of those components or if the `.gitignore` entries go missing. The check is tested both ways: it catches a temp repo with `.planning/x.md` tracked and passes on the real tree and on three known-good layouts.
@@ -26,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- README installation now uses `pip install .` and the README links to the MIT `LICENSE`.
 - `detect_speech_regions` reads the temporary WAV with the stdlib `wave` module instead of `faster_whisper.audio.decode_audio`, which calls `av.open(..., metadata_errors="ignore")` — a keyword the current PyAV releases do not accept (faster-whisper 1.2.1, PyAV 19.x).
 - Test suite grew to 109 tests, covering VAD-based cue trimming, the reading-time cap, the loop detector, the language-tag filenames, and the new CLI option.
 
@@ -50,5 +53,6 @@ First MVP release.
 - Progress bar for local transcription.
 - Unit test suite (94 tests, 97% line coverage) and an end-to-end verification script (`verify_video_subtitles.py`).
 
-[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/samestrin/video-subtitles/releases/tag/v0.1.0

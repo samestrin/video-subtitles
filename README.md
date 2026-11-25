@@ -42,8 +42,8 @@ cd video-subtitles
 python3 -m venv .venv
 source .venv/bin/activate
 
-# Install dependencies
-pip install -r requirements.txt
+# Install the package and its dependencies
+pip install .
 
 # Optional: local settings (API key, test server URL)
 cp .env.example .env
@@ -343,4 +343,10 @@ VIDEO_SUBTITLES_TEST_API_URL=http://gpu-server:8000
 Both the unit tests and `verify_video_subtitles.py` use this variable. Without it, the remote tests are skipped.
 
 To test translation against a live chat API, set `VIDEO_SUBTITLES_TEST_LLM_URL` and `VIDEO_SUBTITLES_TEST_LLM_MODEL` (and `VIDEO_SUBTITLES_LLM_API_KEY` if the API needs a key).
+
+---
+
+## Licence
+
+This project is licensed under the [MIT License](LICENSE).
 
