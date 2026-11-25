@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-subtitles"
+version = "0.2.0"
+description = "Extract audio from video files and generate accurate SRT/VTT subtitle files using local Whisper inference (faster-whisper)."
+readme = "README.md"
+license = "MIT"
+authors = [{name = "Sam Estrin"}]
+requires-python = ">=3.9"
+dynamic = ["dependencies"]
+
+[project.urls]
+Repository = "https://github.com/samestrin/video-subtitles"
+
+[project.scripts]
+video-subtitles = "video_subtitles:main"
+
+[tool.setuptools]
+py-modules = ["video_subtitles"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}

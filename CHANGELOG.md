@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Packaging: `pyproject.toml` (setuptools) makes the tool installable with `pip install .` — version 0.2.0, MIT licence, Python >= 3.9, dependencies read from `requirements.txt` (no second list), and a `video-subtitles` console command. New `test_packaging.py` checks the installed metadata, the console script's `--help` against the parser, and importing the module from outside the repo.
 - Two-pass translation: `--translate-to LANG` transcribes the speech in its original language with Whisper, then translates the subtitle text with a text LLM behind any OpenAI-compatible chat API (`--llm-url`, `--llm-model`, `--llm-api-key`, or the `VIDEO_SUBTITLES_LLM_*` variables). It writes `<name>.<source>.srt` and `<name>.<target>.srt` with the same timecodes. This replaces Whisper translate mode for long files, which looped in 7 of 8 Petra episodes, and it can translate to any language, not only English.
 - Every LLM reply is checked in code: the cue IDs must come back exactly, in order, with no empty text. A bad reply is sent again (2 retries), then the batch is split in half. A translation that is too long for the cue is shortened once; if it is still too long, it uses extra lines instead of dropping words.
 - Loop gate: in two-pass mode, a run of 10+ identical source cues stops the file before translation, so a Whisper loop is never translated. The source file is kept for inspection.
