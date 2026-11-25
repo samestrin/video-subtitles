@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Repo hygiene: `.gitignore` now excludes `.planning/`, `.cadence/` and `.claude/` (planning docs live in the private `video-subtitles-planning` repo), and `test_repo_hygiene.py` fails if any tracked file path has one of those components or if the `.gitignore` entries go missing. The check is tested both ways: it catches a temp repo with `.planning/x.md` tracked and passes on the real tree and on three known-good layouts.
+
 - CI: `.github/workflows/ci.yml` runs on every push and pull request on Python 3.9 and 3.12 — installs FFmpeg, `pip install -e .` plus test dependencies, `ruff check` (rules E4/E7/E9/F), and `pytest` with coverage gated by a `fail_under` floor in `pyproject.toml`. Actions are pinned to full commit SHAs and the workflow only gets `contents: read`. Remote-server and live-LLM tests skip themselves in CI (unset `VIDEO_SUBTITLES_TEST_*` variables); FFmpeg tests run. New `test_ci.py` checks the workflow and the coverage/ruff configuration.
 - Packaging: `pyproject.toml` (setuptools) makes the tool installable with `pip install .` — version 0.2.0, MIT licence, Python >= 3.9, dependencies read from `requirements.txt` (no second list), and a `video-subtitles` console command. New `test_packaging.py` checks the installed metadata, the console script's `--help` against the parser, and importing the module from outside the repo.
 - MIT `LICENSE` (Copyright (c) 2026 Sam Estrin) and `VISION.md` (Purpose, Audience, Out of scope: no sale, no storage of visitor media, no accounts), with `test_repo_hygiene.py` tests that keep both in place.

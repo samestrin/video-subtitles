@@ -6,8 +6,9 @@ Each check takes a repo root so it can run against the real tree and
 against temporary copies (missing file, bad content, known-good).
 """
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
+import subprocess
 import tempfile
 import unittest
 
@@ -16,6 +17,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 LICENSE_HOLDER = "Sam Estrin"
 LICENSE_YEAR = "2026"
 VISION_HEADINGS = ("Purpose", "Audience", "Out of scope")
+PLANNING_DIRS = (".planning", ".cadence", ".claude")
 
 
 def check_license(root: Path) -> list:
@@ -50,6 +52,74 @@ def check_vision(root: Path) -> list:
         for heading in VISION_HEADINGS
         if heading not in headings
     ]
+
+
+def check_tracked_planning_docs(root: Path) -> list:
+    """Return problems for tracked files under planning dirs (empty = OK).
+
+    A tracked path is flagged when any of its components is exactly
+    ``.planning``, ``.cadence`` or ``.claude`` (so ``.planning/x.md`` and
+    ``docs/.cadence/y.md`` are flagged, but ``planning/x.md`` or
+    ``.planning-notes.md`` are not). If git cannot list the tracked files
+    (for example ``root`` is not a git repository), that is a problem too:
+    the check must not silently pass where it cannot see.
+    """
+    result = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "-z"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        return [f"cannot list tracked files in {root}: {detail}"]
+    problems = []
+    for path in result.stdout.split("\0"):
+        if not path:
+            continue
+        if any(part in PLANNING_DIRS for part in PurePosixPath(path).parts):
+            problems.append(f"planning doc is tracked: {path}")
+    return problems
+
+
+def check_gitignore_planning_entries(root: Path) -> list:
+    """Return problems with .gitignore's planning-dir entries (empty = OK)."""
+    path = Path(root) / ".gitignore"
+    if not path.is_file():
+        return [".gitignore is missing"]
+    entries = {
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    }
+    return [
+        f".gitignore is missing the entry {name + '/'!r}"
+        for name in PLANNING_DIRS
+        if name + "/" not in entries
+    ]
+
+
+def make_git_repo(root: Path, files: dict) -> Path:
+    """Create a temp git repo at ``root`` with ``files`` ({path: text}) tracked.
+
+    Files are force-added so a test can track a planning doc even when an
+    ignore entry exists (the case the check must catch). No commit is
+    needed: ``git ls-files`` reads the index.
+    """
+    root.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    if files:
+        subprocess.run(
+            ["git", "-C", str(root), "add", "-f", "--", *files],
+            check=True,
+        )
+    return root
+
+
+GOOD_GITIGNORE = "".join(name + "/\n" for name in PLANNING_DIRS)
 
 
 def copy_repo(destination: Path) -> Path:
@@ -154,6 +224,118 @@ class TestChecksPassKnownGoodCopies(unittest.TestCase):
             )
             self.assertEqual(check_license(root), [])
             self.assertEqual(check_vision(root), [])
+
+
+class TestPlanningDocsStayOut(unittest.TestCase):
+    """No planning folder is tracked, and .gitignore keeps it that way."""
+
+    def test_real_tree_tracks_no_planning_docs(self):
+        self.assertEqual(check_tracked_planning_docs(REPO_ROOT), [])
+
+    def test_real_tree_gitignore_covers_planning_dirs(self):
+        self.assertEqual(check_gitignore_planning_entries(REPO_ROOT), [])
+
+    def test_check_fails_on_tracked_planning_file(self):
+        for name in PLANNING_DIRS:
+            with self.subTest(dir=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    repo = make_git_repo(
+                        Path(tmp) / "repo",
+                        {"README.md": "x\n", f"{name}/x.md": "plan\n"},
+                    )
+                    problems = check_tracked_planning_docs(repo)
+                    self.assertTrue(problems)
+                    self.assertIn(
+                        f"planning doc is tracked: {name}/x.md", problems
+                    )
+
+    def test_check_fails_on_nested_planning_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_git_repo(
+                Path(tmp) / "repo",
+                {"docs/.cadence/notes.md": "notes\n"},
+            )
+            self.assertIn(
+                "planning doc is tracked: docs/.cadence/notes.md",
+                check_tracked_planning_docs(repo),
+            )
+
+    def test_check_fails_on_tracked_planning_path_with_spaces(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_git_repo(
+                Path(tmp) / "repo",
+                {".planning/my plan.md": "plan\n"},
+            )
+            self.assertIn(
+                "planning doc is tracked: .planning/my plan.md",
+                check_tracked_planning_docs(repo),
+            )
+
+    def test_check_fails_when_not_a_git_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            problems = check_tracked_planning_docs(Path(tmp))
+            self.assertTrue(problems)
+            self.assertIn("cannot list tracked files", problems[0])
+
+    def test_gitignore_check_fails_when_entries_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(
+                check_gitignore_planning_entries(root),
+                [".gitignore is missing"],
+            )
+            for name in PLANNING_DIRS:
+                with self.subTest(missing=name):
+                    entries = "".join(
+                        other + "/\n"
+                        for other in PLANNING_DIRS
+                        if other != name
+                    )
+                    (root / ".gitignore").write_text(entries, encoding="utf-8")
+                    self.assertEqual(
+                        check_gitignore_planning_entries(root),
+                        [f".gitignore is missing the entry {name + '/'!r}"],
+                    )
+
+    def test_known_good_clean_repo_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_git_repo(
+                Path(tmp) / "repo",
+                {
+                    "README.md": "x\n",
+                    "tool.py": "print('x')\n",
+                    ".gitignore": GOOD_GITIGNORE,
+                },
+            )
+            self.assertEqual(check_tracked_planning_docs(repo), [])
+            self.assertEqual(check_gitignore_planning_entries(repo), [])
+
+    def test_known_good_ignored_untracked_planning_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_git_repo(
+                Path(tmp) / "repo",
+                {"README.md": "x\n", ".gitignore": GOOD_GITIGNORE},
+            )
+            for name in PLANNING_DIRS:
+                path = repo / name / "x.md"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("local plan\n", encoding="utf-8")
+            self.assertEqual(check_tracked_planning_docs(repo), [])
+            self.assertEqual(check_gitignore_planning_entries(repo), [])
+
+    def test_known_good_lookalike_paths_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = make_git_repo(
+                Path(tmp) / "repo",
+                {
+                    "planning/notes.md": "public notes\n",
+                    "docs/.planning-notes.md": "not a planning dir\n",
+                    "my.claude.md": "look-alike\n",
+                    ".gitignore": GOOD_GITIGNORE,
+                },
+            )
+            self.assertEqual(check_tracked_planning_docs(repo), [])
+            self.assertEqual(check_gitignore_planning_entries(repo), [])
 
 
 if __name__ == "__main__":

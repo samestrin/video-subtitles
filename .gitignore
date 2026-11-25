@@ -38,3 +38,8 @@ wheels/
 .env
 .atcr/
 TECH_DEBT.md
+
+# Planning docs live in the private video-subtitles-planning repo
+.planning/
+.cadence/
+.claude/
