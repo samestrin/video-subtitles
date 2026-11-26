@@ -40,7 +40,8 @@ from service.limits import (
     probe_duration,
     save_upload,
 )
-from service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse
+from service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse, Translation
+from service.translate import TranslationResult, target_language, translate
 from video_subtitles import (
     InferenceError,
     PipelineResult,
@@ -152,8 +153,8 @@ def cue_list(cues: List[SubtitleCue]) -> List[Cue]:
     return [Cue(start=round(c.start, 3), end=round(c.end, 3), text=c.text) for c in cues]
 
 
-def stage_list(job: Job, result: PipelineResult) -> List[Stage]:
-    """build_cues' per-step numbers as the seven ordered stages of the design."""
+def stage_list(job: Job, result: PipelineResult, translation: Optional[TranslationResult] = None) -> List[Stage]:
+    """build_cues' per-step numbers, and the translation's chat calls, as the seven ordered stages."""
     st = result.stages
 
     def ran(count: Optional[int], seconds: float) -> Dict[str, Any]:
@@ -170,14 +171,16 @@ def stage_list(job: Job, result: PipelineResult) -> List[Stage]:
         "cues_built": ran(st["line_rules"]["cues_in"], 0.0),
         "lines_wrapped": ran(st["line_rules"]["cues_out"], st["line_rules"]["seconds"]),
         "repetition_check": ran(st["repetition_guard"]["runs"], st["repetition_guard"]["seconds"]),
-        "translated": {"status": "skipped", "ms": 0},
+        "translated": (ran(translation.chat_calls, translation.seconds) if translation is not None
+                       else {"status": "skipped", "ms": 0}),
     }
     return [Stage(id=sid, **by_id[sid]) for sid in STAGE_IDS]
 
 
 def run_job(job: Job) -> Dict[str, Any]:
-    """Speech-to-text and the pipeline on an accepted upload, rendered as SRT and VTT."""
+    """Speech-to-text, the pipeline and the optional translation, rendered as SRT and VTT."""
     creds = job.credentials
+    target = target_language(job.fields.get("translate_to"))  # checked before any model call
     try:
         result = build_cues(
             job.wav_path,
@@ -194,12 +197,18 @@ def run_job(job: Job) -> Dict[str, Any]:
         # Type name only: the message can carry the upstream body or the URL.
         log.warning("model call failed: %s", type(exc).__name__)
         raise pipeline_error(exc) from None
-    stages = stage_list(job, result)
+    translation = translate(result.cues, result.language, target, creds) if target else None
+    translated = translation.cues if translation is not None else None
+    stages = stage_list(job, result, translation)
     response = SubtitlesResponse(
         language=result.language,
         cues=cue_list(result.cues),
+        translation=Translation(language=target, cues=cue_list(translated)) if translated is not None else None,
         srt=render_srt(result.cues),
         vtt=render_vtt(result.cues),
+        translated_srt=render_srt(translated) if translated is not None else None,
+        translated_vtt=render_vtt(translated) if translated is not None else None,
+        translation_error=translation.error if translation is not None else None,
         duration=round(job.duration, 3),
         stages=stages,
     ).model_dump(exclude={"stages"})

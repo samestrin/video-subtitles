@@ -1646,6 +1646,10 @@ class TranslationError(RuntimeError):
     """Raised when the text LLM fails or returns a reply that does not match the cues sent."""
 
 
+class TranslationTimeout(TranslationError):
+    """Raised when the chat API does not answer within the timeout."""
+
+
 def language_name(code: str) -> str:
     """Returns the English name of a language code for prompts (e.g. 'it' -> 'Italian')."""
     entry = WHISPER_LANGUAGES.get(code)
@@ -1735,6 +1739,8 @@ def request_llm_json(
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
     try:
         resp = httpx.post(endpoint, json=body, headers=headers, timeout=timeout)
+    except httpx.TimeoutException as e:
+        raise TranslationTimeout(f"Chat API request to {endpoint} timed out: {e}") from e
     except httpx.HTTPError as e:
         raise TranslationError(f"Chat API request to {endpoint} failed: {e}") from e
     if resp.status_code != 200:
@@ -1801,10 +1807,14 @@ def translate_batch(
     context: Sequence[Tuple[str, str]],
     llm_options: dict,
     system_prompt: str,
+    stats: Optional[Dict[str, int]] = None,
+    retry_timeouts: bool = True,
 ) -> List[str]:
     """
     Translates (id, text) pairs. A reply whose IDs do not match is sent again; if it still fails,
     the batch is split in half. A single cue that keeps failing raises TranslationError.
+    With retry_timeouts=False a TranslationTimeout is raised at once, without retry or split.
+    stats["chat_calls"], when given, counts every chat request sent.
     """
     ids = [cue_id for cue_id, _ in batch]
     payload = {
@@ -1813,9 +1823,12 @@ def translate_batch(
     }
     last_error: Optional[Exception] = None
     for attempt in range(1 + TRANSLATION_RETRIES):
+        _count_chat_call(stats)
         try:
             return _validated_texts(request_llm_json(system_prompt=system_prompt, payload=payload, **llm_options), ids)
         except TranslationError as e:
+            if isinstance(e, TranslationTimeout) and not retry_timeouts:
+                raise
             last_error = e
             logger.warning(
                 f"Translation of cues {ids[0]}-{ids[-1]} failed (attempt {attempt + 1}): {e}"
@@ -1823,12 +1836,18 @@ def translate_batch(
     if len(batch) == 1:
         raise TranslationError(f"Cue {ids[0]} could not be translated: {last_error}")
     half = len(batch) // 2
-    first = translate_batch(batch[:half], context, llm_options, system_prompt)
+    first = translate_batch(batch[:half], context, llm_options, system_prompt, stats, retry_timeouts)
     first_context = list(context) + [(text, tr) for (_, text), tr in zip(batch[:half], first)]
     second = translate_batch(
-        batch[half:], first_context[-TRANSLATION_CONTEXT_CUES:], llm_options, system_prompt
+        batch[half:], first_context[-TRANSLATION_CONTEXT_CUES:], llm_options, system_prompt,
+        stats, retry_timeouts,
     )
     return first + second
+
+
+def _count_chat_call(stats: Optional[Dict[str, int]]) -> None:
+    if stats is not None:
+        stats["chat_calls"] = stats.get("chat_calls", 0) + 1
 
 
 def fits_in_cue(text: str, max_line_len: int, max_lines: int) -> bool:
@@ -1856,11 +1875,17 @@ def translate_cues(
     timeout: float = 600.0,
     max_line_len: int = 42,
     max_lines: int = 2,
+    stats: Optional[Dict[str, int]] = None,
+    retry_timeouts: bool = True,
 ) -> List[SubtitleCue]:
     """
     Translates cue text with a text LLM. Every output cue keeps the index and timecodes of its
     source cue, so the translated file has the same timing as the source file.
+    stats["chat_calls"], when given, is set to the number of chat requests sent (also when this
+    raises). With retry_timeouts=False a chat call that times out stops the translation at once.
     """
+    if stats is not None:
+        stats["chat_calls"] = 0
     max_chars = max_line_len * max_lines
     llm_options = dict(llm_url=llm_url, model=llm_model, api_key=llm_api_key, timeout=timeout)
     system_prompt = _translation_prompt(source_lang, target_lang, max_chars)
@@ -1879,7 +1904,7 @@ def translate_cues(
             f"Translating cues {batch[0][0]}-{batch[-1][0]} of {len(cues)} "
             f"(batch {batch_no}/{total_batches})..."
         )
-        texts = translate_batch(batch, context, llm_options, system_prompt)
+        texts = translate_batch(batch, context, llm_options, system_prompt, stats, retry_timeouts)
         for (cue_id, _), text in zip(batch, texts):
             translations[cue_id] = text
 
@@ -1894,6 +1919,7 @@ def translate_cues(
                     {"id": cue_id, "source": text, "text": translations[cue_id]} for cue_id, text in too_long
                 ]
             }
+            _count_chat_call(stats)
             try:
                 reply = request_llm_json(
                     system_prompt=_shorten_prompt(target_lang, max_chars), payload=payload, **llm_options

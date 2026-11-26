@@ -1459,6 +1459,11 @@ class TestLLMRequest(unittest.TestCase):
             with self.subTest(case=case), self.assertRaises(video_subtitles.TranslationError):
                 self.call(**case)
 
+    def test_timeout_raises_translation_timeout(self):
+        with self.assertRaises(video_subtitles.TranslationTimeout) as ctx:
+            self.call(side_effect=httpx.ReadTimeout("timed out"))
+        self.assertIsInstance(ctx.exception, video_subtitles.TranslationError)
+
     def test_check_llm_api(self):
         ok = httpx.Response(200, request=httpx.Request("GET", "http://x"))
         with mock.patch.object(video_subtitles.httpx, "get", return_value=ok) as get:
@@ -1512,6 +1517,68 @@ class TestTranslateCues(unittest.TestCase):
                 result, _ = self.translate(make_cues(["uno", "due"]), fake)
                 self.assertEqual([c.text for c in result], ["EN uno", "EN due"])
                 self.assertEqual(len(calls), 2)
+
+    def test_stats_count_every_chat_call(self):
+        calls = []
+
+        def fake(system_prompt, payload, **kwargs):
+            calls.append(payload)
+            if len(calls) == 1:
+                return {"wrong": []}
+            if "shorten" in system_prompt:
+                return {"translations": [{"id": c["id"], "text": "Short."} for c in payload["cues"]]}
+            return {"translations": [{"id": c["id"], "text": "word " * 30} for c in payload["cues"]]}
+
+        stats = {}
+        self.translate(make_cues(["uno", "due"]), fake, stats=stats)
+        self.assertEqual(len(calls), 3)  # bad reply, retry, shorten
+        self.assertEqual(stats, {"chat_calls": 3})
+
+    def test_stats_keep_the_count_when_translation_fails(self):
+        def fake(system_prompt, payload, **kwargs):
+            raise video_subtitles.TranslationError("bad")
+
+        stats = {}
+        with self.assertRaises(video_subtitles.TranslationError):
+            self.translate(make_cues(["uno"]), fake, stats=stats)
+        self.assertEqual(stats, {"chat_calls": 1 + video_subtitles.TRANSLATION_RETRIES})
+
+    def test_timeout_is_retried_by_default(self):
+        calls = []
+
+        def fake(system_prompt, payload, **kwargs):
+            calls.append(payload)
+            if len(calls) == 1:
+                raise video_subtitles.TranslationTimeout("slow")
+            return echo_reply()(system_prompt, payload)
+
+        result, _ = self.translate(make_cues(["uno"]), fake)
+        self.assertEqual(result[0].text, "EN uno")
+        self.assertEqual(len(calls), 2)
+
+    def test_timeout_stops_at_once_without_retry_timeouts(self):
+        calls = []
+
+        def fake(system_prompt, payload, **kwargs):
+            calls.append(payload)
+            raise video_subtitles.TranslationTimeout("slow")
+
+        with self.assertRaises(video_subtitles.TranslationTimeout):
+            self.translate(make_cues(["uno", "due", "tre"]), fake, retry_timeouts=False)
+        self.assertEqual(len(calls), 1)  # no retry, no split
+
+    def test_timeout_after_a_split_stops_without_retry_timeouts(self):
+        calls = []
+
+        def fake(system_prompt, payload, **kwargs):
+            calls.append(payload)
+            if len(payload["cues"]) == 4:
+                raise video_subtitles.TranslationError("too many")
+            raise video_subtitles.TranslationTimeout("slow")
+
+        with self.assertRaises(video_subtitles.TranslationTimeout):
+            self.translate(make_cues(["uno", "due", "tre", "quattro"]), fake, retry_timeouts=False)
+        self.assertEqual(len(calls), 1 + video_subtitles.TRANSLATION_RETRIES + 1)
 
     def test_failing_batch_is_split_then_fails_on_single_cue(self):
         calls = []
