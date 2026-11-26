@@ -23,6 +23,7 @@ from typing import Dict, List, Optional
 
 from fastapi import Header
 
+from service.errors import ERROR_MESSAGES
 from service.limits import LimitError, duration_cap_for
 
 PRESETS_PATH = Path(__file__).with_name("presets.json")
@@ -95,24 +96,23 @@ def public_presets() -> List[Dict[str, str]]:
 
 
 def missing_credentials() -> LimitError:
-    return LimitError(401, "missing_credentials",
-                      "Send a demo code in X-Demo-Code, or your key in X-Model-Key with X-Model-Preset.")
+    return LimitError(401, "missing_credentials", ERROR_MESSAGES["missing_credentials"])
 
 
 def ambiguous_credentials() -> LimitError:
-    return LimitError(400, "ambiguous_credentials", "Send either a demo code or a key, not both.")
+    return LimitError(400, "ambiguous_credentials", ERROR_MESSAGES["ambiguous_credentials"])
 
 
 def missing_preset() -> LimitError:
-    return LimitError(400, "missing_preset", "Name the provider of your key in X-Model-Preset.")
+    return LimitError(400, "missing_preset", ERROR_MESSAGES["missing_preset"])
 
 
 def unknown_preset() -> LimitError:
-    return LimitError(400, "unknown_preset", "Unknown model preset. GET /v1/presets lists the presets.")
+    return LimitError(400, "unknown_preset", ERROR_MESSAGES["unknown_preset"])
 
 
 def demo_unavailable() -> LimitError:
-    return LimitError(503, "demo_unavailable", "Demo codes are not available on this server.")
+    return LimitError(503, "demo_unavailable", ERROR_MESSAGES["demo_unavailable"])
 
 
 def _gateway_url() -> str:

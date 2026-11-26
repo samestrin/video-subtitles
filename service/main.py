@@ -31,6 +31,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from service.credentials import Credentials, public_presets, require_credentials
+from service.errors import ERROR_MESSAGES
 from service.limits import (
     BODY_SIZE_CAP,
     BodySizeLimitMiddleware,
@@ -54,11 +55,11 @@ from video_subtitles import (
 )
 
 TMPDIR_ENV = "VIDEO_SUBTITLES_SERVICE_TMPDIR"
-GENERIC_ERROR = "Something went wrong on our side. Please try again."
+GENERIC_ERROR = ERROR_MESSAGES["internal_error"]
 STT_TIMEOUT = 120.0  # seconds for the speech-to-text call
-STT_FAILED_MESSAGE = "Speech-to-text failed. Please try again."
-STT_TIMEOUT_MESSAGE = "Speech-to-text took too long to answer. Please try again."
-TRANSLATION_FAILED_MESSAGE = "Translation failed. Please try again."
+STT_FAILED_MESSAGE = ERROR_MESSAGES["stt_failed"]
+STT_TIMEOUT_MESSAGE = ERROR_MESSAGES["stt_timeout"]
+TRANSLATION_FAILED_MESSAGE = ERROR_MESSAGES["translation_failed"]
 
 log = logging.getLogger("video_subtitles.service")
 
@@ -112,7 +113,7 @@ async def limit_error_handler(request: Request, exc: LimitError) -> JSONResponse
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     # FastAPI's default body echoes the input, which can be a header holding a key.
-    return JSONResponse({"error": "bad_request", "message": "The request is not valid."}, status_code=400)
+    return JSONResponse({"error": "bad_request", "message": ERROR_MESSAGES["invalid_request"]}, status_code=400)
 
 
 @dataclass

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
+from service.errors import ERROR_MESSAGES
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
@@ -51,27 +52,27 @@ class LimitError(Exception):
 def audio_too_large() -> LimitError:
     return LimitError(
         413, "audio_too_large",
-        f"The audio is larger than the 25 MB limit ({AUDIO_SIZE_CAP:,} bytes).",
+        ERROR_MESSAGES["audio_too_large"].format(limit="25 MB", bytes=f"{AUDIO_SIZE_CAP:,}"),
     )
 
 
 def audio_too_long(cap: float) -> LimitError:
     return LimitError(
         422, "audio_too_long",
-        f"The audio is longer than the {int(cap)} s limit for this kind of access.",
+        ERROR_MESSAGES["audio_too_long"].format(seconds=int(cap)),
     )
 
 
 def audio_unreadable() -> LimitError:
-    return LimitError(422, "audio_unreadable", "The audio file could not be read.")
+    return LimitError(422, "audio_unreadable", ERROR_MESSAGES["audio_unreadable"])
 
 
 def missing_audio() -> LimitError:
-    return LimitError(422, "missing_audio", "Send the audio as a multipart file field named audio.")
+    return LimitError(422, "missing_audio", ERROR_MESSAGES["missing_audio"])
 
 
 def bad_request() -> LimitError:
-    return LimitError(400, "bad_request", "The request is not a valid multipart upload.")
+    return LimitError(400, "bad_request", ERROR_MESSAGES["bad_request"])
 
 
 # ----------------------------------------------------------------------

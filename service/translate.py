@@ -25,6 +25,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 from service.credentials import Credentials
+from service.errors import ERROR_MESSAGES
 from service.limits import LimitError
 from video_subtitles import (
     WHISPER_LANGUAGES,
@@ -36,7 +37,7 @@ from video_subtitles import (
 )
 
 CHAT_TIMEOUT = 60.0  # seconds per chat call
-UNSUPPORTED_LANGUAGE_MESSAGE = "Unknown language in translate_to. Use a language code such as en, es or fr."
+UNSUPPORTED_LANGUAGE_MESSAGE = ERROR_MESSAGES["unsupported_language"]
 
 log = logging.getLogger("video_subtitles.service")
 _quiet = threading.local()
