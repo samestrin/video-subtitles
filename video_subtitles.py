@@ -6,6 +6,7 @@ generate accurate SRT/VTT subtitle files using local Whisper inference (faster-w
 
 import argparse
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -1642,6 +1643,128 @@ LOOP_GATE_MIN_RUN = 10
 _TIMECODE_RE = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{3})")
 
 
+# Language gate: if more than this share of the scored source cues is in another language,
+# translation stops. Parakeet picks the language per audio chunk, so Spanish can drift into English.
+LANG_CHECK_THRESHOLD = 0.10
+# Cues with fewer letters than this are not scored: the detector guesses wrong on "OK" or a name.
+LANG_CHECK_MIN_CHARS = 20
+# Languages the detector chooses between, plus the expected one: Parakeet v3's European languages
+# (Maltese aside, which the detector lacks). All 75 detector languages need ~0.9 GB; these need ~0.6 GB.
+LANG_CHECK_CANDIDATES = (
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu",
+    "it", "lt", "lv", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+)
+# Songs are captioned between note marks and may be in another language (EST-8834)
+LYRICS_MARKERS = ("\u266a", "\u266b")
+
+
+@functools.lru_cache(maxsize=1)
+def _detector_languages() -> Dict[str, Any]:
+    """ISO 639-1 code -> lingua Language, for every language the offline detector knows."""
+    from lingua import Language
+
+    return {lang.iso_code_639_1.name.lower(): lang for lang in Language.all()}
+
+
+@functools.lru_cache(maxsize=1)
+def _language_detector(expected: str) -> Any:
+    """Builds the offline lingua detector once per expected language. The models ship in the wheel."""
+    from lingua import LanguageDetectorBuilder
+
+    known = _detector_languages()
+    codes = sorted({expected, *LANG_CHECK_CANDIDATES} & known.keys())
+    return LanguageDetectorBuilder.from_languages(*(known[c] for c in codes)).build()
+
+
+class LanguageDriftReport:
+    """Result of detect_language_drift. Ranges are inclusive 1-based cue numbers."""
+
+    def __init__(self, expected_lang: str, supported: bool):
+        self.expected_lang = expected_lang
+        self.supported = supported
+        self.scored = 0
+        self.off_language = 0
+        self.lyrics_skipped = 0
+        self.languages: Dict[str, int] = {}
+        self.ranges: List[Tuple[int, int]] = []
+        self.examples: List[str] = []
+
+    @property
+    def share(self) -> float:
+        return self.off_language / self.scored if self.scored else 0.0
+
+
+def detect_language_drift(
+    cues: Sequence[SubtitleCue],
+    expected_lang: Optional[str],
+    min_chars: int = LANG_CHECK_MIN_CHARS,
+    max_examples: int = 3,
+) -> LanguageDriftReport:
+    """
+    Scores each source cue with an offline language detector (lingua; no model server or network call)
+    and counts the cues in another language than expected_lang. Only cues with at least min_chars
+    letters are scored. Lyrics cues (marked with a note sign) are skipped, since a show can carry songs
+    in another language. If the detector does not know expected_lang, nothing is scored and
+    report.supported is False.
+    """
+    code = normalize_language_code(expected_lang) or ""
+    code = {"no": "nb"}.get(code, code)
+    report = LanguageDriftReport(code, code in _detector_languages())
+    if not report.supported:
+        return report
+
+    detector = None
+    open_range: Optional[List[int]] = None
+    for number, cue in enumerate(cues, start=1):
+        text = " ".join(cue.lines)
+        if any(marker in text for marker in LYRICS_MARKERS):
+            report.lyrics_skipped += 1
+            continue
+        if sum(ch.isalpha() for ch in text) < min_chars:
+            continue
+        # Built on the first scorable cue, so files with none never load the models
+        detector = detector or _language_detector(code)
+        found = detector.detect_language_of(text)
+        found_code = found.iso_code_639_1.name.lower() if found is not None else code
+        report.scored += 1
+        if found_code == code:
+            open_range = None
+            continue
+        report.off_language += 1
+        report.languages[found_code] = report.languages.get(found_code, 0) + 1
+        if len(report.examples) < max_examples:
+            report.examples.append(text)
+        # Unscored cues between two off-language cues do not split the range
+        if open_range is None:
+            open_range = [number, number]
+            report.ranges.append((number, number))
+        else:
+            open_range[1] = number
+            report.ranges[-1] = (open_range[0], number)
+    return report
+
+
+def language_drift_error(report: LanguageDriftReport, threshold: float = LANG_CHECK_THRESHOLD) -> Optional[str]:
+    """The plain error for a report over the threshold, or None when the file may be translated."""
+    if not report.supported or report.share <= threshold:
+        return None
+    languages = ", ".join(
+        f"{language_name(lang)} ({count})"
+        for lang, count in sorted(report.languages.items(), key=lambda item: -item[1])
+    )
+    ranges = ", ".join(f"{a}-{b}" if a != b else str(a) for a, b in report.ranges[:10])
+    if len(report.ranges) > 10:
+        ranges += f" and {len(report.ranges) - 10} more"
+    examples = " | ".join(f"'{line[:80]}'" for line in report.examples)
+    return (
+        f"The {language_name(report.expected_lang)} subtitles drift into another language: "
+        f"{report.off_language} of {report.scored} scored cues ({report.share:.0%}, limit {threshold:.0%}) "
+        f"are in {languages}. Cues {ranges}. Examples: {examples}. Translation stopped. "
+        "Re-transcribe with a model that can be forced to one language, for example Whisper with "
+        f"--language {report.expected_lang}, or pass --skip-lang-check."
+    )
+
+
 class TranslationError(RuntimeError):
     """Raised when the text LLM fails or returns a reply that does not match the cues sent."""
 
@@ -2295,6 +2418,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Bearer token for the chat API. Defaults to the VIDEO_SUBTITLES_LLM_API_KEY environment variable.",
     )
     parser.add_argument(
+        "--skip-lang-check",
+        action="store_true",
+        default=False,
+        help="Two-pass mode: do not check the language of the source subtitles before translation. "
+             "By default, translation stops when too many source cues are in another language "
+             "(Parakeet can drift, for example from Spanish into English). Cues marked as lyrics "
+             "(with a note sign) are never counted.",
+    )
+    parser.add_argument(
+        "--lang-check-threshold",
+        type=float,
+        default=LANG_CHECK_THRESHOLD,
+        help="Two-pass mode: the share (0-1) of scored source cues in another language above which "
+             "translation stops.",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -2321,6 +2460,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(f"{name} must be at least 1 (got {value}).")
     if args.api_timeout <= 0:
         parser.error(f"--api-timeout must be greater than 0 (got {args.api_timeout}).")
+    if not 0.0 <= args.lang_check_threshold <= 1.0:
+        parser.error(f"--lang-check-threshold must be between 0 and 1 (got {args.lang_check_threshold}).")
 
     target_lang: Optional[str] = None
     source_lang_arg = normalize_language_code(args.language) if args.language else None
@@ -2486,7 +2627,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return transcribe_video_file(model=model, **options)
 
     def translate_video(video_path: Path, missing_formats: Sequence[str]) -> None:
-        """Two-pass mode: source-language cues (reused or transcribed), loop gate, then LLM translation."""
+        """Two-pass mode: source-language cues (reused or transcribed), loop and language gates, then LLM translation."""
         source_cues: Optional[List[SubtitleCue]] = None
         source_lang = source_lang_arg
         duration = 0.0
@@ -2533,6 +2674,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"The {source_lang} subtitles loop: cues {start + 1}-{end + 1} repeat '{text[:60]}'. "
                 "Translation stopped, so the loop is not translated. Check the source file."
             )
+
+        if not args.skip_lang_check:
+            expected = source_lang_arg or source_lang
+            drift = detect_language_drift(source_cues, expected)
+            if not drift.supported:
+                logger.warning(
+                    f"Language check skipped: the detector cannot check '{expected}'. Translating anyway."
+                )
+            else:
+                error = language_drift_error(drift, threshold=args.lang_check_threshold)
+                if error:
+                    raise RuntimeError(error)
+                logger.info(
+                    f"Language check passed: {drift.off_language} of {drift.scored} scored cues in another "
+                    f"language ({drift.lyrics_skipped} lyrics cues not counted)."
+                )
 
         translated = translate_cues(
             source_cues,

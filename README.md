@@ -82,6 +82,8 @@ usage: video_subtitles.py [-h]
                           [--llm-url LLM_URL]
                           [--llm-model LLM_MODEL]
                           [--llm-api-key LLM_API_KEY]
+                          [--skip-lang-check]
+                          [--lang-check-threshold LANG_CHECK_THRESHOLD]
                           [--verbose]
                           input
 ```
@@ -105,6 +107,8 @@ usage: video_subtitles.py [-h]
 | `--llm-url` | URL of an OpenAI-compatible chat API for `--translate-to` | `$VIDEO_SUBTITLES_LLM_URL` |
 | `--llm-model` | Model name for `--translate-to` | `$VIDEO_SUBTITLES_LLM_MODEL` |
 | `--llm-api-key` | Bearer token for the chat API | `$VIDEO_SUBTITLES_LLM_API_KEY` |
+| `--skip-lang-check` | Two-pass mode: turn off the [language check](#language-check) on the source subtitles | `False` (check on) |
+| `--lang-check-threshold` | Two-pass mode: the share (0-1) of scored source cues in another language above which translation stops | `0.1` |
 | `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
 | `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
 | `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
@@ -159,9 +163,22 @@ Each video gets `<name>.it.srt` and `<name>.en.srt`. How it works:
 - Code checks each reply: every cue ID must come back, in order, with text. A bad reply is sent again, then split in half.
 - A translation that is too long is shortened once. If it is still too long, it uses extra lines, so no words are dropped.
 - If the source subtitles repeat the same cue 10 or more times in a row (a Whisper loop), the file stops before translation.
+- If more than 10% of the source cues are in another language, the file stops before translation. See [Language check](#language-check).
 - When `--language` is set and `<name>.<source>.srt` already exists, it is reused, so a re-run after an LLM failure skips Whisper.
 
 For reasoning models, thinking improved the translation in testing, at about 1.8x the time. Set it on the server side (for example in a litellm model alias).
+
+#### Language check
+
+Parakeet picks the language for each chunk of audio and cannot be forced to one language, so a Spanish transcript can have some lines in English. Those lines then translate badly. Before translation, an offline language detector ([lingua](https://github.com/pemistahl/lingua-py), no network call) checks each source cue:
+
+- The expected language is `--language`, or the language detected from the speech.
+- Only cues with at least 20 letters are checked. Short cues such as "OK" or a name give wrong answers.
+- Cues marked as song lyrics with `♪` are never counted, so a show with a song in another language still translates.
+- If more than 10% of the checked cues are in another language, the file stops with exit code 1. The error gives the count, the language, the cue numbers and a few example lines. The source subtitle file is kept, so you can look at it. Re-transcribe with a model that can be forced to one language, for example Whisper with `--language es`.
+- If the detector does not know the expected language, a warning is logged and the file is translated.
+
+`--lang-check-threshold 0.2` raises the limit to 20%. `--skip-lang-check` turns the check off. The first check in a run loads the detector's models (about 0.6 GB of memory, a few seconds).
 
 ### 3b. Local French to English Translation (CPU or Local CUDA)
 Translate locally without any remote network server:

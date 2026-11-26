@@ -31,6 +31,8 @@ wheels/
 *.mkv
 *.vtt
 *.srt
+# Committed test fixtures
+!fixtures/**/*.srt
 *.aiff
 !examples/
 

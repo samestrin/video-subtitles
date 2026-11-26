@@ -1812,6 +1812,215 @@ class TestTwoPassMain(unittest.TestCase):
         self.assertEqual(names, ["clip.en.srt", "clip.en.vtt", "clip.it.srt", "clip.it.vtt"])
 
 
+LANG_GATE_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "lang_gate"
+
+
+def lang_gate_cues(name):
+    return video_subtitles.parse_subtitle_file(LANG_GATE_FIXTURES / name)
+
+
+class TestLanguageDrift(unittest.TestCase):
+    """detect_language_drift scores each long enough cue with an offline detector."""
+
+    def test_clean_spanish_passes(self):
+        report = video_subtitles.detect_language_drift(lang_gate_cues("es_clean.srt"), "es")
+        self.assertTrue(report.supported)
+        self.assertEqual(report.scored, 30)
+        self.assertEqual(report.off_language, 0)
+        self.assertEqual(report.share, 0.0)
+        self.assertEqual(report.ranges, [])
+        self.assertIsNone(video_subtitles.language_drift_error(report, threshold=0.10))
+
+    def test_thirty_percent_english_fails_with_the_right_ranges(self):
+        report = video_subtitles.detect_language_drift(lang_gate_cues("es_30pct_english.srt"), "es")
+        self.assertEqual((report.scored, report.off_language), (30, 9))
+        self.assertAlmostEqual(report.share, 0.3)
+        self.assertEqual(report.languages, {"en": 9})
+        # The short "OK." cue 16 is not scored, so it does not split the 14-17 block.
+        self.assertEqual(report.ranges, [(4, 6), (14, 17), (28, 30)])
+        self.assertEqual(report.examples[0], "I don't know what you're doing here.")
+        message = video_subtitles.language_drift_error(report, threshold=0.10)
+        self.assertIsNotNone(message)
+        for part in ("9 of 30", "English", "4-6, 14-17, 28-30", "I don't know what you're doing here.",
+                     "Whisper with --language es"):
+            self.assertIn(part, message)
+        # 2-3 example lines, not the whole list
+        self.assertLessEqual(len(report.examples), 3)
+
+    def test_short_cues_are_not_scored(self):
+        cues = make_cues(["OK.", "Thank you.", "Hey, Johnny!", "Sí."])
+        report = video_subtitles.detect_language_drift(cues, "es")
+        self.assertEqual((report.scored, report.off_language), (0, 0))
+        self.assertIsNone(video_subtitles.language_drift_error(report, threshold=0.10))
+        # The same English lines are scored once min_chars allows them.
+        report = video_subtitles.detect_language_drift(
+            make_cues(["Thank you very much, sir.", "I really do not know."]), "es", min_chars=5
+        )
+        self.assertEqual((report.scored, report.off_language), (2, 2))
+
+    def test_min_chars_counts_letters_only(self):
+        # 19 letters plus digits and punctuation: not scored at min_chars=20.
+        report = video_subtitles.detect_language_drift(make_cues(["Where is my 12345 car now?!"]), "es")
+        self.assertEqual(report.scored, 0)
+
+    def test_short_english_song_under_threshold_passes(self):
+        report = video_subtitles.detect_language_drift(lang_gate_cues("es_short_english_song.srt"), "es")
+        self.assertEqual((report.scored, report.off_language), (32, 2))
+        self.assertIsNone(video_subtitles.language_drift_error(report, threshold=0.10))
+
+    def test_lyrics_cues_are_not_counted(self):
+        cues = lang_gate_cues("es_english_lyrics.srt")
+        report = video_subtitles.detect_language_drift(cues, "es")
+        self.assertEqual(report.lyrics_skipped, 8)
+        self.assertEqual((report.scored, report.off_language), (30, 0))
+        self.assertIsNone(video_subtitles.language_drift_error(report, threshold=0.10))
+
+    def test_same_lyrics_without_notes_fail(self):
+        cues = lang_gate_cues("es_english_lyrics.srt")
+        for cue in cues:
+            cue.lines = [line.replace("♪", "").strip() for line in cue.lines]
+        report = video_subtitles.detect_language_drift(cues, "es")
+        self.assertEqual((report.lyrics_skipped, report.scored, report.off_language), (0, 38, 8))
+        self.assertEqual(report.ranges, [(16, 23)])
+        self.assertIsNotNone(video_subtitles.language_drift_error(report, threshold=0.10))
+
+    def test_lyrics_marker_in_any_line_skips_the_cue(self):
+        cues = [SubtitleCue(1, 0.0, 2.0, ["♪ Hold me closer, never", "let me go tonight"])]
+        report = video_subtitles.detect_language_drift(cues, "es")
+        self.assertEqual((report.lyrics_skipped, report.scored), (1, 0))
+
+    def test_error_lists_at_most_ten_ranges(self):
+        spanish = "Pero eso no tiene nada que ver contigo."
+        english = "Where is the money I gave you yesterday?"
+        report = video_subtitles.detect_language_drift(make_cues([spanish, english] * 15), "es")
+        self.assertEqual(len(report.ranges), 15)
+        message = video_subtitles.language_drift_error(report, threshold=0.10)
+        self.assertIn("Cues 2, 4, 6, 8, 10, 12, 14, 16, 18, 20 and 5 more.", message)
+
+    def test_threshold_changes_the_outcome(self):
+        mixed = video_subtitles.detect_language_drift(lang_gate_cues("es_30pct_english.srt"), "es")
+        self.assertIsNone(video_subtitles.language_drift_error(mixed, threshold=0.5))
+        song = video_subtitles.detect_language_drift(lang_gate_cues("es_short_english_song.srt"), "es")
+        self.assertIsNotNone(video_subtitles.language_drift_error(song, threshold=0.05))
+
+    def test_share_equal_to_threshold_passes(self):
+        mixed = video_subtitles.detect_language_drift(lang_gate_cues("es_30pct_english.srt"), "es")
+        self.assertIsNone(video_subtitles.language_drift_error(mixed, threshold=0.3))
+
+    def test_unsupported_language_is_not_scored(self):
+        for code in ("haw", "xx", "", None):
+            with self.subTest(code=code):
+                report = video_subtitles.detect_language_drift(lang_gate_cues("es_30pct_english.srt"), code)
+                self.assertFalse(report.supported)
+                self.assertEqual(report.scored, 0)
+                self.assertIsNone(video_subtitles.language_drift_error(report, threshold=0.10))
+
+    def test_expected_language_code_is_normalized(self):
+        report = video_subtitles.detect_language_drift(lang_gate_cues("es_30pct_english.srt"), "ES")
+        self.assertTrue(report.supported)
+        self.assertEqual(report.off_language, 9)
+
+    def test_no_network_call(self):
+        video_subtitles._language_detector.cache_clear()
+
+        def no_network(*args, **kwargs):
+            raise AssertionError("network call during the language check")
+
+        with mock.patch("socket.socket.connect", side_effect=no_network), \
+                mock.patch("socket.create_connection", side_effect=no_network), \
+                mock.patch("socket.getaddrinfo", side_effect=no_network):
+            report = video_subtitles.detect_language_drift(lang_gate_cues("es_30pct_english.srt"), "es")
+        self.assertEqual(report.off_language, 9)
+
+
+class TestLanguageGateMain(unittest.TestCase):
+    """The language gate in two-pass mode: on by default, before translate_cues."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_langgate_"))
+        self.video = self.temp_dir / "clip.mkv"
+        self.video.write_text("dummy", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def run_main(self, fixture, extra=(), lang="es"):
+        cues = lang_gate_cues(fixture)
+
+        def fake_result(video_path, **kwargs):
+            return video_subtitles.TranscriptionResult(video_path, lang, 1.0, 120.0, cues)
+
+        argv = [str(self.video), "--translate-to", "en", "--llm-url", "http://llm", "--llm-model", "m", *extra]
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+                mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
+                mock.patch.object(video_subtitles, "transcribe_video_file", side_effect=fake_result), \
+                mock.patch.object(video_subtitles, "request_llm_json", side_effect=echo_reply()) as fake_llm, \
+                self.assertLogs(video_subtitles.logger, level="INFO") as logs:
+            code = main(argv)
+        return code, fake_llm, "\n".join(logs.output)
+
+    def test_gate_is_on_by_default_and_stops_before_translation(self):
+        code, fake_llm, logs = self.run_main("es_30pct_english.srt")
+        self.assertEqual(code, 1)
+        fake_llm.assert_not_called()
+        self.assertIn("9 of 30", logs)
+        self.assertIn("4-6, 14-17, 28-30", logs)
+        self.assertIn("Whisper with --language es", logs)
+        self.assertTrue((self.temp_dir / "clip.es.srt").exists(), "Source file is kept for inspection")
+        self.assertFalse((self.temp_dir / "clip.en.srt").exists())
+
+    def test_clean_file_is_translated(self):
+        code, fake_llm, _ = self.run_main("es_clean.srt")
+        self.assertEqual(code, 0)
+        fake_llm.assert_called()
+        self.assertTrue((self.temp_dir / "clip.en.srt").exists())
+
+    def test_english_lyrics_section_passes(self):
+        code, fake_llm, logs = self.run_main("es_english_lyrics.srt")
+        self.assertEqual(code, 0)
+        fake_llm.assert_called()
+        self.assertIn("8 lyrics cues", logs)
+
+    def test_skip_lang_check_skips_it(self):
+        with mock.patch.object(video_subtitles, "detect_language_drift") as fake_detect:
+            code, fake_llm, _ = self.run_main("es_30pct_english.srt", ["--skip-lang-check"])
+        self.assertEqual(code, 0)
+        fake_detect.assert_not_called()
+        fake_llm.assert_called()
+
+    def test_threshold_flag_changes_the_outcome(self):
+        code, fake_llm, _ = self.run_main("es_30pct_english.srt", ["--lang-check-threshold", "0.5"])
+        self.assertEqual(code, 0)
+        fake_llm.assert_called()
+        code, fake_llm, _ = self.run_main("es_short_english_song.srt", ["--lang-check-threshold", "0.05", "--overwrite"])
+        self.assertEqual(code, 1)
+        fake_llm.assert_not_called()
+
+    def test_threshold_must_be_between_0_and_1(self):
+        for value in ("-0.1", "1.5", "nan"):
+            with self.subTest(value=value), mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+                main([str(self.video), "--lang-check-threshold", value])
+
+    def test_unsupported_language_warns_and_passes(self):
+        code, fake_llm, logs = self.run_main("es_30pct_english.srt", lang="haw")
+        self.assertEqual(code, 0)
+        fake_llm.assert_called()
+        self.assertIn("WARNING", logs)
+        self.assertIn("cannot check 'haw'", logs)
+
+    def test_source_lang_flag_sets_the_expected_language(self):
+        # --language es is the expected language even when the result reports another code.
+        code, fake_llm, _ = self.run_main("es_30pct_english.srt", ["--language", "es"], lang="haw")
+        self.assertEqual(code, 1)
+        fake_llm.assert_not_called()
+
+    def test_flags_are_in_help(self):
+        text = build_parser().format_help()
+        self.assertIn("--skip-lang-check", text)
+        self.assertIn("--lang-check-threshold", text)
+
+
 @unittest.skipUnless(
     os.environ.get("VIDEO_SUBTITLES_TEST_LLM_URL") and os.environ.get("VIDEO_SUBTITLES_TEST_LLM_MODEL"),
     "Set VIDEO_SUBTITLES_TEST_LLM_URL and VIDEO_SUBTITLES_TEST_LLM_MODEL to test a live chat API.",
