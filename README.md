@@ -53,6 +53,19 @@ The script reads `.env` from its own folder. Variables already set in your shell
 
 ---
 
+## Subtitle API Service (Optional)
+
+The repo also ships the HTTP service the web page uses: audio in, cues and SRT/VTT out for the original and a translated language. It stores nothing and takes the provider key or demo code from the request headers.
+
+```bash
+pip install -e ".[service]"
+uvicorn service.main:app
+```
+
+`POST /v1/subtitles` is the route; `docs/api.md` has the headers, the multipart fields, the response fields and the error table, and it is checked against the service's OpenAPI document by the tests. Interactive docs are served at `/docs`.
+
+---
+
 ## CLI Usage
 
 ```text

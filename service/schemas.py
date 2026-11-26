@@ -12,6 +12,12 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
+from service.errors import ERROR_CODES
+
+# One enum for the response's `error` field, built from the wording table so the
+# OpenAPI schema and the errors table can never list different codes.
+ErrorCode = Literal[ERROR_CODES]
+
 STAGE_IDS = (
     "audio_extracted",
     "transcribed",  # count: words
@@ -22,6 +28,9 @@ STAGE_IDS = (
     "translated",  # count: chat passes
 )
 
+# The stage id is one of the seven above, in that order, published in the OpenAPI schema.
+StageId = Literal[STAGE_IDS]
+
 
 class Cue(BaseModel):
     start: float
@@ -30,7 +39,7 @@ class Cue(BaseModel):
 
 
 class Stage(BaseModel):
-    id: str
+    id: StageId
     status: Literal["ran", "skipped"]
     count: Optional[int] = None
     ms: int
@@ -55,5 +64,5 @@ class SubtitlesResponse(BaseModel):
 
 
 class ErrorResponse(BaseModel):
-    error: str
+    error: ErrorCode
     message: str

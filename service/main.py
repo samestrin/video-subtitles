@@ -61,6 +61,28 @@ STT_FAILED_MESSAGE = ERROR_MESSAGES["stt_failed"]
 STT_TIMEOUT_MESSAGE = ERROR_MESSAGES["stt_timeout"]
 TRANSLATION_FAILED_MESSAGE = ERROR_MESSAGES["translation_failed"]
 
+# The multipart body, declared for the OpenAPI document only: service/limits.py
+# parses it by hand, so FastAPI has no signature to publish.
+REQUEST_BODY = {
+    "required": True,
+    "content": {
+        "multipart/form-data": {
+            "schema": {
+                "type": "object",
+                "required": ["audio"],
+                "properties": {
+                    "audio": {"type": "string", "format": "binary",
+                              "description": "The audio track; 25 MB at most."},
+                    "language": {"type": "string",
+                                 "description": "Optional speech-to-text language code, such as es."},
+                    "translate_to": {"type": "string",
+                                     "description": "Optional target language code, such as en."},
+                },
+            }
+        }
+    },
+}
+
 log = logging.getLogger("video_subtitles.service")
 
 
@@ -258,6 +280,7 @@ async def presets() -> Dict[str, List[Dict[str, str]]]:
 @app.post(
     "/v1/subtitles",
     response_model=SubtitlesResponse,
+    openapi_extra={"requestBody": REQUEST_BODY},
     responses={code: {"model": ErrorResponse} for code in (400, 401, 413, 422, 500, 502, 503, 504)},
 )
 async def subtitles(request: Request, creds: Credentials = Depends(require_credentials)) -> JSONResponse:

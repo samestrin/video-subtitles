@@ -26,3 +26,11 @@ ERROR_MESSAGES = {
     "demo_unavailable": "Demo codes are not available on this server.",
     "unsupported_language": "Unknown language in translate_to. Use a language code such as en, es or fr.",
 }
+
+# The keys above that are not an `error` code: a malformed multipart upload
+# answers with the `bad_request` code and the `invalid_request` wording.
+WORDING_ONLY_KEYS = frozenset({"invalid_request"})
+
+# Every value the response's `error` field can take, in table order. The OpenAPI
+# schema publishes this list, and docs/api.md is checked against it.
+ERROR_CODES = tuple(code for code in ERROR_MESSAGES if code not in WORDING_ONLY_KEYS)
