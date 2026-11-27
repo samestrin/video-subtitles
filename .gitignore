@@ -42,6 +42,8 @@ node_modules/
 web/test-results/
 web/playwright-report/
 web/coverage/
+# Copied out of node_modules by web/scripts/vendor.js on npm ci
+web/vendor/
 
 # Local settings, review data, and notes
 .env

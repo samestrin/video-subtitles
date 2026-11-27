@@ -463,6 +463,11 @@ class TestWebIgnores(unittest.TestCase):
         self.assertTrue(git_ignores(REPO_ROOT, "web/test-results/smoke/trace.zip"))
         self.assertTrue(git_ignores(REPO_ROOT, "web/playwright-report/index.html"))
 
+    def test_vendored_copies_ignored(self):
+        # web/scripts/vendor.js recreates web/vendor/ from node_modules on npm ci (epic 03 T3).
+        self.assertTrue(git_ignores(REPO_ROOT, "web/vendor/ffmpeg-core/ffmpeg-core.wasm"))
+        self.assertFalse(git_ignores(REPO_ROOT, "web/src/audio.js"))
+
     def test_fixture_media_is_not_ignored(self):
         self.assertFalse(git_ignores(REPO_ROOT, "web/tests/fixtures/media/clip.mp4"))
         self.assertFalse(git_ignores(REPO_ROOT, "web/tests/fixtures/clip.mp4"))
