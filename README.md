@@ -423,6 +423,8 @@ npm run test:e2e    # Playwright on Chromium and Firefox
 
 The browser tests never call a real service: `web/tests/helpers/mock-service.js` answers `/v1/` from the recorded answers in `web/tests/fixtures/subtitles/`, and `service/tests/test_web_fixtures.py` fails when one of them no longer matches the API or is missing from `manifest.json`.
 
+`web/tests/e2e/a11y.spec.js` runs axe (`@axe-core/playwright`) on the page idle, while a run waits for the service, and with the result shown, and fails on any serious or critical violation; it also checks that Tab alone reaches every control the page shows in each of those states.
+
 ---
 
 ## Licence

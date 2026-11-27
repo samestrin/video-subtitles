@@ -1,7 +1,8 @@
 // The page shell: preset dropdown, key panel, language selectors, the length
-// check, the player and the run. Nothing is decoded or sent until "Make
-// subtitles" is pressed; the run (src/run.js) takes its credential from
-// keys.js credentialHeaders, which returns null when there is no credential.
+// check, the player, the run and the step view. Nothing is decoded or sent
+// until "Make subtitles" is pressed; the run (src/run.js) takes its credential
+// from keys.js credentialHeaders, which returns null when there is no
+// credential.
 import { LANGUAGES } from './languages.js';
 import {
   clearCredentials,
@@ -14,6 +15,7 @@ import {
 import { precheckDuration } from './limits.js';
 import { createPlayer } from './player.js';
 import { createRun } from './run.js';
+import { createSteps } from './steps.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -159,10 +161,12 @@ lengthVideo.addEventListener('error', () => {
   recheckLength();
 });
 
-// The run hands the service's answer to player.setCaptions and the downloads.
+// The run hands the service's answer to player.setCaptions, the downloads and
+// the step view.
 export const run = createRun({
   container: byId('run'),
   player,
+  steps: createSteps(byId('steps')),
   setStatus,
   getInput: () => ({
     file: fileInput.files?.[0] ?? null,

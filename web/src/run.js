@@ -1,7 +1,7 @@
 // The run: from the chosen video to captions and downloads. The length check
 // first, then the sound track is extracted here in the browser (src/audio.js),
 // sent as FLAC to POST /v1/subtitles with the credential headers, and the
-// answer goes to the player and the download buttons. Progress and every
+// answer goes to the player, the step view and the download buttons. Progress and every
 // error are plain sentences in the page's aria-live status.
 //
 // A run can end three ways before its answer: the service errors, it does not
@@ -166,11 +166,21 @@ function button(text, id) {
  *   language, translateTo}: what the page has chosen right now
  * @param options.setStatus (message) => void: the page's aria-live status
  * @param options.player the player from src/player.js
+ * @param options.steps the step view from src/steps.js, given each answer's
+ *   `stages`
  * @param options.onResult called with each answer that reaches the page
  * @returns {{deadlineMs: number, reset(): void}} reset drops the results and
  *   any run in flight, silently (a new video was chosen)
  */
-export function createRun({ container, getInput, setStatus, player, onResult = () => {}, extract = extractAudio }) {
+export function createRun({
+  container,
+  getInput,
+  setStatus,
+  player,
+  steps = { show() {}, clear() {} },
+  onResult = () => {},
+  extract = extractAudio,
+}) {
   const startButton = button('Make subtitles', 'run-start');
   const cancelButton = button('Cancel', 'run-cancel');
   cancelButton.hidden = true;
@@ -204,6 +214,7 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
   function clearResults() {
     list.replaceChildren();
     downloads.hidden = true;
+    steps.clear();
   }
 
   function stop() {
@@ -276,6 +287,7 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
       if (!live()) return;
       player.setCaptions(response, { translateTo: input.translateTo });
       showDownloads(response, input.file.name, input.translateTo);
+      steps.show(response.stages);
       onResult(response);
       setStatus(MESSAGES.ready);
     } catch (error) {
