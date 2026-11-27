@@ -3075,7 +3075,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         default=False,
-        help="Reprocess videos whose requested outputs already exist (by default those videos are refused, exit code 3).",
+        help="Reprocess videos whose requested outputs already exist (by default those videos are refused, exit code 3). "
+             "Also recreates subtitles when the video already carries a subtitle track in the run's language; "
+             "with --embed the new video then drops all source subtitle tracks.",
     )
     parser.add_argument(
         "--language",

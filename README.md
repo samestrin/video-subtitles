@@ -147,7 +147,7 @@ usage: video_subtitles.py [-h]
 | `--output-dir`, `-o` | Output directory for subtitles and embedded videos. In batch mode, the input folder structure is mirrored inside it. | Same directory as input |
 | `--sub-lang-tag` | Language code appended to subtitle filenames (e.g. `en` produces `video.en.srt`), so media servers such as Plex display the track's language instead of "Unknown". | None (no tag) |
 | `--embed` | Soft-embed subtitles directly back into container (MP4, MKV, WebM). Existing subtitle tracks in the source are not copied to the new file. If embedding fails, the file counts as failed (exit code 1), but the subtitle files are kept. | `False` |
-| `--overwrite` | Reprocess videos whose requested outputs already exist. Without it, a video whose requested subtitle files already exist is refused with one message per existing file, and the run exits with code 3 (1 stays runtime failure, 2 usage error). In batch mode the other videos are still processed and the refused ones are listed in a summary at the end. A video that already carries a subtitle track in the run's language (`--translate-to`, `--task translate` = `en`, or `--language`) is refused the same way, naming the track (`embedded track #<n> in <file>`); untagged tracks and unreadable files only warn. With `--embed --overwrite`, the new video keeps only the new subtitle track (all source subtitle tracks are dropped). With `--embed`, existing subtitle files are reused instead of refused. If only the embedded video is missing, the existing subtitle files (including hand edits) are embedded without transcribing again. | `False` |
+| `--overwrite` | Reprocess videos whose requested outputs already exist (see [Existing subtitles](#existing-subtitles)). Without it, a video whose requested subtitle files already exist is refused with one message per existing file, and the run exits with code 3 (1 stays runtime failure, 2 usage error). In batch mode the other videos are still processed and the refused ones are listed in a summary at the end. A video that already carries a subtitle track in the run's language (`--translate-to`, `--task translate` = `en`, or `--language`) is refused the same way, naming the track (`embedded track #<n> in <file>`); untagged tracks and unreadable files only warn. With `--embed --overwrite`, the new video keeps only the new subtitle track (all source subtitle tracks are dropped). With `--embed`, existing subtitle files are reused instead of refused. If only the embedded video is missing, the existing subtitle files (including hand edits) are embedded without transcribing again. | `False` |
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
 | `--translate-to` | Two-pass mode: transcribe in the original language, then translate the subtitle text to this language with a text LLM. Writes `<name>.<source>.srt` and `<name>.<target>.srt`. Cannot be used with `--task translate` or `--sub-lang-tag`. | None |
@@ -286,6 +286,43 @@ Process all video files (`.mp4`, `.mkv`, `.mov`, `.webm`, etc.) in a folder, sav
 ```bash
 python video_subtitles.py /path/to/videos/ --output-dir /path/to/subtitles/ --output-format both
 ```
+
+---
+
+## Existing subtitles
+
+By default the tool never overwrites subtitles that are already there. Before it does any work, it works out the final subtitle files the run would write, and checks two things:
+
+- **Subtitle files.** If a final file already exists (for example `video.en.srt` when `--translate-to en`), the video is refused. A half-finished `srt`+`vtt` pair counts, and each existing file gets one line:
+
+  ```text
+  subtitles for "en" already exist: video.en.srt — use --overwrite to recreate subtitles in en
+  ```
+
+- **Embedded tracks.** If the input video already carries a subtitle track in the language the run makes, the video is refused the same way, and the line names the track:
+
+  ```text
+  subtitles for "en" already exist: embedded track #2 in video.mkv — use --overwrite to recreate subtitles in en
+  ```
+
+  Tracks count from 1, and the check never blocks on doubt: an untagged track, a run with no known language, or an `ffprobe` that is missing, fails or times out only logs a warning, and the subtitle-file check still applies.
+
+The language the run makes is `--translate-to`, else `en` for `--task translate`, else `--language`; the message names it (`--sub-lang-tag` first, then `--language`, then `the spoken language`).
+
+`--overwrite` recreates the subtitles. In batch mode the other videos are still processed, and the run ends with a summary of everything it refused:
+
+```text
+Done! Successfully processed 3/5 file(s), refused 2 with existing subtitles in 12.4s.
+Refused 2 video(s) with existing subtitles (use --overwrite to recreate):
+  /path/to/videos/a.mkv: /path/to/videos/a.en.srt
+  /path/to/videos/b.mkv: /path/to/videos/b.en.srt
+```
+
+The exit code is **3** when any video was refused, **1** for a runtime failure (which takes precedence), **2** for a usage error, and **0** when everything was written.
+
+Some cases are exempt on purpose: `--embed` reuses existing subtitle files instead of refusing them, an existing source-language file in two-pass mode is reused to resume a failed translation, an existing `<name>_subtitled` video keeps its quiet skip, and `--repair-only` works on existing files.
+
+With `--embed --overwrite`, the new video keeps only the new subtitle track: every source subtitle track, in any language, is dropped.
 
 ---
 

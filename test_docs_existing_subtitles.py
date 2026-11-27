@@ -1,0 +1,208 @@
+"""Regression checks for the "Existing subtitles" documentation (EST-9218).
+
+The refusal lines in the README must match what the code prints byte for byte, so this
+test builds the expected lines with the real message functions instead of repeating them.
+"""
+
+from pathlib import Path
+import unittest
+
+import video_subtitles
+
+
+REPO_ROOT = Path(__file__).resolve().parent
+SECTION_HEADING = "## Existing subtitles\n"
+
+# The summary line main() prints at the end of a batch run, for the two refused videos in
+# the README example. The prefix is checked against the module too, so the docs cannot
+# drift from the code alone.
+BATCH_SUMMARY = "Refused 2 video(s) with existing subtitles (use --overwrite to recreate):"
+BATCH_SUMMARY_SOURCE = "video(s) with existing subtitles (use --overwrite to recreate):"
+
+REQUIRED_HELP = {
+    "the refusal and exit code 3": "exit code 3",
+    "the embedded-track case": "subtitle track",
+    "the --embed consequence": "all source subtitle tracks",
+}
+
+KNOWN_GOOD_CHANGELOG = (
+    "# Changelog\n\n## [Unreleased]\n\n### Added\n\n"
+    "- Docs: the README gains an Existing subtitles section.\n"
+)
+
+
+def existing_subtitles_message() -> str:
+    """The exact refusal line for an existing sidecar file, as the README example shows it."""
+    return video_subtitles.existing_subtitles_message("en", Path("video.en.srt"))
+
+
+def embedded_track_message() -> str:
+    """The exact refusal line for an embedded track, as the README example shows it."""
+    return video_subtitles.embedded_track_message("en", 2, Path("video.mkv"))
+
+
+def required_items() -> dict:
+    """The README items that must be there, each with the text that has to appear."""
+    return {
+        "the refusal message for an existing subtitle file": existing_subtitles_message(),
+        "the refusal message for an embedded track": embedded_track_message(),
+        "what --overwrite does": "recreates the subtitles",
+        "the batch summary": BATCH_SUMMARY,
+        "the exit code": "exit code is **3**",
+        "the --embed --overwrite note": "--embed --overwrite",
+    }
+
+
+def existing_subtitles_section(readme: str) -> str:
+    """Return the README's Existing subtitles section, or an empty string if absent."""
+    if SECTION_HEADING not in readme:
+        return ""
+    return readme.split(SECTION_HEADING, 1)[1].split("\n## ", 1)[0]
+
+
+def check_existing_subtitles_docs(readme: str, changelog: str) -> list:
+    """Return missing or inaccurate documentation (an empty list means OK)."""
+    section = existing_subtitles_section(readme)
+    if not section:
+        return ["README.md has no Existing subtitles section"]
+    problems = [
+        f"Existing subtitles section is missing {description}"
+        for description, text in required_items().items()
+        if text not in section
+    ]
+    if "Existing subtitles" not in changelog or "README" not in changelog:
+        problems.append(
+            "CHANGELOG.md does not record the README Existing subtitles documentation"
+        )
+    return problems
+
+
+def overwrite_help_text() -> str:
+    """Return the parser's help string for --overwrite."""
+    for action in video_subtitles.build_parser()._actions:
+        if "--overwrite" in action.option_strings:
+            return action.help or ""
+    raise AssertionError("the parser has no --overwrite option")
+
+
+def check_overwrite_help(help_text: str) -> list:
+    """Return what the --overwrite help string fails to explain (empty means OK)."""
+    return [
+        f"--overwrite help is missing {description}"
+        for description, text in REQUIRED_HELP.items()
+        if text not in help_text
+    ]
+
+
+def known_good_readme() -> str:
+    """A small README that documents every required item."""
+    return (
+        "# Project\n\n"
+        f"{SECTION_HEADING}\n"
+        "A video is refused when a subtitle file already exists:\n\n"
+        "```text\n"
+        f"{existing_subtitles_message()}\n"
+        "```\n\n"
+        "or when it already has a subtitle track in the run's language:\n\n"
+        "```text\n"
+        f"{embedded_track_message()}\n"
+        "```\n\n"
+        "`--overwrite` recreates the subtitles. In batch mode the run ends with:\n\n"
+        "```text\n"
+        f"{BATCH_SUMMARY}\n"
+        "```\n\n"
+        "The exit code is **3** when a video was refused. With --embed --overwrite the new\n"
+        "video keeps only the new subtitle track.\n\n"
+        "## Next section\n"
+    )
+
+
+class TestExistingSubtitlesDocs(unittest.TestCase):
+    def test_real_documents_cover_existing_subtitles(self):
+        self.assertEqual(
+            check_existing_subtitles_docs(
+                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
+            ),
+            [],
+        )
+
+    def test_known_good_documents_pass(self):
+        self.assertEqual(
+            check_existing_subtitles_docs(known_good_readme(), KNOWN_GOOD_CHANGELOG), []
+        )
+
+    def test_readme_without_the_section_fails(self):
+        # The real pre-change README had Examples flowing straight into the next top-level
+        # section, with no Existing subtitles heading anywhere.
+        original_readme = (
+            "# Video Subtitles Generator (`video_subtitles.py`)\n\n"
+            "### 6. Batch Directory Mode\n\n"
+            "```bash\npython video_subtitles.py /path/to/videos/\n```\n\n"
+            "---\n\n"
+            "## Choosing a Speech-to-Text Setup\n"
+        )
+        self.assertEqual(
+            check_existing_subtitles_docs(original_readme, KNOWN_GOOD_CHANGELOG),
+            ["README.md has no Existing subtitles section"],
+        )
+
+    def test_each_required_documentation_item_is_checked(self):
+        for description, text in required_items().items():
+            with self.subTest(item=description):
+                bad_readme = known_good_readme().replace(text, "", 1)
+                self.assertIn(
+                    f"Existing subtitles section is missing {description}",
+                    check_existing_subtitles_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
+                )
+
+    def test_message_with_a_plain_hyphen_instead_of_a_dash_fails(self):
+        # A plausible hand-typed version of the real line: the em dash replaced by a
+        # hyphen and the file check phrased by hand. The real output must not match it.
+        wrong_message = (
+            'subtitles for "en" already exist: video.en.srt '
+            "- use --overwrite to recreate subtitles in en"
+        )
+        self.assertNotEqual(wrong_message, existing_subtitles_message())
+        bad_readme = known_good_readme().replace(existing_subtitles_message(), wrong_message)
+        self.assertIn(
+            "Existing subtitles section is missing the refusal message for an existing subtitle file",
+            check_existing_subtitles_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
+        )
+
+    def test_batch_summary_matches_the_code(self):
+        source = (REPO_ROOT / "video_subtitles.py").read_text(encoding="utf-8")
+        self.assertIn(BATCH_SUMMARY_SOURCE, source)
+        self.assertIn(
+            BATCH_SUMMARY,
+            (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+        )
+
+    def test_missing_changelog_entry_fails(self):
+        self.assertEqual(
+            check_existing_subtitles_docs(known_good_readme(), "# Changelog\n\n## [Unreleased]\n"),
+            ["CHANGELOG.md does not record the README Existing subtitles documentation"],
+        )
+
+
+class TestOverwriteHelp(unittest.TestCase):
+    def test_overwrite_help_covers_files_and_embedded_tracks(self):
+        self.assertEqual(check_overwrite_help(overwrite_help_text()), [])
+
+    def test_help_that_only_covers_sidecar_files_fails(self):
+        # The real pre-change help string: it says nothing about embedded tracks.
+        old_help = (
+            "Reprocess videos whose requested outputs already exist "
+            "(by default those videos are refused, exit code 3)."
+        )
+        self.assertEqual(
+            check_overwrite_help(old_help),
+            [
+                "--overwrite help is missing the embedded-track case",
+                "--overwrite help is missing the --embed consequence",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
