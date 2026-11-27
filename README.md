@@ -98,8 +98,8 @@ usage: video_subtitles.py [-h]
                           [--skip-lang-check]
                           [--lang-check-threshold LANG_CHECK_THRESHOLD]
                           [--skip-hole-repair] [--min-hole MIN_HOLE]
-                          [--min-gap MIN_GAP] [--repair-only]
-                          [--verbose]
+                          [--min-gap MIN_GAP] [--min-music-gap MIN_MUSIC_GAP]
+                          [--repair-only] [--verbose]
                           input
 ```
 
@@ -127,6 +127,7 @@ usage: video_subtitles.py [-h]
 | `--skip-hole-repair` | Turn off [hole repair](#repairing-caption-holes): speech with no caption is not looked for | `False` (repair on) |
 | `--min-hole` | Shortest stretch of speech with no caption, in seconds, that counts as a hole | `1.5` |
 | `--min-gap` | Shortest stretch with no caption at all, in seconds, that is transcribed again whatever the voice detector says | `20` |
+| `--min-music-gap` | Shortest stretch with no caption inside music, in seconds, that is transcribed again (see [songs](#repairing-caption-holes)) | `3` |
 | `--repair-only` | Two-pass mode: repair the holes in an existing `<name>.<source>.srt` and `<name>.<target>.srt` pair without transcribing or translating the whole file again. Needs `--language`. | `False` |
 | `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
 | `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
@@ -206,7 +207,8 @@ Speech-to-text sometimes drops a line, and the timing rules can end a caption wh
 - **Caption ended too early.** When the voice detector finds speech with no caption, starting within 0.3 s of a caption's end, that caption is lengthened to the end of the speech. It never runs into the next caption and never lasts more than 10 s; speech that goes on past 10 s is transcribed again as a hole of its own (below). Lengthening calls no model.
 - **No caption at all.** Other speech with no caption (at least `--min-hole` seconds, default 1.5) is cut out with 0.5 s on each side and transcribed again on its own: the source language forced, the voice filter off and, on a local model, a beam of 8. It uses the `--fill-gaps-url` server when you set one, otherwise the same backend as the main run. Lines Whisper rates as noise, lines that repeat 3 or more times (a loop), and dialogue lines the [language check](#language-check) puts in another language are dropped.
 - **Long gaps.** Singing is often not detected as speech. So every stretch of `--min-gap` seconds (default 20) with no caption is transcribed again in windows of up to 30 s, whatever the voice detector says. Silence and music with no words come back empty and stay uncaptioned.
-- **Lyrics.** Text found in a long gap is marked as a song: `♪ … ♪`. Dialogue found by the voice detector is not marked. Lyrics are kept in any language. In two-pass mode, lyrics already in the target language (at least 20 letters, checked offline) are copied as they are; other lyrics are translated and keep their marks.
+- **Gaps inside songs.** The gaps between the lines of a song are often shorter than `--min-gap`, and the voice detector misses singing. So a small offline audio tagger finds where music plays, once per file: Google's [YAMNet](https://huggingface.co/zeropointnine/yamnet-onnx) (Apache-2.0, 16 MB, run on the CPU with onnxruntime, a few seconds for an hour of audio). It is downloaded to the Hugging Face cache the first time hole repair runs, pinned to one version and checked by hash. A second is music when its "Music" or "Singing" score is at least 0.4; music seconds up to 2 s apart are joined, and stretches shorter than 5 s (stings, jingles) are left out. Inside music, every stretch of `--min-music-gap` seconds (default 3) with no caption is transcribed again like a long gap. Music that still has no words gets one `♪ instrumental music ♪` caption of up to 4 s at its start, however long the music lasts. Silence gets nothing. If the tagger cannot be downloaded or run, a warning is logged and the other repairs go on without it.
+- **Lyrics.** Text found in a long gap or inside music is marked as a song: `♪ … ♪`. Dialogue found by the voice detector is not marked. Lyrics are kept in any language. In two-pass mode, lyrics already in the target language (at least 20 letters, checked offline) are copied as they are; other lyrics are translated and keep their marks.
 
 The run log lists each hole with its time, its kind and the result. Speech holes that are still empty are written to `<subtitle name>.holes.txt` next to the subtitles (for example `video.es.holes.txt`), so you can jump to them; the file is removed when a later run leaves no holes. `--skip-hole-repair` turns all of this off.
 

@@ -633,16 +633,11 @@ def extend_short_cues(
         cue.end = max(cue.end, min(cue.start + target, limit))
 
 
-def detect_speech_regions(wav_path: Path, min_silence_ms: int = 500) -> List[Tuple[float, float]]:
-    """
-    Finds where someone is talking in a 16kHz WAV, using the Silero voice detector
-    that ships with faster-whisper. Returns (start, end) pairs in seconds.
-    """
+def _read_wav_16k(wav_path: Path) -> Any:
+    """Reads a 16kHz mono 16-bit WAV as float32 samples in -1..1 (a numpy array)."""
     import wave
 
     import numpy as np
-
-    from faster_whisper.vad import VadOptions, get_speech_timestamps
 
     sampling_rate = 16000
     with wave.open(str(wav_path), "rb") as wf:
@@ -653,7 +648,18 @@ def detect_speech_regions(wav_path: Path, min_silence_ms: int = 500) -> List[Tup
             )
         frames = wf.readframes(wf.getnframes())
     # Same normalization as faster_whisper.audio.decode_audio (int16 -> float32)
-    audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+    return np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+
+
+def detect_speech_regions(wav_path: Path, min_silence_ms: int = 500) -> List[Tuple[float, float]]:
+    """
+    Finds where someone is talking in a 16kHz WAV, using the Silero voice detector
+    that ships with faster-whisper. Returns (start, end) pairs in seconds.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    sampling_rate = 16000
+    audio = _read_wav_16k(wav_path)
     options = VadOptions(min_silence_duration_ms=min_silence_ms, speech_pad_ms=100)
     return [
         (ts["start"] / sampling_rate, ts["end"] / sampling_rate)
@@ -909,6 +915,133 @@ def chunk_segment_text_into_cues(
 
 
 # ----------------------------------------------------------------------
+# Music Spans (EST-8854)
+# ----------------------------------------------------------------------
+
+# The audio tagger: Google's YAMNet (AudioSet, 521 classes) converted to ONNX, Apache-2.0,
+# 16 MB, raw 16 kHz samples in. It tags an hour of audio in a few seconds on a CPU.
+# Pinned to one commit and checked by hash; downloaded to the Hugging Face cache on first use.
+MUSIC_TAGGER_REPO = "zeropointnine/yamnet-onnx"
+MUSIC_TAGGER_REVISION = "ac2ca3bd45d12ec1f19f1144205ea529b4e9dedf"
+MUSIC_TAGGER_FILE = "yamnet.onnx"
+MUSIC_TAGGER_SHA256 = "1510041dce24a2e9e84ec546807ac408ae496da6d1ed41bc3ccba649623f8e19"
+# Class rows in YAMNet's output ('Music' and 'Singing' in yamnet_class_map.csv)
+YAMNET_MUSIC = 132
+YAMNET_SINGING = 24
+# YAMNet scores a 0.96 s window every 0.48 s
+MUSIC_FRAME_SECONDS = 0.96
+MUSIC_FRAME_HOP = 0.48
+# Audio goes to the tagger in pieces of this many seconds, so memory stays small on long files
+MUSIC_CHUNK_SECONDS = 600.0
+# A second is music when its mean music-or-singing score reaches this
+MUSIC_THRESHOLD = 0.4
+# Music seconds this close together are one span (a quiet bar, a drum break)
+MUSIC_BRIDGE_SECONDS = 2.0
+# Spans shorter than this are stings and jingles, not songs
+MUSIC_MIN_SPAN = 5.0
+# Uncaptioned stretches inside a song at least this long are transcribed again (--min-music-gap)
+MUSIC_GAP_SECONDS = 3.0
+# A song with no words gets one cue, this long at most, at its start
+INSTRUMENTAL_CUE_SECONDS = 4.0
+INSTRUMENTAL_TEXT = "♪ instrumental music ♪"
+
+_MUSIC_TAGGERS: Dict[str, Any] = {}
+
+
+class YamnetTagger:
+    """Calls YAMNet through onnxruntime: tagger(samples) gives one music score (0-1) per 0.48 s frame."""
+
+    def __init__(self, model_path: Path):
+        import onnxruntime
+
+        self.session = onnxruntime.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        self.input_name = self.session.get_inputs()[0].name
+
+    def __call__(self, audio: Any) -> Any:
+        import numpy as np
+
+        scores = self.session.run(None, {self.input_name: np.asarray(audio, dtype=np.float32)})[0]
+        return scores[:, [YAMNET_MUSIC, YAMNET_SINGING]].max(axis=1)
+
+
+def load_music_tagger() -> YamnetTagger:
+    """Downloads the pinned YAMNet file (once; it is cached), checks its hash and loads it, once per run."""
+    if "yamnet" not in _MUSIC_TAGGERS:
+        import hashlib
+
+        from huggingface_hub import hf_hub_download
+
+        path = Path(hf_hub_download(MUSIC_TAGGER_REPO, MUSIC_TAGGER_FILE, revision=MUSIC_TAGGER_REVISION))
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if digest != MUSIC_TAGGER_SHA256:
+            raise RuntimeError(f"The music tagger at {path} failed its checksum ({digest}). Delete it and run again.")
+        _MUSIC_TAGGERS["yamnet"] = YamnetTagger(path)
+    return _MUSIC_TAGGERS["yamnet"]
+
+
+def find_music_spans(
+    scores: Sequence[float],
+    threshold: float = MUSIC_THRESHOLD,
+    min_span: float = MUSIC_MIN_SPAN,
+    bridge: float = MUSIC_BRIDGE_SECONDS,
+) -> List[Tuple[float, float]]:
+    """
+    Turns one music score per second into (start, end) spans: seconds at or over threshold,
+    joined across breaks of up to bridge seconds, kept when at least min_span seconds long.
+    """
+    spans: List[List[float]] = []
+    for second, score in enumerate(scores):
+        if score < threshold:
+            continue
+        if spans and second - spans[-1][1] <= bridge:
+            spans[-1][1] = second + 1.0
+        else:
+            spans.append([float(second), second + 1.0])
+    return [(a, b) for a, b in spans if b - a >= min_span]
+
+
+def detect_music_spans(wav_path: Path, tagger: Any = None) -> List[Tuple[float, float]]:
+    """
+    Finds where music plays in a 16kHz WAV. tagger(samples) returns one music score per
+    MUSIC_FRAME_HOP frame (YAMNet by default); a second's score is the mean of the frames
+    centred in it. Returns (start, end) spans in seconds (see find_music_spans).
+    """
+    import numpy as np
+
+    if tagger is None:
+        tagger = load_music_tagger()
+    sampling_rate = 16000
+    audio = _read_wav_16k(wav_path)
+    duration = len(audio) / sampling_rate
+    window = int(MUSIC_FRAME_SECONDS * sampling_rate)
+    chunk = int(MUSIC_CHUNK_SECONDS * sampling_rate)
+    seconds = max(1, math.ceil(duration))
+    totals, counts = np.zeros(seconds), np.zeros(seconds)
+    for begin in range(0, len(audio), chunk):
+        piece = audio[begin:begin + chunk]
+        if len(piece) < window:
+            piece = np.pad(piece, (0, window - len(piece)))
+        frames = np.asarray(tagger(piece), dtype=np.float64)
+        centres = begin / sampling_rate + MUSIC_FRAME_HOP * np.arange(len(frames)) + MUSIC_FRAME_SECONDS / 2
+        index = np.minimum(centres.astype(int), seconds - 1)
+        np.add.at(totals, index, frames)
+        np.add.at(counts, index, 1)
+    scores = np.divide(totals, counts, out=np.zeros(seconds), where=counts > 0)
+    return [(a, min(b, duration)) for a, b in find_music_spans(scores.tolist())]
+
+
+def find_music_spans_or_warn(wav_path: Path) -> Optional[List[Tuple[float, float]]]:
+    """detect_music_spans, or None with a warning when the tagger cannot run (hole repair goes on without it)."""
+    try:
+        spans = detect_music_spans(wav_path)
+    except Exception as e:
+        logger.warning(f"Music detection failed, looking for caption holes without it: {e}")
+        return None
+    logger.info(f"Found {len(spans)} stretch(es) of music, {sum(b - a for a, b in spans):.0f} s in all.")
+    return spans
+
+
+# ----------------------------------------------------------------------
 # Caption Hole Repair (EST-8834)
 # ----------------------------------------------------------------------
 
@@ -931,21 +1064,31 @@ CUE_GAP = 0.08
 # Recovered cues shorter than this after fitting between their neighbours are dropped
 HOLE_MIN_CUE_SECONDS = 0.3
 
-_HOLE_KINDS = {"no_cue": "no caption", "ended_early": "caption ended early", "long_gap": "long gap"}
+_HOLE_KINDS = {
+    "no_cue": "no caption",
+    "ended_early": "caption ended early",
+    "long_gap": "long gap",
+    "music_gap": "gap in a song",
+    "instrumental": "music with no words",
+}
 _HOLE_STATUSES = {
     "found": "not repaired",
     "extended": "cue extended",
     "repaired": "transcribed again",
     "empty": "still empty",
     "failed": "transcription failed",
+    "instrumental": "instrumental cue added",
 }
+# Statuses that changed the cues
+REPAIRED_STATUSES = ("extended", "repaired", "instrumental")
 
 
 class CaptionHole:
     """
     A stretch with no caption. kind is 'no_cue' or 'ended_early' (speech the voice detector
-    found) or 'long_gap' (min_gap seconds or more with no caption). status is set by
-    repair_caption_holes; cues holds the cues it added.
+    found), 'long_gap' (min_gap seconds or more with no caption), 'music_gap' (a shorter
+    stretch inside music, speech=False) or 'instrumental' (music with no words at all). status
+    is set by repair_caption_holes; cues holds the cues it added.
     """
 
     def __init__(self, start: float, end: float, kind: str, speech: bool = True):
@@ -1033,6 +1176,52 @@ def find_caption_holes(
     return sorted(holes + gaps, key=lambda h: h.start)
 
 
+def find_music_holes(
+    cues: Sequence[SubtitleCue],
+    music_spans: Sequence[Tuple[float, float]],
+    holes: Sequence[CaptionHole] = (),
+    min_music_gap: float = MUSIC_GAP_SECONDS,
+) -> List[CaptionHole]:
+    """
+    Finds the stretches inside music of at least min_music_gap seconds that no cue covers and
+    no other hole (speech, long gap) already holds. They are 'music_gap' holes with speech=False,
+    since the voice detector misses singing, so text found there is marked as lyrics.
+    """
+    ordered = sorted(cues, key=lambda c: c.start)
+    taken = sorted(holes, key=lambda h: h.start)
+    found = []
+    for span_start, span_end in music_spans:
+        for a, b in _uncovered(span_start, span_end, ordered):
+            found.extend(
+                CaptionHole(x, y, "music_gap", speech=False)
+                for x, y in _uncovered(a, b, taken)
+                if y - x >= min_music_gap
+            )
+    return found
+
+
+def _instrumental_cues(
+    music_spans: Sequence[Tuple[float, float]],
+    cues: Sequence[SubtitleCue],
+    holes: Sequence[CaptionHole],
+) -> List[CaptionHole]:
+    """
+    One INSTRUMENTAL_TEXT cue (at most INSTRUMENTAL_CUE_SECONDS, at the start) for each music span
+    that no cue touches. A span whose transcription failed gets none: it may have words.
+    """
+    added = []
+    for start, end in music_spans:
+        if any(c.start < end and c.end > start for c in cues):
+            continue
+        if any(h.status == "failed" and h.start < end and h.end > start for h in holes):
+            continue
+        hole = CaptionHole(start, end, "instrumental", speech=False)
+        hole.cues = [SubtitleCue(0, start, min(end, start + INSTRUMENTAL_CUE_SECONDS), [INSTRUMENTAL_TEXT])]
+        hole.status = "instrumental"
+        added.append(hole)
+    return added
+
+
 def _hole_cues(
     hole: CaptionHole,
     segments: Sequence[dict],
@@ -1086,14 +1275,18 @@ def repair_caption_holes(
     min_gap: float = LONG_GAP_SECONDS,
     max_line_len: int = 42,
     max_lines: int = 2,
+    music_spans: Optional[Sequence[Tuple[float, float]]] = None,
+    min_music_gap: float = MUSIC_GAP_SECONDS,
 ) -> Tuple[List[SubtitleCue], List[CaptionHole]]:
     """
     Finds and repairs caption holes. A cue that ended early is lengthened to the end of the
     speech (never into the next cue, never past HOLE_MAX_CUE_SECONDS), with no model call.
     Every other hole is transcribed again with transcribe_slice(start, end), which returns
-    segment dicts on the full-file clock; long gaps go in windows of LONG_GAP_WINDOW seconds.
-    Returns the cues (sorted, renumbered; the input cue objects are kept, so callers can tell
-    old cues from new) and the holes with their status.
+    segment dicts on the full-file clock; long gaps and gaps in music go in windows of
+    LONG_GAP_WINDOW seconds. With music_spans (detect_music_spans), stretches of min_music_gap
+    seconds or more inside music are holes too (find_music_holes), and music that still has no
+    words gets one instrumental cue per span. Returns the cues (sorted, renumbered; the input cue
+    objects are kept, so callers can tell old cues from new) and the holes with their status.
     """
     ordered = sorted(cues, key=lambda c: c.start)
     # Lengthen cues first, so the rest of a sentence is not taken for a long gap
@@ -1117,9 +1310,11 @@ def repair_caption_holes(
             # Speech goes on past the longest a cue may last: transcribe the rest as its own hole
             hole.kind, hole.cue = "no_cue", None
         others.append(hole)
+    others = sorted(others + find_music_holes(ordered, music_spans or [], others, min_music_gap),
+                    key=lambda h: h.start)
     added: List[SubtitleCue] = []
     for hole in others:
-        if hole.kind == "long_gap":
+        if hole.kind in ("long_gap", "music_gap"):
             count = max(1, math.ceil((hole.end - hole.start) / LONG_GAP_WINDOW))
             step = (hole.end - hole.start) / count
             windows = [(hole.start + i * step, hole.start + (i + 1) * step) for i in range(count)]
@@ -1133,16 +1328,20 @@ def repair_caption_holes(
             logger.warning(f"Could not transcribe the hole at {format_timestamp(hole.start)}: {e}")
             hole.status = "failed"
             continue
-        prev_cue = next((c for c in reversed(ordered) if c.start < hole.start), None)
-        next_cue = next((c for c in ordered if c.start >= hole.end), None)
+        # Neighbours include cues added for earlier holes: a speech hole and a gap in music can touch
+        placed = sorted(ordered + added, key=lambda c: c.start)
+        prev_cue = next((c for c in reversed(placed) if c.start < hole.start), None)
+        next_cue = next((c for c in placed if c.start >= hole.end), None)
         hole.cues = _hole_cues(hole, segments, prev_cue, next_cue, language, max_line_len, max_lines)
         hole.status = "repaired" if hole.cues else "empty"
         added.extend(hole.cues)
 
+    instrumental = _instrumental_cues(music_spans or [], ordered + added, others)
+    added.extend(c for hole in instrumental for c in hole.cues)
     result = sorted(ordered + added, key=lambda c: c.start)
     for index, cue in enumerate(result, start=1):
         cue.index = index
-    return result, sorted(extended + others, key=lambda h: h.start)
+    return result, sorted(extended + others + instrumental, key=lambda h: h.start)
 
 
 def make_slice_transcriber(
@@ -1179,16 +1378,16 @@ def _wav_duration(wav_path: Path) -> float:
 
 
 def log_holes(holes: Sequence[CaptionHole], source_name: str) -> None:
-    """Logs each hole with its time, kind and result. Empty long gaps (silence, instrumental) are not listed."""
+    """Logs each hole with its time, kind and result. Empty long gaps and gaps in music are not listed."""
     for hole in holes:
-        if hole.kind == "long_gap" and hole.status == "empty":
+        if hole.kind in ("long_gap", "music_gap") and hole.status == "empty":
             continue
         logger.info(
             f"Caption hole {format_timestamp(hole.start)} - {format_timestamp(hole.end)} in '{source_name}': "
             f"{_HOLE_KINDS[hole.kind]}, {_HOLE_STATUSES[hole.status]}"
             + (f" ({len(hole.cues)} cue(s) added)." if hole.cues else ".")
         )
-    fixed = sum(1 for h in holes if h.status in ("extended", "repaired"))
+    fixed = sum(1 for h in holes if h.status in REPAIRED_STATUSES)
     left = len(hole_report_lines(holes))
     if fixed or left:
         logger.info(f"Hole repair for '{source_name}': {fixed} repaired, {left} still empty.")
@@ -1199,7 +1398,7 @@ def hole_report_lines(holes: Sequence[CaptionHole]) -> List[str]:
     return [
         f"{format_timestamp(h.start)} --> {format_timestamp(h.end)}  {_HOLE_KINDS[h.kind]}, {_HOLE_STATUSES[h.status]}"
         for h in holes
-        if h.kind != "long_gap" and h.status in ("empty", "failed")
+        if h.kind in ("no_cue", "ended_early") and h.status in ("empty", "failed")
     ]
 
 
@@ -1492,6 +1691,7 @@ def transcribe_video_file(
     repair_holes: bool = False,
     min_hole: float = HOLE_MIN_SECONDS,
     min_gap: float = LONG_GAP_SECONDS,
+    min_music_gap: float = MUSIC_GAP_SECONDS,
 ) -> TranscriptionResult:
     """
     Extracts audio from video_path and performs Whisper transcription or translation,
@@ -1526,6 +1726,7 @@ def transcribe_video_file(
             repair_holes=repair_holes,
             min_hole=min_hole,
             min_gap=min_gap,
+            min_music_gap=min_music_gap,
             source_name=video_path.name,
         )
 
@@ -1564,6 +1765,7 @@ def build_cues(
     repair_holes: bool = False,
     min_hole: float = HOLE_MIN_SECONDS,
     min_gap: float = LONG_GAP_SECONDS,
+    min_music_gap: float = MUSIC_GAP_SECONDS,
     source_name: Optional[str] = None,
 ) -> PipelineResult:
     """
@@ -1576,8 +1778,9 @@ def build_cues(
     service's original compressed upload, which stays under the provider's size
     limit); it is sent as stt_content_type, or a type guessed from its name.
     source_name only labels log lines and the progress bar.
-    repair_holes finds speech with no caption and long uncaptioned stretches, and transcribes
-    them again (repair_caption_holes), with the --fill-gaps server when one is given.
+    repair_holes finds speech with no caption, long uncaptioned stretches and gaps inside music
+    (detect_music_spans), and transcribes them again (repair_caption_holes), with the --fill-gaps
+    server when one is given.
     """
     if model is None and not api_url:
         raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
@@ -1857,6 +2060,7 @@ def build_cues(
     }
 
     holes: List[CaptionHole] = []
+    music_spans: Optional[List[Tuple[float, float]]] = None
     if repair_holes and task == "transcribe" and duration > 0:
         clock = time.perf_counter()
         cues_before = len(all_cues)
@@ -1868,14 +2072,17 @@ def build_cues(
                 remote_model=fill_gaps_model if fill_gaps_url else remote_model,
                 language=slice_lang, api_key=api_key, timeout=api_timeout,
             )
+            music_spans = find_music_spans_or_warn(wav_path)
             all_cues, holes = repair_caption_holes(
                 all_cues, duration, speech_regions, transcribe_slice, language=slice_lang,
                 min_hole=min_hole, min_gap=min_gap, max_line_len=max_line_len, max_lines=max_lines,
+                music_spans=music_spans, min_music_gap=min_music_gap,
             )
             log_holes(holes, source_name)
         except Exception as e:
             logger.warning(f"Hole repair failed, keeping the cues without it: {e}")
         stages["hole_repair"] = {
+            "music_spans": None if music_spans is None else len(music_spans),
             "holes": len(holes),
             "cues_added": len(all_cues) - cues_before,
             "seconds": round(time.perf_counter() - clock, 3),
@@ -2887,8 +3094,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Do not look for speech with no caption. By default, speech the voice detector finds with "
              "no caption is transcribed again (a caption that ended too early is lengthened instead), "
-             "and so is every long stretch with no caption; text found in a long stretch is marked as "
-             "lyrics (with note signs). Holes still empty are listed in '<subtitle name>.holes.txt'.",
+             "and so is every long stretch with no caption and every gap inside music (see "
+             "--min-music-gap); text found in a long stretch or in music is marked as lyrics (with note "
+             "signs). Holes still empty are listed in '<subtitle name>.holes.txt'.",
     )
     parser.add_argument(
         "--min-hole",
@@ -2902,6 +3110,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=LONG_GAP_SECONDS,
         help="Shortest stretch with no caption at all, in seconds, that is transcribed again whatever "
              "the voice detector says (songs: singing is often not detected as speech).",
+    )
+    parser.add_argument(
+        "--min-music-gap",
+        type=float,
+        default=MUSIC_GAP_SECONDS,
+        help="Shortest stretch with no caption inside music, in seconds, that is transcribed again "
+             "(the voice detector misses singing). Text found there is marked as lyrics; music with "
+             "no words at all gets one '♪ instrumental music ♪' caption.",
     )
     parser.add_argument(
         "--repair-only",
@@ -2940,7 +3156,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error(f"--api-timeout must be greater than 0 (got {args.api_timeout}).")
     if not 0.0 <= args.lang_check_threshold <= 1.0:
         parser.error(f"--lang-check-threshold must be between 0 and 1 (got {args.lang_check_threshold}).")
-    for name, value in (("--min-hole", args.min_hole), ("--min-gap", args.min_gap)):
+    for name, value in (("--min-hole", args.min_hole), ("--min-gap", args.min_gap),
+                        ("--min-music-gap", args.min_music_gap)):
         if not value > 0:
             parser.error(f"{name} must be greater than 0 (got {value}).")
     if args.repair_only:
@@ -3095,6 +3312,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             repair_holes=not args.skip_hole_repair,
             min_hole=args.min_hole,
             min_gap=args.min_gap,
+            min_music_gap=args.min_music_gap,
         )
         try:
             return transcribe_video_file(model=model, **options)
@@ -3138,6 +3356,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 cues, _wav_duration(wav_path), regions, transcribe_slice, language=language,
                 min_hole=args.min_hole, min_gap=args.min_gap,
                 max_line_len=args.max_line_len, max_lines=args.max_lines,
+                music_spans=find_music_spans_or_warn(wav_path), min_music_gap=args.min_music_gap,
             )
         log_holes(holes, video_path.name)
         return repaired, holes
@@ -3168,7 +3387,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         old = {id(cue): i for i, cue in enumerate(source)}
         repaired, holes = repair_existing(video_path, source, source_lang_arg)
         report_holes(video_path, source_lang_arg, holes)
-        if not any(h.status in ("extended", "repaired") for h in holes):
+        if not any(h.status in REPAIRED_STATUSES for h in holes):
             logger.info(f"No caption holes repaired in '{video_path.name}'. The subtitle files are unchanged.")
             return
         # Existing translations keep their text; an extended cue takes its new end from the source
