@@ -11,6 +11,9 @@ import { parseSrt, parseVtt } from '../helpers/subtitles.js';
 
 const VIDEO = new URL('../fixtures/video/player-10s.webm', import.meta.url).pathname;
 const VIDEO_BYTES = readFileSync(VIDEO);
+// The same video with its Duration element blanked out, so the <video>
+// metadata says Infinity, as some playable WebM recordings do.
+const NO_DURATION = new URL('../fixtures/video/no-duration-10s.webm', import.meta.url).pathname;
 const OK = loadFixture('fr-translated-en.json').body;
 
 const TIMEOUT = 'The service did not answer within 200 seconds, so the page stopped waiting. Please try again.';
@@ -390,4 +393,60 @@ test('pressed before the length is read, Make subtitles says so and decodes and 
   await page.waitForTimeout(200);
   expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
   expect(page.seen.filter((u) => u.includes('/vendor/'))).toEqual([]);
+});
+
+// Chromium reads the fixture's length as Infinity; skip a browser that works
+// the length out some other way, since it never takes this path.
+async function expectInfiniteMetadata(page, browserName) {
+  const duration = await page.evaluate(async (src) => {
+    const video = document.createElement('video');
+    video.src = src;
+    await new Promise((done, fail) => {
+      video.onloadedmetadata = done;
+      video.onerror = fail;
+    });
+    return String(video.duration);
+  }, '/tests/fixtures/video/no-duration-10s.webm');
+  if (browserName === 'chromium') expect(duration).toBe('Infinity');
+  test.skip(duration !== 'Infinity', `this browser reads the length as ${duration}`);
+}
+
+test('a video whose metadata length is Infinity goes on to extraction and gets its subtitles', async ({
+  page,
+  browserName,
+}) => {
+  const service = await mockService(page);
+  await openPage(page);
+  await expectInfiniteMetadata(page, browserName);
+  await chooseVideo(page, NO_DURATION);
+  await expect(page.locator('#status')).toHaveText(
+    'The length of this video will be checked once its sound is read (the limit is 180 s).',
+  );
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets', 'POST /v1/subtitles']);
+});
+
+test('a video whose metadata length is Infinity is capped by its decoded length, and nothing is sent', async ({
+  page,
+  browserName,
+}) => {
+  const service = await mockService(page);
+  await page.addInitScript(() => {
+    const length = 181 * 16000;
+    BaseAudioContext.prototype.decodeAudioData = async () => ({
+      numberOfChannels: 1,
+      length,
+      getChannelData: () => new Float32Array(length),
+    });
+  });
+  await openPage(page);
+  await expectInfiniteMetadata(page, browserName);
+  await chooseVideo(page, NO_DURATION);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText('This video is 181 s long, over the 180 s limit for a demo code.');
+  await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'refused');
+  await expectNoResult(page);
+  await page.waitForTimeout(200);
+  expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
 });

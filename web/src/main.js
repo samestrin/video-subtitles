@@ -11,7 +11,7 @@ import {
   presetFor,
   saveCredentials,
 } from './keys.js';
-import { checkDuration } from './limits.js';
+import { precheckDuration } from './limits.js';
 import { createPlayer } from './player.js';
 import { createRun } from './run.js';
 
@@ -47,7 +47,7 @@ function currentType() {
 
 function recheckLength() {
   if (lastDuration === null) return;
-  const result = checkDuration(lastDuration, currentType());
+  const result = precheckDuration(lastDuration, fileInput.files?.[0]?.size, currentType());
   setStatus(result.message, result.ok ? 'ok' : 'refused');
 }
 

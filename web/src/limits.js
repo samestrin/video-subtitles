@@ -2,6 +2,8 @@
 // (service/limits.py): 180 s with a demo code, 900 s with a visitor key, and
 // the stricter demo cap when the credential is not known.
 
+import { MAX_SOURCE_BYTES } from './audio.js';
+
 export const DEMO_DURATION_CAP = 180;
 export const KEY_DURATION_CAP = 900;
 
@@ -39,4 +41,16 @@ export function checkDuration(duration, credentialType) {
     return { ok: false, cap, message: `This video is ${secondsOver(duration)} s long, over the ${cap} s limit for ${label}.` };
   }
   return { ok: true, cap, message: `This video is ${seconds(duration)} s long, within the ${cap} s limit for ${label}.` };
+}
+// The check on the <video> metadata, before anything is decoded. Some playable
+// WebM files (a MediaRecorder recording, for one) report Infinity until fully
+// read; within the source size guard those go on to extraction, and the
+// decoded length is checked with checkDuration before anything is sent.
+// Everything else gets exactly the checkDuration answer.
+export function precheckDuration(duration, size, credentialType) {
+  if (duration === Infinity && Number.isFinite(size) && size >= 0 && size <= MAX_SOURCE_BYTES) {
+    const cap = capFor(credentialType);
+    return { ok: true, cap, message: `The length of this video will be checked once its sound is read (the limit is ${cap} s).` };
+  }
+  return checkDuration(duration, credentialType);
 }

@@ -10,7 +10,7 @@
 // late answer never lands on a page that has moved on.
 import { AudioError, extractAudio } from './audio.js';
 import { downloadsFor, saveFile } from './download.js';
-import { checkDuration } from './limits.js';
+import { checkDuration, precheckDuration } from './limits.js';
 
 // Longer than the service's own worst case (120 s speech-to-text, then the
 // translation), so the page gives up only when the service has.
@@ -227,7 +227,7 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
     if (!input.file) return setStatus(MESSAGES.noFile);
     if (!input.headers) return setStatus(MESSAGES.noCredential);
     if (input.duration === null) return setStatus(MESSAGES.lengthPending);
-    const length = checkDuration(input.duration, input.credentialType);
+    const length = precheckDuration(input.duration, input.file.size, input.credentialType);
     if (!length.ok) return setStatus(length.message, 'refused');
 
     stop();

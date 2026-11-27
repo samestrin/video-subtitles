@@ -3,6 +3,11 @@
 `len-*.webm` are videos of an exact length (in seconds) for the length check;
 `not-a-video.webm` is text with a video name, for the unreadable message.
 
+`no-duration-10s.webm` is `player-10s.webm` with its Segment Info Duration
+element overwritten by a Void element of the same size (11 bytes, at byte
+251), so Chromium reports its length as Infinity, as it does for a
+MediaRecorder recording. Its sound still decodes to 10 s.
+
 `player-10s.webm` is the player's fixture: 10 s, 160x90 at 10 fps, VP9 video
 and Opus sound, made with FFmpeg 8.0 from its built-in test sources (the same
 picture and sound as `../audio/clip-10s.webm`, so it carries no one's

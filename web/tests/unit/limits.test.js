@@ -7,7 +7,9 @@ import {
   UNREADABLE_MESSAGE,
   capFor,
   checkDuration,
+  precheckDuration,
 } from '../../src/limits.js';
+import { MAX_SOURCE_BYTES } from '../../src/audio.js';
 
 describe('capFor', () => {
   test('180 s for a demo code, 900 s for a visitor key', () => {
@@ -95,5 +97,51 @@ describe('a duration that could not be read is refused with a plain message', ()
 
   test('the message is plain, with no numbers to misread', () => {
     expect(UNREADABLE_MESSAGE).toBe('The length of this video could not be read. Please choose another file.');
+  });
+});
+// Some playable WebM files (a MediaRecorder recording, a stream saved to disk)
+// report Infinity until fully read. Within the source size guard the page
+// lets them through to extraction, where the decoded length is checked.
+describe('precheckDuration: the check on the <video> metadata, before decoding', () => {
+  test('an Infinity length within the source size guard is let through to the decoded check', () => {
+    for (const size of [1, 10_000_000, MAX_SOURCE_BYTES]) {
+      for (const type of ['demo_code', 'model_key', null]) {
+        const result = precheckDuration(Infinity, size, type);
+        expect(result.ok).toBe(true);
+        expect(result.cap).toBe(capFor(type));
+        expect(result.message).toBe(`The length of this video will be checked once its sound is read (the limit is ${capFor(type)} s).`);
+      }
+    }
+  });
+
+  test('an Infinity length over the source size guard is refused as unreadable', () => {
+    const result = precheckDuration(Infinity, MAX_SOURCE_BYTES + 1, 'demo_code');
+    expect(result.ok).toBe(false);
+    expect(result.message).toBe(UNREADABLE_MESSAGE);
+  });
+
+  test.each([[0], [-1], [NaN], [-Infinity], [null], [undefined], ['180'], ['Infinity']])(
+    '%s is still refused, whatever the size',
+    (duration) => {
+      for (const type of ['demo_code', 'model_key', null]) {
+        const result = precheckDuration(duration, 1000, type);
+        expect(result.ok).toBe(false);
+        expect(result.message).toBe(UNREADABLE_MESSAGE);
+      }
+    },
+  );
+
+  test('a finite length gets exactly the same answer as checkDuration', () => {
+    for (const duration of [179, 180, 180.001, 181, 899, 900, 901]) {
+      for (const type of ['demo_code', 'model_key', null]) {
+        expect(precheckDuration(duration, 1000, type)).toEqual(checkDuration(duration, type));
+      }
+    }
+  });
+
+  test('an unknown size never lets an Infinity length through', () => {
+    for (const size of [undefined, null, NaN, -1, '10']) {
+      expect(precheckDuration(Infinity, size, 'demo_code').ok).toBe(false);
+    }
   });
 });
