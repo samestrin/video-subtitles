@@ -1,0 +1,160 @@
+// The page shell: preset dropdown, key panel, language selectors and the
+// length check. Nothing here decodes audio or calls POST /v1/subtitles —
+// the run wiring is a later task, and it must go through keys.js
+// credentialHeaders, which returns null when there is no credential.
+import { LANGUAGES } from './languages.js';
+import {
+  clearCredentials,
+  credentialHeaders,
+  credentialType,
+  loadCredentials,
+  presetFor,
+  saveCredentials,
+} from './keys.js';
+import { checkDuration } from './limits.js';
+
+const byId = (id) => document.getElementById(id);
+
+const presetSelect = byId('preset');
+const secretInput = byId('secret');
+const secretLabel = byId('secret-label');
+const rememberTick = byId('remember');
+const clearButton = byId('clear');
+const fileInput = byId('video-file');
+const lengthVideo = byId('length-video');
+const status = byId('status');
+
+let presets = [];
+let state = loadCredentials(sessionStorage, localStorage);
+let videoUrl = null;
+let lastDuration = null; // seconds once metadata arrives; NaN when unreadable
+
+function setStatus(message, lengthCheck) {
+  status.textContent = message;
+  if (lengthCheck) status.dataset.lengthCheck = lengthCheck;
+  else delete status.dataset.lengthCheck;
+}
+
+// The cap follows the credential the visitor could actually send: a preset
+// with no secret gets the stricter demo cap, as on the service.
+function currentType() {
+  return credentialHeaders(state, presets) ? credentialType(state.presetId, presets) : null;
+}
+
+function recheckLength() {
+  if (lastDuration === null) return;
+  const result = checkDuration(lastDuration, currentType());
+  setStatus(result.message, result.ok ? 'ok' : 'refused');
+}
+
+function syncSecretLabel() {
+  const preset = presetFor(state.presetId, presets);
+  secretLabel.textContent = preset?.credential === 'model_key' ? `Your ${preset.label} key` : 'Demo code';
+}
+
+function save() {
+  saveCredentials(state, sessionStorage, localStorage);
+}
+
+// A secret belongs to one preset: a key typed for one provider must never be
+// sent to another, and a demo code must never become a model key. Wipe it
+// wherever the selected preset id changes.
+function clearSecret() {
+  clearCredentials(sessionStorage, localStorage);
+  state.secret = '';
+  secretInput.value = '';
+}
+
+function fillLanguages() {
+  const entries = Object.entries(LANGUAGES).sort((a, b) => a[1].localeCompare(b[1]));
+  const language = byId('language');
+  const translateTo = byId('translate-to');
+  language.append(new Option('Detect automatically', ''));
+  translateTo.append(new Option('No translation', ''));
+  for (const [code, name] of entries) {
+    language.append(new Option(name, code));
+    translateTo.append(new Option(name, code));
+  }
+}
+
+async function loadPresets() {
+  let response;
+  try {
+    response = await fetch('/v1/presets');
+    if (!response.ok) throw new Error(`status ${response.status}`);
+    presets = (await response.json()).presets ?? [];
+  } catch {
+    setStatus('The preset list could not be loaded. Please reload the page.');
+    return;
+  }
+  for (const preset of presets) presetSelect.append(new Option(preset.label, preset.id));
+  if (!presets.some((preset) => preset.id === state.presetId)) {
+    state.presetId = presetSelect.value;
+    clearSecret();
+  }
+  presetSelect.value = state.presetId;
+  syncSecretLabel();
+  recheckLength();
+}
+
+presetSelect.addEventListener('change', () => {
+  clearSecret(); // a change event only fires when the selection differs
+  state.presetId = presetSelect.value;
+  save();
+  syncSecretLabel();
+  recheckLength();
+});
+
+secretInput.addEventListener('input', () => {
+  // Property only: the secret never becomes an attribute or DOM text.
+  state.secret = secretInput.value;
+  save();
+  recheckLength();
+});
+
+rememberTick.addEventListener('change', () => {
+  state.remember = rememberTick.checked;
+  save();
+});
+
+clearButton.addEventListener('click', () => {
+  clearSecret();
+  state.remember = false;
+  rememberTick.checked = false;
+  recheckLength();
+});
+
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files?.[0];
+  if (videoUrl) {
+    URL.revokeObjectURL(videoUrl);
+    videoUrl = null;
+  }
+  if (!file) {
+    lastDuration = null;
+    lengthVideo.removeAttribute('src');
+    setStatus('');
+    return;
+  }
+  lastDuration = null;
+  setStatus('Reading the length of the video…');
+  videoUrl = URL.createObjectURL(file);
+  lengthVideo.src = videoUrl;
+});
+
+lengthVideo.addEventListener('loadedmetadata', () => {
+  lastDuration = lengthVideo.duration;
+  recheckLength();
+});
+
+lengthVideo.addEventListener('error', () => {
+  if (!fileInput.files?.length) return;
+  lastDuration = NaN; // refused with the plain unreadable message
+  recheckLength();
+});
+
+fillLanguages();
+// Restore the saved credential through properties, never attributes.
+secretInput.value = state.secret;
+rememberTick.checked = state.remember;
+loadPresets();

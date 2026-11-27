@@ -4,7 +4,8 @@ import { expect, test } from '@playwright/test';
 import { loadFixture } from '../helpers/fixtures.js';
 import { mockService } from '../helpers/mock-service.js';
 
-// Any same-origin page will do until the page shell exists.
+// A same-origin page with no app script, so the mock records only what each
+// test sends itself (the shell at / fetches /v1/presets on load).
 const PAGE = '/tests/fixtures/subtitles/manifest.json';
 
 test('web/ is served', async ({ page }) => {

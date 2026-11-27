@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Video subtitles</title>
+  <link rel="stylesheet" href="./src/style.css">
+</head>
+<body>
+  <header>
+    <h1>Video subtitles</h1>
+    <p id="privacy">Your video stays in your browser. Only the audio track is sent to make the subtitles, and it is deleted when the job ends.</p>
+  </header>
+
+  <main>
+    <section aria-label="Video">
+      <h2>Video</h2>
+      <label for="video-file">Choose a video</label>
+      <input type="file" id="video-file" accept="video/*">
+      <!-- Metadata only: the length check reads this element's duration.
+           The player (a later task) mounts its own <video> in #player. -->
+      <video id="length-video" hidden preload="metadata" aria-hidden="true" tabindex="-1"></video>
+    </section>
+
+    <section aria-label="Access">
+      <h2>Access</h2>
+      <label for="preset">Provider</label>
+      <select id="preset"></select>
+
+      <label for="secret" id="secret-label">Demo code</label>
+      <input type="password" id="secret" autocomplete="off" spellcheck="false">
+
+      <label class="tick" for="remember">
+        <input type="checkbox" id="remember">
+        Remember on this device
+      </label>
+
+      <button type="button" id="clear">Clear</button>
+    </section>
+
+    <section aria-label="Languages">
+      <h2>Languages</h2>
+      <label for="language">Spoken language</label>
+      <select id="language"></select>
+
+      <label for="translate-to">Translate to</label>
+      <select id="translate-to"></select>
+    </section>
+
+    <p id="status" role="status" aria-live="polite"></p>
+
+    <!-- Mount points for the player, the run controls and the step view. -->
+    <section id="player" aria-label="Player"></section>
+    <section id="run" aria-label="Run"></section>
+    <section id="steps" aria-label="Steps"></section>
+  </main>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

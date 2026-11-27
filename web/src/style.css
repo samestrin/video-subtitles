@@ -1,0 +1,64 @@
+/* Plain, readable defaults; visible focus and AA contrast in both schemes. */
+:root {
+  color-scheme: light dark;
+  --fg: #1a1a1a;
+  --bg: #ffffff;
+  --muted: #444444;
+  --line: #767676;
+  --focus: #0b57d0;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg: #f0f0f0;
+    --bg: #121212;
+    --muted: #c9c9c9;
+    --line: #9e9e9e;
+    --focus: #8ab4f8;
+  }
+}
+
+body {
+  margin: 0 auto;
+  padding: 1rem;
+  max-width: 48rem;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+h1 { font-size: 1.6rem; }
+h2 { font-size: 1.15rem; margin-bottom: 0.5rem; }
+#privacy { color: var(--muted); }
+
+section { margin-block: 1.25rem; }
+
+label { display: block; margin-top: 0.75rem; }
+label.tick { display: flex; align-items: center; gap: 0.5rem; }
+
+select, input[type="password"], input[type="file"], button {
+  font: inherit;
+  color: inherit;
+  background: inherit;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0.35rem 0.5rem;
+  max-width: 100%;
+}
+
+button { cursor: pointer; margin-top: 0.75rem; }
+
+:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+#status { min-height: 1.5em; }
+#status[data-length-check="refused"] { font-weight: 600; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
