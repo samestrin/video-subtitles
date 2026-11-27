@@ -188,6 +188,9 @@ logger = logging.getLogger("video_subtitles")
 # A runtime failure in the same run takes precedence over 3.
 EXIT_SUBTITLES_EXIST = 3
 
+# Upper bound in seconds for one ffprobe call (the same value as service/limits.py FFPROBE_TIMEOUT)
+FFPROBE_TIMEOUT = 30.0
+
 
 def load_env_file(path: Path = Path(__file__).resolve().parent / ".env") -> None:
     """
@@ -2204,6 +2207,106 @@ def existing_subtitles_message(lang: str, path: Path) -> str:
     )
 
 
+def embedded_track_message(lang: str, number: int, video_path: Path) -> str:
+    """The exact refusal line printed when the input already has a subtitle track in lang (EST-9217)."""
+    return (
+        f'subtitles for "{lang}" already exist: embedded track #{number} in {video_path} '
+        f"— use --overwrite to recreate subtitles in {lang}"
+    )
+
+
+# Container language tags (ISO 639-2/B from WHISPER_LANGUAGES, then 639-2/T and 639-3 forms) -> Whisper code.
+# "chi" maps to "zh": the comprehension keeps the last code that shares a tag.
+_TRACK_LANGUAGE_TAGS = {tag: code for code, (_, tag) in WHISPER_LANGUAGES.items()}
+_TRACK_LANGUAGE_TAGS.update({
+    "bod": "bo", "ces": "cs", "cym": "cy", "deu": "de", "ell": "el", "eus": "eu", "fas": "fa",
+    "fra": "fr", "hye": "hy", "isl": "is", "kat": "ka", "mri": "mi", "mkd": "mk", "msa": "ms",
+    "mya": "my", "nld": "nl", "ron": "ro", "slk": "sk", "sqi": "sq", "zho": "zh", "cmn": "zh",
+    "nob": "no",
+})
+_TRACK_LANGUAGE_NAMES = {name: code for code, (name, _) in WHISPER_LANGUAGES.items()}
+
+
+def subtitle_track_language(tags: Dict[str, Any]) -> Optional[str]:
+    """
+    Whisper code of an embedded subtitle track, from its language tag (ISO 639-1/2/3, e.g. 'en',
+    'eng', 'pt-BR') or a title such as 'English' or 'English (SDH)'. None when it cannot tell.
+    """
+    tags = {str(key).lower(): str(value) for key, value in tags.items()}
+    tag = re.split(r"[-_]", tags.get("language", "").strip().lower())[0]
+    if tag in WHISPER_LANGUAGES:
+        return tag
+    if tag in _TRACK_LANGUAGE_TAGS:
+        return _TRACK_LANGUAGE_TAGS[tag]
+    title = tags.get("title", "").strip().lower()
+    for name in (title, re.match(r"[^\W\d_]*", title).group()):
+        if name in _TRACK_LANGUAGE_NAMES:
+            return _TRACK_LANGUAGE_NAMES[name]
+    return None
+
+
+def probe_subtitle_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -> List[Dict[str, Any]]:
+    """
+    The input's subtitle streams as ffprobe reports them (JSON, in track order). The command is an
+    argument list on the resolved absolute path, never a shell string. Raises RuntimeError when
+    ffprobe is missing, fails, times out or prints something other than the expected JSON.
+    """
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "s",
+        "-show_entries",
+        "stream=index:stream_tags",
+        "-of",
+        "json",
+        str(video_path.resolve()),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"ffprobe timed out after {timeout:g} s") from e
+    except OSError as e:
+        raise RuntimeError(f"ffprobe could not run: {e}") from e
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"ffprobe exited with code {proc.returncode}")
+    try:
+        streams = json.loads(proc.stdout).get("streams", [])
+    except (ValueError, AttributeError) as e:
+        raise RuntimeError("ffprobe did not print the expected JSON") from e
+    return [stream for stream in streams if isinstance(stream, dict)]
+
+
+def embedded_tracks_in_language(video_path: Path, language: Optional[str]) -> List[int]:
+    """
+    Embedded-track guard (EST-9217): the numbers (1-based, in subtitle-track order, as players
+    count them) of the input's subtitle tracks in language. Never blocks on doubt: an untagged
+    track, an unknown language or a failed probe only logs a warning.
+    """
+    try:
+        streams = probe_subtitle_streams(video_path)
+    except RuntimeError as e:
+        logger.warning(
+            f"Could not read the subtitle tracks of '{video_path.name}' ({e}); checking subtitle files only."
+        )
+        return []
+    matches: List[int] = []
+    for number, stream in enumerate(streams, start=1):
+        tags = stream.get("tags")
+        track_language = subtitle_track_language(tags if isinstance(tags, dict) else {})
+        if track_language is None:
+            logger.warning(f"'{video_path.name}': untagged subtitle track #{number}; cannot tell its language.")
+        elif track_language == language:
+            matches.append(number)
+    if streams and language is None:
+        logger.warning(
+            f"'{video_path.name}' has {len(streams)} embedded subtitle track(s). Without --language, "
+            "--translate-to or --task translate the run cannot tell whether one is in the spoken language."
+        )
+    return matches
+
+
 def export_subtitles(
     result: TranscriptionResult,
     output_format: str = "srt",
@@ -3514,9 +3617,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     successful_count = 0
     skipped_count = 0
-    refused: List[Tuple[Path, List[Path]]] = []
+    refused: List[Tuple[Path, List[str]]] = []
     # The guard names the language the user asked for, not the detected one
     guard_lang = args.sub_lang_tag or args.language or "the spoken language"
+    # The language of the subtitles this run makes, when known before transcribing
+    known_lang = target_lang or ("en" if args.task == "translate" else source_lang_arg)
     start_time = time.time()
 
     for idx, video_path in enumerate(video_files, start=1):
@@ -3538,7 +3643,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if existing:
                     for path in existing:
                         print(existing_subtitles_message(guard_lang, path))
-                    refused.append((video_path, existing))
+                    refused.append((video_path, [str(path) for path in existing]))
                     continue
             # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
             missing_formats = [
@@ -3554,6 +3659,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 )
                 skipped_count += 1
                 continue
+
+            # Embedded-track guard (EST-9217): a subtitle track in the known language inside the
+            # input refuses the video unless --overwrite. With --embed --overwrite the new file keeps
+            # only the new track: embed_subtitles_into_container maps no source subtitle tracks.
+            if not args.overwrite:
+                tracks = embedded_tracks_in_language(video_path, known_lang)
+                if tracks:
+                    for number in tracks:
+                        print(embedded_track_message(known_lang, number, video_path))
+                    refused.append((video_path, [f"embedded track #{number}" for number in tracks]))
+                    continue
 
             if missing_formats and target_lang:
                 sub_language = target_lang

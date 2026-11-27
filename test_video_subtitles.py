@@ -1374,6 +1374,255 @@ class TestExistingSubtitlesGuard(unittest.TestCase):
         self.assertIn(f"  {self.videos[0]}: {self.srt_a}", self.stdout.getvalue())
 
 
+def ffprobe_json(*tags):
+    """What `ffprobe -select_streams s -of json` prints for subtitle streams with these tags."""
+    return json.dumps({"streams": [{"index": i + 2, "tags": t} for i, t in enumerate(tags)]})
+
+
+class TestEmbeddedTrackGuard(unittest.TestCase):
+    """EST-9217: refuse videos that already carry a subtitle track in the known language."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_track_guard_"))
+        self.video = self.temp_dir / "a.mkv"
+        self.video.write_text("dummy", encoding="utf-8")
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(
+            video_path, "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["New text"])]
+        )
+
+    def message(self, lang, number, video):
+        return (
+            f'subtitles for "{lang}" already exist: embedded track #{number} in {video} '
+            f"— use --overwrite to recreate subtitles in {lang}"
+        )
+
+    def run_main(self, argv, probe=None, embed=True):
+        """Runs main with transcription faked; probe is ffprobe's stdout, or an exception to raise."""
+        self.stdout = io.StringIO()
+        self.probe_calls = []
+
+        def fake_run(cmd, **kwargs):
+            self.probe_calls.append((cmd, kwargs))
+            if isinstance(probe, BaseException):
+                raise probe
+            if isinstance(probe, subprocess.CompletedProcess):
+                return probe
+            return subprocess.CompletedProcess(cmd, 0, probe or ffprobe_json(), "")
+
+        patches = [
+            mock.patch.object(video_subtitles, "check_ffmpeg_installed", return_value=True),
+            mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")),
+            mock.patch.object(video_subtitles, "check_llm_api", return_value=True),
+            mock.patch.object(video_subtitles, "transcribe_video_file", side_effect=self.fake_result),
+            mock.patch.object(video_subtitles, "translate_cues", side_effect=lambda cues, **kw: cues),
+        ]
+        if embed:
+            patches.append(mock.patch.object(video_subtitles, "embed_subtitles_into_container"))
+        if probe is not None:
+            patches.append(mock.patch.object(video_subtitles.subprocess, "run", side_effect=fake_run))
+        with contextlib.ExitStack() as stack:
+            fakes = [stack.enter_context(p) for p in patches]
+            stack.enter_context(contextlib.redirect_stdout(self.stdout))
+            code = main(argv)
+        self.fake_transcribe = fakes[3]
+        return code
+
+    def test_track_in_the_language_refuses_the_video(self):
+        probe = ffprobe_json({"language": "fre"}, {"language": "eng"})
+        code = self.run_main([str(self.video), "--language", "en"], probe=probe)
+        self.assertEqual(code, 3)
+        self.fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("en", 2, self.video) + "\n")
+        self.assertFalse((self.temp_dir / "a.srt").exists())
+
+    def test_probe_is_an_argument_list_on_the_resolved_path(self):
+        self.run_main([str(self.video), "--language", "en"], probe=ffprobe_json())
+        (cmd, kwargs), = self.probe_calls
+        self.assertIsInstance(cmd, list)
+        self.assertEqual(cmd[0], "ffprobe")
+        self.assertIn(["-select_streams", "s"], [cmd[i:i + 2] for i in range(len(cmd))])
+        self.assertIn(["-of", "json"], [cmd[i:i + 2] for i in range(len(cmd))])
+        self.assertEqual(cmd[-1], str(self.video.resolve()))
+        self.assertTrue(Path(cmd[-1]).is_absolute())
+        self.assertNotIn("shell", kwargs)
+        self.assertEqual(kwargs["timeout"], 30)
+        self.assertEqual(video_subtitles.FFPROBE_TIMEOUT, 30)
+
+    def test_language_codes_and_titles_match(self):
+        cases = [
+            (["--language", "de"], {"language": "ger"}, "de"),  # ISO 639-2/B
+            (["--language", "de"], {"language": "deu"}, "de"),  # ISO 639-2/T and 639-3
+            (["--language", "german"], {"language": "de"}, "de"),  # ISO 639-1, name on the command line
+            (["--language", "zh"], {"language": "chi"}, "zh"),
+            (["--language", "zh"], {"language": "zho"}, "zh"),
+            (["--language", "pt"], {"language": "pt-BR"}, "pt"),
+            (["--language", "en"], {"title": "English"}, "en"),
+            (["--language", "en"], {"language": "und", "title": "English (SDH)"}, "en"),
+            (["--language", "en"], {"LANGUAGE": "ENG"}, "en"),
+        ]
+        for extra, tags, lang in cases:
+            with self.subTest(tags=tags):
+                code = self.run_main([str(self.video), *extra], probe=ffprobe_json(tags))
+                self.assertEqual(code, 3)
+                self.assertEqual(self.stdout.getvalue(), self.message(lang, 1, self.video) + "\n")
+
+    def test_track_in_another_language_does_not_block(self):
+        code = self.run_main([str(self.video), "--language", "en"], probe=ffprobe_json({"language": "fre"}))
+        self.assertEqual(code, 0)
+        self.fake_transcribe.assert_called_once()
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_task_translate_means_english(self):
+        code = self.run_main([str(self.video), "--task", "translate"], probe=ffprobe_json({"language": "eng"}))
+        self.assertEqual(code, 3)
+        self.assertEqual(self.stdout.getvalue(), self.message("en", 1, self.video) + "\n")
+
+    def test_translate_to_is_the_known_language(self):
+        argv = [str(self.video), "--language", "en", "--translate-to", "fr",
+                "--llm-url", "http://llm:1", "--llm-model", "m"]
+        code = self.run_main(argv, probe=ffprobe_json({"language": "eng"}, {"language": "fre"}))
+        self.assertEqual(code, 3)
+        self.fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("fr", 2, self.video) + "\n")
+
+    def test_untagged_track_only_warns(self):
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            code = self.run_main([str(self.video), "--language", "en"], probe=ffprobe_json({}, {"language": "und"}))
+        self.assertEqual(code, 0)
+        self.fake_transcribe.assert_called_once()
+        self.assertEqual(self.stdout.getvalue(), "")
+        warnings = "\n".join(logs.output)
+        self.assertIn("untagged subtitle track #1; cannot tell its language", warnings)
+        self.assertIn("untagged subtitle track #2; cannot tell its language", warnings)
+
+    def test_no_known_language_only_warns(self):
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            code = self.run_main([str(self.video)], probe=ffprobe_json({"language": "eng"}))
+        self.assertEqual(code, 0)
+        self.fake_transcribe.assert_called_once()
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertIn("cannot tell", "\n".join(logs.output))
+
+    def test_no_tracks_no_warning(self):
+        with mock.patch.object(video_subtitles.logger, "warning") as fake_warning:
+            code = self.run_main([str(self.video)], probe=ffprobe_json())
+        self.assertEqual(code, 0)
+        fake_warning.assert_not_called()
+
+    def test_overwrite_does_not_probe(self):
+        code = self.run_main([str(self.video), "--language", "en", "--overwrite"],
+                             probe=ffprobe_json({"language": "eng"}))
+        self.assertEqual(code, 0)
+        self.assertEqual(self.probe_calls, [])
+        self.fake_transcribe.assert_called_once()
+
+    def test_embed_still_checks_the_tracks(self):
+        code = self.run_main([str(self.video), "--language", "en", "--embed"],
+                             probe=ffprobe_json({"language": "eng"}))
+        self.assertEqual(code, 3)
+        self.assertEqual(self.stdout.getvalue(), self.message("en", 1, self.video) + "\n")
+
+    def test_batch_summary_names_the_track(self):
+        (self.temp_dir / "b.mkv").write_text("dummy", encoding="utf-8")
+
+        def probe_a_only(cmd, **kwargs):
+            out = ffprobe_json({"language": "eng"}) if cmd[-1].endswith("a.mkv") else ffprobe_json()
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+
+        with mock.patch.object(video_subtitles.subprocess, "run", side_effect=probe_a_only):
+            code = self.run_main([str(self.temp_dir), "--language", "en"])
+        self.assertEqual(code, 3)
+        self.assertEqual(self.fake_transcribe.call_count, 1)
+        self.assertEqual(
+            self.stdout.getvalue(),
+            self.message("en", 1, self.video) + "\n"
+            + "Refused 1 video(s) with existing subtitles (use --overwrite to recreate):\n"
+            + f"  {self.video}: embedded track #1\n",
+        )
+
+    def test_probe_failures_warn_and_fall_back_to_the_sidecar_check(self):
+        failures = {
+            "missing": FileNotFoundError(2, "No such file or directory", "ffprobe"),
+            "timeout": subprocess.TimeoutExpired(["ffprobe"], 30),
+            "exit code": subprocess.CompletedProcess(["ffprobe"], 1, "", "Invalid data found"),
+            "not json": subprocess.CompletedProcess(["ffprobe"], 0, "garbage", ""),
+            "not an object": subprocess.CompletedProcess(["ffprobe"], 0, "[]", ""),
+        }
+        for name, probe in failures.items():
+            with self.subTest(failure=name):
+                srt = self.temp_dir / "a.srt"
+                srt.unlink(missing_ok=True)
+                # No sidecar: the video is processed, with a warning
+                with self.assertLogs("video_subtitles", level="WARNING") as logs:
+                    code = self.run_main([str(self.video), "--language", "en"], probe=probe)
+                self.assertEqual(code, 0)
+                self.fake_transcribe.assert_called_once()
+                self.assertIn("subtitle files only", "\n".join(logs.output))
+                # An existing sidecar is still refused
+                code = self.run_main([str(self.video), "--language", "en"], probe=probe)
+                self.assertEqual(code, 3)
+                self.fake_transcribe.assert_not_called()
+                self.assertIn(f'already exist: {srt} ', self.stdout.getvalue())
+
+    def test_no_shell_true_anywhere(self):
+        import ast
+        root = Path(video_subtitles.__file__).resolve().parent
+        sources = [root / "video_subtitles.py", *sorted((root / "service").rglob("*.py"))]
+        offenders = []
+        for source in sources:
+            for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+                if isinstance(node, ast.Call):
+                    for kw in node.keywords:
+                        if kw.arg == "shell" and not (isinstance(kw.value, ast.Constant) and kw.value.value is False):
+                            offenders.append(f"{source.name}:{node.lineno}")
+        self.assertEqual(offenders, [])
+
+    def make_mkv_with_tracks(self, path, *languages):
+        srt = self.temp_dir / "track.srt"
+        srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nOld text\n", encoding="utf-8")
+        cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=1",
+               "-f", "lavfi", "-i", "sine=frequency=440:duration=1"]
+        for _ in languages:
+            cmd += ["-i", str(srt)]
+        cmd += ["-map", "0:v", "-map", "1:a"]
+        for i, _ in enumerate(languages):
+            cmd += ["-map", f"{i + 2}:0"]
+        cmd += ["-c:v", "libx264", "-c:a", "aac", "-c:s", "srt"]
+        for i, lang in enumerate(languages):
+            cmd += [f"-metadata:s:s:{i}", f"language={lang}"]
+        subprocess.run(cmd + [str(path)], check=True)
+
+    @unittest.skipUnless(
+        check_ffmpeg_installed() and shutil.which("ffprobe"), "FFmpeg and ffprobe are required"
+    )
+    def test_real_mkv_with_an_eng_track_is_refused(self):
+        self.make_mkv_with_tracks(self.video, "fre", "eng")
+        code = self.run_main([str(self.video), "--language", "en"])
+        self.assertEqual(code, 3)
+        self.fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("en", 2, self.video) + "\n")
+
+    @unittest.skipUnless(
+        check_ffmpeg_installed() and shutil.which("ffprobe"), "FFmpeg and ffprobe are required"
+    )
+    def test_real_embed_overwrite_keeps_only_the_new_track(self):
+        self.make_mkv_with_tracks(self.video, "eng", "fre")
+        code = self.run_main([str(self.video), "--language", "en", "--embed", "--overwrite"], embed=False)
+        self.assertEqual(code, 0)
+        out = self.temp_dir / "a_subtitled.mkv"
+        streams = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=index:stream_tags",
+             "-of", "json", str(out)],
+            capture_output=True, text=True, check=True,
+        ).stdout)["streams"]
+        self.assertEqual([s["tags"].get("language") for s in streams], ["eng"])
+
+
 class TestCudaFallbackDuringTranscription(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="test_cuda_"))
