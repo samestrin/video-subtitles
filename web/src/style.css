@@ -66,3 +66,6 @@ button { cursor: pointer; margin-top: 0.75rem; }
 #player fieldset { border: 1px solid var(--line); border-radius: 4px; margin-top: 0.75rem; }
 #player fieldset label { margin-top: 0.25rem; }
 #captions-reason { color: var(--muted); margin: 0.25rem 0 0; }
+#run button + button { margin-left: 0.5rem; }
+#downloads .download-list { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+#downloads .download-list button { margin: 0; }

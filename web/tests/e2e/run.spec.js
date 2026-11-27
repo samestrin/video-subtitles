@@ -1,0 +1,393 @@
+// The whole run in a real browser, against the route-mocked service: pick a
+// video, extract its sound, POST /v1/subtitles, play it captioned, download
+// SRT and VTT; and the ways a run ends early (service error, deadline, Cancel)
+// with nothing rendered and nothing overwritten by a late answer.
+import { readFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+import { loadFixture } from '../helpers/fixtures.js';
+import { mockService } from '../helpers/mock-service.js';
+import { bodiesWithVideo, recordSentBodies } from '../helpers/sent-bodies.js';
+import { parseSrt, parseVtt } from '../helpers/subtitles.js';
+
+const VIDEO = new URL('../fixtures/video/player-10s.webm', import.meta.url).pathname;
+const VIDEO_BYTES = readFileSync(VIDEO);
+const OK = loadFixture('fr-translated-en.json').body;
+
+const TIMEOUT = 'The service did not answer within 200 seconds, so the page stopped waiting. Please try again.';
+const STOPPED = 'Stopped waiting.';
+const READY = 'Subtitles ready.';
+
+const start = (page) => page.getByRole('button', { name: 'Make subtitles' });
+const cancel = (page) => page.getByRole('button', { name: 'Cancel' });
+const downloadButtons = (page) => page.locator('#downloads button');
+
+// Open the page with a credential and the languages chosen, but no video yet.
+async function openPage(page, { preset = 'demo', secret = 'demo-1', language = 'fr', translateTo = 'en' } = {}) {
+  await page.goto('/');
+  await expect(page.locator('#preset option')).toHaveCount(3);
+  await page.selectOption('#preset', preset);
+  if (secret) await page.fill('#secret', secret);
+  await page.selectOption('#language', language);
+  await page.selectOption('#translate-to', translateTo);
+  // Every text the live status shows, in order, so progress can be checked.
+  await page.evaluate(() => {
+    const status = document.getElementById('status');
+    window.__statusLog = [];
+    new MutationObserver(() => window.__statusLog.push(status.textContent)).observe(status, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+  });
+}
+
+async function chooseVideo(page, file = VIDEO) {
+  await page.setInputFiles('#video-file', file);
+  await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'ok');
+}
+
+// Pick a video under any name: a File built in the page, so the name reaches
+// the page exactly as given, control characters and all.
+async function chooseVideoNamed(page, name) {
+  await page.evaluate(async (name) => {
+    const bytes = await (await fetch('/tests/fixtures/video/player-10s.webm')).blob();
+    const input = document.getElementById('video-file');
+    const list = new DataTransfer();
+    list.items.add(new File([bytes], name, { type: 'video/webm' }));
+    input.files = list.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }, name);
+  await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'ok');
+}
+
+// Shorten the 200 s deadline for this page's run.
+function setDeadline(page, ms) {
+  return page.evaluate(async (ms) => {
+    const { run } = await import('/src/main.js');
+    run.deadlineMs = ms;
+  }, ms);
+}
+
+// Answer POST /v1/subtitles never, keeping the route so a test can answer late.
+async function holdSubtitles(page) {
+  const held = { route: null };
+  await page.route('**/v1/subtitles', (route) => {
+    held.route = route;
+  });
+  held.answerLate = async () => {
+    await held.route
+      .fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(OK) })
+      .catch(() => {}); // the page has aborted it; a late answer may not even land
+  };
+  return held;
+}
+
+function captions(page) {
+  return page.evaluate(() => {
+    const video = document.querySelector('#player video');
+    const tracks = [...video.textTracks];
+    return {
+      modes: tracks.map((t) => t.mode),
+      active: tracks.filter((t) => t.mode === 'showing').flatMap((t) => [...(t.activeCues ?? [])].map((c) => c.text)),
+    };
+  });
+}
+
+// Nothing of a result on the page: no captions, no downloads, ready for a new run.
+async function expectNoResult(page) {
+  await expect(downloadButtons(page)).toHaveCount(0);
+  await expect(page.getByRole('group', { name: 'Captions' })).toBeHidden();
+  expect(await page.evaluate(() => document.querySelector('#player video').textTracks.length)).toBe(0);
+  await expect(start(page)).toBeEnabled();
+  await expect(cancel(page)).toBeHidden();
+}
+
+test('the full path: sound extracted, sent with the credential, and the video plays captioned', async ({ page }) => {
+  const service = await mockService(page);
+  const sent = await recordSentBodies(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await expect(page.locator('#status')).toHaveAttribute('aria-live', 'polite');
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  await expect(cancel(page)).toBeHidden();
+
+  // Progress went through the live region, in order.
+  const log = await page.evaluate(() => window.__statusLog);
+  const first = (re) => log.findIndex((t) => re.test(t));
+  expect(first(/^Reading the sound track/)).toBeGreaterThanOrEqual(0);
+  expect(first(/^Compressing the sound track/)).toBeGreaterThan(first(/^Reading the sound track/));
+  expect(first(/^Waiting for the subtitles/)).toBeGreaterThan(first(/^Compressing the sound track/));
+  expect(log.at(-1)).toBe(READY);
+
+  // One POST, with the credential in its headers and FLAC (never video) in its body.
+  const posts = service.requests.filter((r) => r.method === 'POST');
+  expect(posts).toHaveLength(1);
+  expect(posts[0].path).toBe('/v1/subtitles');
+  expect(posts[0].headers['x-demo-code']).toBe('demo-1');
+  const fetched = sent.filter((s) => s.via === 'fetch' && s.url.endsWith('/v1/subtitles'));
+  expect(fetched).toHaveLength(1);
+  const body = fetched[0].body;
+  expect(body.includes(Buffer.from('audio=fLaC'))).toBe(true);
+  expect(body.includes(Buffer.from('language=fr'))).toBe(true);
+  expect(body.includes(Buffer.from('translate_to=en'))).toBe(true);
+  expect(await bodiesWithVideo(page, sent, VIDEO_BYTES)).toEqual([]);
+  expect(service.unexpected).toEqual([]);
+
+  // Captions on, in the original language, and the video plays.
+  await expect(page.getByRole('radio', { name: 'Original (French)' })).toBeChecked();
+  await expect(page.getByRole('radio', { name: 'Translated (English)' })).toBeEnabled();
+  await page.evaluate(() => {
+    const video = document.querySelector('#player video');
+    video.muted = true;
+    return video.play();
+  });
+  await expect.poll(() => page.evaluate(() => document.querySelector('#player video').currentTime)).toBeGreaterThan(0.3);
+  expect(await page.evaluate(() => document.querySelector('#player video').paused)).toBe(false);
+  await expect.poll(() => captions(page)).toEqual({ modes: ['showing', 'disabled'], active: [OK.cues[0].text] });
+});
+
+test('the four downloads open as valid SRT and VTT, named from the video', async ({ page }) => {
+  await mockService(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+
+  const expected = [
+    ['Download French SRT', 'player-10s.fr.srt', parseSrt, OK.cues],
+    ['Download French VTT', 'player-10s.fr.vtt', parseVtt, OK.cues],
+    ['Download English SRT', 'player-10s.en.srt', parseSrt, OK.translation.cues],
+    ['Download English VTT', 'player-10s.en.vtt', parseVtt, OK.translation.cues],
+  ];
+  await expect(downloadButtons(page)).toHaveText(expected.map(([label]) => label));
+  for (const [label, name, parse, cues] of expected) {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: label }).click()]);
+    expect(download.suggestedFilename()).toBe(name);
+    const text = readFileSync(await download.path(), 'utf8');
+    expect(parse(text)).toEqual(cues);
+  }
+});
+
+test('without a translation only the original downloads are offered', async ({ page }) => {
+  await mockService(page, { subtitles: 'fr-original-only.json' });
+  await openPage(page, { translateTo: '' });
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  await expect(downloadButtons(page)).toHaveText(['Download French SRT', 'Download French VTT']);
+  await expect(page.getByRole('radio', { name: 'Translated' })).toBeDisabled();
+});
+
+for (const [what, name, base] of [
+  ['../ in it', '../../etc/passwd.webm', 'passwd'],
+  ['control characters in it', 'bad\u0000na\u0007me\n\r‮.webm', 'badname'],
+  ['both and characters a file system refuses', '..\\..\\a:b\u0001*?/c<d>|.webm', 'c_d__'],
+]) {
+  test(`a video name with ${what} is sanitised in the download names`, async ({ page }) => {
+    await mockService(page);
+    await openPage(page);
+    await chooseVideoNamed(page, name);
+    // The page really saw the hostile name.
+    expect(await page.evaluate(() => document.getElementById('video-file').files[0].name)).toBe(name);
+    await start(page).click();
+    await expect(page.locator('#status')).toHaveText(READY);
+    for (const [label, file] of [
+      ['Download French SRT', `${base}.fr.srt`],
+      ['Download English VTT', `${base}.en.vtt`],
+    ]) {
+      const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: label }).click()]);
+      expect(download.suggestedFilename()).toBe(file);
+    }
+  });
+}
+
+test('a service error shows its plain text and nothing else', async ({ page }) => {
+  await mockService(page, { subtitles: 'error-stt-failed.json' });
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(loadFixture('error-stt-failed.json').body.message);
+  await expectNoResult(page);
+});
+
+test('an upstream body is never shown: a non-service error answer gets the fixed wording', async ({ page }) => {
+  await mockService(page);
+  const upstream = 'upstream gateway said: Invalid API key sk-live-123 for org-42';
+  await page.route('**/v1/subtitles', (route) =>
+    route.fulfill({ status: 502, contentType: 'text/html', body: `<html><body>${upstream}</body></html>` }),
+  );
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText('The service could not make the subtitles (error 502). Please try again.');
+  expect(await page.evaluate(() => document.body.innerText)).not.toContain('sk-live');
+  await expectNoResult(page);
+});
+
+test('a POST that never answers hits the (shortened) deadline; a late answer does not overwrite the page', async ({
+  page,
+}) => {
+  await mockService(page);
+  const held = await holdSubtitles(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await setDeadline(page, 500);
+  await start(page).click();
+  await expect.poll(() => held.route).not.toBeNull();
+  await expect(page.locator('#status')).toHaveText(TIMEOUT);
+  await expectNoResult(page);
+
+  await held.answerLate();
+  await page.waitForTimeout(500);
+  await expect(page.locator('#status')).toHaveText(TIMEOUT);
+  await expectNoResult(page);
+});
+
+test('Cancel stops waiting; a late answer does not overwrite the page', async ({ page }) => {
+  await mockService(page);
+  const held = await holdSubtitles(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect.poll(() => held.route).not.toBeNull();
+  await expect(start(page)).toBeDisabled();
+  await cancel(page).click();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expectNoResult(page);
+
+  await held.answerLate();
+  await page.waitForTimeout(500);
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expectNoResult(page);
+});
+
+test('Cancel while the sound is still being read sends nothing', async ({ page }) => {
+  const service = await mockService(page);
+  // Hold the FLAC encoder's files, so the run is stuck before any POST.
+  await page.route('**/vendor/libflac/**', () => {});
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(cancel(page)).toBeVisible();
+  await cancel(page).click();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expectNoResult(page);
+  await page.waitForTimeout(300);
+  expect(service.requests.filter((r) => r.method === 'POST')).toEqual([]);
+});
+
+test('with a short deadline a normal answer still completes, and the deadline never fires afterwards', async ({
+  page,
+}) => {
+  await mockService(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await setDeadline(page, 1500);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  await page.waitForTimeout(2000);
+  await expect(page.locator('#status')).toHaveText(READY);
+  await expect(downloadButtons(page)).toHaveCount(4);
+  await expect(page.getByRole('group', { name: 'Captions' })).toBeVisible();
+});
+
+test('a new run after a stopped one completes normally', async ({ page }) => {
+  await mockService(page);
+  const held = await holdSubtitles(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect.poll(() => held.route).not.toBeNull();
+  await cancel(page).click();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await page.unroute('**/v1/subtitles');
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  await held.answerLate();
+  await expect(downloadButtons(page)).toHaveCount(4);
+});
+
+test('choosing another video drops the old results', async ({ page }) => {
+  await mockService(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  await expect(downloadButtons(page)).toHaveCount(4);
+  await chooseVideo(page, new URL('../fixtures/audio/clip-10s.webm', import.meta.url).pathname);
+  await expectNoResult(page);
+});
+
+for (const [what, options, file, message] of [
+  ['with no video', {}, null, 'Choose a video first.'],
+  ['with no code or key', { secret: '' }, VIDEO, 'Enter a demo code or your own key first.'],
+  [
+    'over the demo-code cap',
+    {},
+    new URL('../fixtures/video/len-181.webm', import.meta.url).pathname,
+    'This video is 181 s long, over the 180 s limit for a demo code.',
+  ],
+]) {
+  test(`${what}, Make subtitles explains why and sends nothing`, async ({ page }) => {
+    const service = await mockService(page);
+    await openPage(page, options);
+    if (file) await page.setInputFiles('#video-file', file);
+    if (file) await expect(page.locator('#status')).toHaveAttribute('data-length-check', /ok|refused/);
+    await start(page).click();
+    await expect(page.locator('#status')).toHaveText(message);
+    await page.waitForTimeout(200);
+    expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
+    await expectNoResult(page);
+  });
+}
+
+test('a video whose decoded sound is over the cap is refused after extraction, and nothing is sent', async ({
+  page,
+}) => {
+  const service = await mockService(page);
+  // The container says 10 s, but the sound decodes to 181 s: the length the
+  // service would measure, so the page must refuse before sending.
+  await page.addInitScript(() => {
+    const length = 181 * 16000;
+    BaseAudioContext.prototype.decodeAudioData = async () => ({
+      numberOfChannels: 1,
+      length,
+      getChannelData: () => new Float32Array(length),
+    });
+  });
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText('This video is 181 s long, over the 180 s limit for a demo code.');
+  await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'refused');
+  await expectNoResult(page);
+  await page.waitForTimeout(200);
+  expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
+});
+
+test('pressed before the length is read, Make subtitles says so and decodes and sends nothing', async ({ page }) => {
+  const service = await mockService(page);
+  await openPage(page);
+  page.seen = [];
+  page.on('request', (r) => page.seen.push(r.url()));
+  // Choose the file and press in the same task, so the metadata cannot have arrived.
+  const shown = await page.evaluate(async () => {
+    const bytes = await (await fetch('/tests/fixtures/video/player-10s.webm')).blob();
+    const input = document.getElementById('video-file');
+    const list = new DataTransfer();
+    list.items.add(new File([bytes], 'clip.webm', { type: 'video/webm' }));
+    input.files = list.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('run-start').click();
+    return document.getElementById('status').textContent;
+  });
+  expect(shown).toBe('The length of the video is still being read. Try again in a moment.');
+  // The length check then lands as usual, and no run started.
+  await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'ok');
+  await expectNoResult(page);
+  expect((await page.evaluate(() => window.__statusLog)).filter((t) => /sound track|Waiting/.test(t))).toEqual([]);
+  await page.waitForTimeout(200);
+  expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
+  expect(page.seen.filter((u) => u.includes('/vendor/'))).toEqual([]);
+});

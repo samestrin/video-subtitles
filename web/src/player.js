@@ -38,7 +38,7 @@ const OPTIONS = [
 /**
  * Build the player inside `container`.
  *
- * @returns {{video: HTMLVideoElement, load(file: File|null): void,
+ * @returns {{video: HTMLVideoElement, load(file: File|null): void, clearCaptions(): void,
  *   setCaptions(response: object, options: {translateTo?: string}): void}}
  */
 export function createPlayer(container) {
@@ -128,6 +128,11 @@ export function createPlayer(container) {
       }
       videoUrl = URL.createObjectURL(file);
       video.src = videoUrl;
+    },
+
+    // Back to no captions, keeping the video (a new run is starting).
+    clearCaptions() {
+      dropCaptions();
     },
 
     // Captions from a POST /v1/subtitles answer; on in the original language.

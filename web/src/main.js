@@ -1,7 +1,7 @@
 // The page shell: preset dropdown, key panel, language selectors, the length
-// check and the player. Nothing here decodes audio or calls POST /v1/subtitles —
-// the run wiring is a later task, and it must go through keys.js
-// credentialHeaders, which returns null when there is no credential.
+// check, the player and the run. Nothing is decoded or sent until "Make
+// subtitles" is pressed; the run (src/run.js) takes its credential from
+// keys.js credentialHeaders, which returns null when there is no credential.
 import { LANGUAGES } from './languages.js';
 import {
   clearCredentials,
@@ -13,6 +13,7 @@ import {
 } from './keys.js';
 import { checkDuration } from './limits.js';
 import { createPlayer } from './player.js';
+import { createRun } from './run.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -25,7 +26,6 @@ const fileInput = byId('video-file');
 const lengthVideo = byId('length-video');
 const status = byId('status');
 
-// The run hands the service's answer to player.setCaptions.
 export const player = createPlayer(byId('player'));
 
 let presets = [];
@@ -130,6 +130,7 @@ clearButton.addEventListener('click', () => {
 
 fileInput.addEventListener('change', () => {
   const file = fileInput.files?.[0];
+  run.reset(); // a run for the old video must not caption the new one
   if (videoUrl) {
     URL.revokeObjectURL(videoUrl);
     videoUrl = null;
@@ -156,6 +157,21 @@ lengthVideo.addEventListener('error', () => {
   if (!fileInput.files?.length) return;
   lastDuration = NaN; // refused with the plain unreadable message
   recheckLength();
+});
+
+// The run hands the service's answer to player.setCaptions and the downloads.
+export const run = createRun({
+  container: byId('run'),
+  player,
+  setStatus,
+  getInput: () => ({
+    file: fileInput.files?.[0] ?? null,
+    duration: lastDuration,
+    credentialType: currentType(),
+    headers: credentialHeaders(state, presets),
+    language: byId('language').value,
+    translateTo: byId('translate-to').value,
+  }),
 });
 
 fillLanguages();

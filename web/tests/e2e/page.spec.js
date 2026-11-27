@@ -47,7 +47,7 @@ test('the language and translate-to selectors offer the service languages', asyn
   await expect(page.locator('#translate-to')).toHaveValue('en');
 });
 
-test('no POST /v1/subtitles is made, with or without credentials', async ({ page }) => {
+test('no POST /v1/subtitles is made before Make subtitles, with or without credentials', async ({ page }) => {
   const service = await mockService(page);
   await page.goto('/');
   await expect(page.locator('#preset option')).toHaveCount(3);
@@ -56,7 +56,7 @@ test('no POST /v1/subtitles is made, with or without credentials', async ({ page
   await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'ok');
   await page.selectOption('#language', 'fr');
   await page.selectOption('#translate-to', 'en');
-  // With credentials too: the run wiring is a later task; nothing may send.
+  // With credentials too: nothing is sent until "Make subtitles" is pressed.
   await page.selectOption('#preset', 'openai');
   await page.fill('#secret', PLANTED);
   await page.check('#remember');
