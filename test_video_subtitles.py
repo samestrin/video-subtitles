@@ -1582,7 +1582,8 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
                             offenders.append(f"{source.name}:{node.lineno}")
         self.assertEqual(offenders, [])
 
-    def make_mkv_with_tracks(self, path, *languages):
+    def make_video_with_tracks(self, path, *languages):
+        """A real 1 s video at path with one subtitle track per language: srt in MKV, mov_text in MP4."""
         srt = self.temp_dir / "track.srt"
         srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nOld text\n", encoding="utf-8")
         cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=1",
@@ -1592,7 +1593,7 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         cmd += ["-map", "0:v", "-map", "1:a"]
         for i, _ in enumerate(languages):
             cmd += ["-map", f"{i + 2}:0"]
-        cmd += ["-c:v", "libx264", "-c:a", "aac", "-c:s", "srt"]
+        cmd += ["-c:v", "libx264", "-c:a", "aac", "-c:s", video_subtitles.EMBED_SUBTITLE_CODECS[path.suffix]]
         for i, lang in enumerate(languages):
             cmd += [f"-metadata:s:s:{i}", f"language={lang}"]
         subprocess.run(cmd + [str(path)], check=True)
@@ -1601,7 +1602,7 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         check_ffmpeg_installed() and shutil.which("ffprobe"), "FFmpeg and ffprobe are required"
     )
     def test_real_mkv_with_an_eng_track_is_refused(self):
-        self.make_mkv_with_tracks(self.video, "fre", "eng")
+        self.make_video_with_tracks(self.video, "fre", "eng")
         code = self.run_main([str(self.video), "--language", "en"])
         self.assertEqual(code, 3)
         self.fake_transcribe.assert_not_called()
@@ -1611,7 +1612,7 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         check_ffmpeg_installed() and shutil.which("ffprobe"), "FFmpeg and ffprobe are required"
     )
     def test_real_embed_overwrite_keeps_only_the_new_track(self):
-        self.make_mkv_with_tracks(self.video, "eng", "fre")
+        self.make_video_with_tracks(self.video, "eng", "fre")
         code = self.run_main([str(self.video), "--language", "en", "--embed", "--overwrite"], embed=False)
         self.assertEqual(code, 0)
         out = self.temp_dir / "a_subtitled.mkv"
@@ -1621,6 +1622,33 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
             capture_output=True, text=True, check=True,
         ).stdout)["streams"]
         self.assertEqual([s["tags"].get("language") for s in streams], ["eng"])
+
+    @unittest.skipUnless(
+        check_ffmpeg_installed() and shutil.which("ffprobe"), "FFmpeg and ffprobe are required"
+    )
+    def test_real_mp4_with_a_mov_text_eng_track_is_refused(self):
+        self.video = self.temp_dir / "a.mp4"
+        self.make_video_with_tracks(self.video, "eng")
+        code = self.run_main([str(self.video), "--language", "en"])
+        self.assertEqual(code, 3)
+        self.fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("en", 1, self.video) + "\n")
+
+    @unittest.skipUnless(
+        check_ffmpeg_installed() and shutil.which("ffprobe"), "FFmpeg and ffprobe are required"
+    )
+    def test_real_mp4_embed_overwrite_keeps_only_the_new_track(self):
+        self.video = self.temp_dir / "a.mp4"
+        self.make_video_with_tracks(self.video, "eng")
+        code = self.run_main([str(self.video), "--language", "en", "--embed", "--overwrite"], embed=False)
+        self.assertEqual(code, 0)
+        out = self.temp_dir / "a_subtitled.mp4"
+        streams = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "stream=codec_name:stream_tags",
+             "-of", "json", str(out)],
+            capture_output=True, text=True, check=True,
+        ).stdout)["streams"]
+        self.assertEqual([(s["codec_name"], s["tags"].get("language")) for s in streams], [("mov_text", "eng")])
 
 
 class TestCudaFallbackDuringTranscription(unittest.TestCase):
