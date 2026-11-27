@@ -183,6 +183,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger("video_subtitles")
 
+# Exit codes: 0 success, 1 runtime failure, 2 usage error (argparse), and 3 when videos
+# were refused because their final subtitle files already exist (the sidecar guard in main).
+# A runtime failure in the same run takes precedence over 3.
+EXIT_SUBTITLES_EXIST = 3
+
 
 def load_env_file(path: Path = Path(__file__).resolve().parent / ".env") -> None:
     """
@@ -2171,6 +2176,34 @@ def _write_text_atomic(path: Path, content: str) -> None:
         raise
 
 
+def planned_subtitle_paths(
+    video_path: Path,
+    output_format: str = "srt",
+    output_dir: Optional[Path] = None,
+    lang_tag: Optional[str] = None,
+) -> dict[str, Path]:
+    """
+    The files export_subtitles would write for this video, without touching the disk.
+    Single source of the naming, so the existing-subtitles guard checks the real paths.
+    """
+    target_dir = output_dir if output_dir is not None else video_path.parent
+    base_name = video_path.stem + (f".{lang_tag}" if lang_tag else "")
+    paths: dict[str, Path] = {}
+    if output_format.lower() in ("srt", "both"):
+        paths["srt"] = target_dir / f"{base_name}.srt"
+    if output_format.lower() in ("vtt", "both"):
+        paths["vtt"] = target_dir / f"{base_name}.vtt"
+    return paths
+
+
+def existing_subtitles_message(lang: str, path: Path) -> str:
+    """The exact refusal line printed when a final subtitle file already exists (EST-9216)."""
+    return (
+        f'subtitles for "{lang}" already exist: {path} '
+        f"— use --overwrite to recreate subtitles in {lang}"
+    )
+
+
 def export_subtitles(
     result: TranscriptionResult,
     output_format: str = "srt",
@@ -2183,26 +2216,13 @@ def export_subtitles(
     """
     target_dir = output_dir if output_dir is not None else result.video_path.parent
     target_dir.mkdir(parents=True, exist_ok=True)
-    base_name = result.video_path.stem + (f".{lang_tag}" if lang_tag else "")
 
     exported_files: dict[str, Path] = {}
-
-    write_srt = output_format.lower() in ("srt", "both")
-    write_vtt = output_format.lower() in ("vtt", "both")
-
-    if write_srt:
-        srt_path = target_dir / f"{base_name}.srt"
-        srt_content = render_srt(result.cues)
-        _write_text_atomic(srt_path, srt_content)
-        exported_files["srt"] = srt_path
-        logger.info(f"Saved SRT: {srt_path}")
-
-    if write_vtt:
-        vtt_path = target_dir / f"{base_name}.vtt"
-        vtt_content = render_vtt(result.cues)
-        _write_text_atomic(vtt_path, vtt_content)
-        exported_files["vtt"] = vtt_path
-        logger.info(f"Saved VTT: {vtt_path}")
+    for fmt, path in planned_subtitle_paths(result.video_path, output_format, output_dir, lang_tag).items():
+        content = render_srt(result.cues) if fmt == "srt" else render_vtt(result.cues)
+        _write_text_atomic(path, content)
+        exported_files[fmt] = path
+        logger.info(f"Saved {fmt.upper()}: {path}")
 
     return exported_files
 
@@ -2952,7 +2972,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         default=False,
-        help="Reprocess videos whose requested outputs already exist (by default they are skipped).",
+        help="Reprocess videos whose requested outputs already exist (by default those videos are refused, exit code 3).",
     )
     parser.add_argument(
         "--language",
@@ -3216,9 +3236,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     output_tag = target_lang or args.sub_lang_tag
 
     def subtitle_paths(video_path: Path, tag: Optional[str]) -> dict[str, Path]:
-        target_dir = output_dir_for(video_path) or video_path.parent
-        stem = video_path.stem + (f".{tag}" if tag else "")
-        return {fmt: target_dir / f"{stem}.{fmt}" for fmt in subtitle_formats}
+        return planned_subtitle_paths(video_path, args.output_format, output_dir_for(video_path), tag)
 
     def planned_outputs(video_path: Path) -> Tuple[dict[str, Path], Optional[Path]]:
         target_dir = output_dir_for(video_path) or video_path.parent
@@ -3496,6 +3514,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     successful_count = 0
     skipped_count = 0
+    refused: List[Tuple[Path, List[Path]]] = []
+    # The guard names the language the user asked for, not the detected one
+    guard_lang = args.sub_lang_tag or args.language or "the spoken language"
     start_time = time.time()
 
     for idx, video_path in enumerate(video_files, start=1):
@@ -3508,6 +3529,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 continue
 
             sub_paths, embed_path = planned_outputs(video_path)
+            # Sidecar guard (EST-9216): a final subtitle file that already exists refuses the
+            # video unless --overwrite. In two-pass mode only the target files are final; an
+            # existing source file is still reused to resume a failed translation. With --embed
+            # an existing sidecar is reused as before, and --repair-only works on existing files.
+            if not args.overwrite and not args.embed:
+                existing = [path for path in sub_paths.values() if path in pre_existing]
+                if existing:
+                    for path in existing:
+                        print(existing_subtitles_message(guard_lang, path))
+                    refused.append((video_path, existing))
+                    continue
             # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
             missing_formats = [
                 fmt for fmt, path in sub_paths.items() if args.overwrite or path not in pre_existing
@@ -3565,9 +3597,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     logger.info(
         f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s)"
         + (f", skipped {skipped_count} already done" if skipped_count else "")
+        + (f", refused {len(refused)} with existing subtitles" if refused else "")
         + f" in {elapsed:.1f}s."
     )
-    return 0 if successful_count + skipped_count == len(video_files) else 1
+    if refused and args.input.is_dir():
+        # Batch mode: one summary listing every refused video and file
+        print(f"Refused {len(refused)} video(s) with existing subtitles (use --overwrite to recreate):")
+        for video_path, paths in refused:
+            for path in paths:
+                print(f"  {video_path}: {path}")
+    if successful_count + skipped_count + len(refused) != len(video_files):
+        return 1
+    return EXIT_SUBTITLES_EXIST if refused else 0
 
 
 if __name__ == "__main__":

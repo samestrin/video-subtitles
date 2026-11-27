@@ -3,6 +3,8 @@ test_video_subtitles.py - Unit and Integration Tests for video_subtitles.py
 Uses Python standard library unittest.
 """
 
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -779,6 +781,29 @@ class TestDiscoveryAndExport(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertIn("Hi", target.read_text(encoding="utf-8"))
 
+    def test_planned_subtitle_paths_match_export_naming(self):
+        for i, (fmt, tag, use_out_dir) in enumerate(
+            (fmt, tag, use_out_dir)
+            for fmt in ("srt", "vtt", "both")
+            for tag in (None, "en")
+            for use_out_dir in (False, True)
+        ):
+            with self.subTest(fmt=fmt, tag=tag, use_out_dir=use_out_dir):
+                case_dir = self.temp_dir / f"case{i}"
+                case_dir.mkdir()
+                video = case_dir / "video.mp4"
+                out_dir = case_dir / "out" if use_out_dir else None
+                result = video_subtitles.TranscriptionResult(
+                    video, "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["Hi"])]
+                )
+                planned = video_subtitles.planned_subtitle_paths(
+                    video, output_format=fmt, output_dir=out_dir, lang_tag=tag
+                )
+                # Planning touches nothing on disk
+                self.assertFalse(any(p.exists() for p in planned.values()))
+                saved = export_subtitles(result, output_format=fmt, output_dir=out_dir, lang_tag=tag)
+                self.assertEqual(planned, saved)
+
     def test_failed_write_keeps_existing_file(self):
         srt_path = self.temp_dir / "video.srt"
         srt_path.write_text("existing", encoding="utf-8")
@@ -1136,11 +1161,13 @@ class TestRerunsAndFailures(unittest.TestCase):
         )
 
     def run_main(self, argv, transcribe=None, embed=None):
+        self.stdout = io.StringIO()
         with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
                 mock.patch.object(
                     video_subtitles, "transcribe_video_file", side_effect=transcribe or self.fake_result
                 ) as fake_transcribe, \
-                mock.patch.object(video_subtitles, "embed_subtitles_into_container", side_effect=embed) as fake_embed:
+                mock.patch.object(video_subtitles, "embed_subtitles_into_container", side_effect=embed) as fake_embed, \
+                contextlib.redirect_stdout(self.stdout):
             code = main(argv)
         return code, fake_transcribe, fake_embed
 
@@ -1151,12 +1178,18 @@ class TestRerunsAndFailures(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(self.srt.exists(), "Subtitles must be kept when embedding fails")
 
-    def test_existing_outputs_are_skipped(self):
+    def test_existing_outputs_are_refused(self):
+        # EST-9216: the old silent skip is now an explicit refusal with exit code 3
         self.srt.write_text("hand edited", encoding="utf-8")
         code, fake_transcribe, _ = self.run_main([str(self.video)])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         fake_transcribe.assert_not_called()
         self.assertEqual(self.srt.read_text(encoding="utf-8"), "hand edited")
+        self.assertEqual(
+            self.stdout.getvalue(),
+            f'subtitles for "the spoken language" already exist: {self.srt} '
+            "— use --overwrite to recreate subtitles in the spoken language\n",
+        )
 
     def test_overwrite_reprocesses(self):
         self.srt.write_text("hand edited", encoding="utf-8")
@@ -1165,13 +1198,19 @@ class TestRerunsAndFailures(unittest.TestCase):
         fake_transcribe.assert_called_once()
         self.assertIn("New text", self.srt.read_text(encoding="utf-8"))
 
-    def test_partial_outputs_only_write_missing_files(self):
+    def test_partial_both_pair_is_refused(self):
+        # EST-9216: a partial srt+vtt pair counts as existing; the missing half is not written
         self.srt.write_text("hand edited", encoding="utf-8")
         code, fake_transcribe, _ = self.run_main([str(self.video), "--output-format", "both"])
-        self.assertEqual(code, 0)
-        fake_transcribe.assert_called_once()
-        self.assertTrue((self.temp_dir / "clip.vtt").exists())
+        self.assertEqual(code, 3)
+        fake_transcribe.assert_not_called()
+        self.assertFalse((self.temp_dir / "clip.vtt").exists())
         self.assertEqual(self.srt.read_text(encoding="utf-8"), "hand edited")
+        self.assertEqual(
+            self.stdout.getvalue(),
+            f'subtitles for "the spoken language" already exist: {self.srt} '
+            "— use --overwrite to recreate subtitles in the spoken language\n",
+        )
 
     def test_existing_embed_is_not_redone(self):
         (self.temp_dir / "clip_subtitled.mp4").write_text("existing", encoding="utf-8")
@@ -1195,6 +1234,144 @@ class TestRerunsAndFailures(unittest.TestCase):
         code, fake_transcribe, _ = self.run_main([str(self.temp_dir)])
         self.assertEqual(code, 0)
         self.assertEqual(fake_transcribe.call_count, 2)
+
+
+class TestExistingSubtitlesGuard(unittest.TestCase):
+    """EST-9216: refuse videos whose final subtitle files exist, keep the batch going, exit 3."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_guard_"))
+        self.videos = [self.temp_dir / name for name in ("a.mp4", "b.mp4", "c.mp4")]
+        for video in self.videos:
+            video.write_text("dummy", encoding="utf-8")
+        self.srt_a = self.temp_dir / "a.srt"
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(
+            video_path, "en", 1.0, 1.0, [SubtitleCue(1, 0.0, 1.0, ["New text"])]
+        )
+
+    def run_main(self, argv, transcribe=None, embed=None):
+        self.stdout = io.StringIO()
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(
+                    video_subtitles, "transcribe_video_file", side_effect=transcribe or self.fake_result
+                ) as fake_transcribe, \
+                mock.patch.object(video_subtitles, "embed_subtitles_into_container", side_effect=embed) as fake_embed, \
+                contextlib.redirect_stdout(self.stdout):
+            code = main(argv)
+        return code, fake_transcribe, fake_embed
+
+    def message(self, lang, path):
+        return f'subtitles for "{lang}" already exist: {path} — use --overwrite to recreate subtitles in {lang}'
+
+    def test_sub_lang_tag_names_the_language(self):
+        srt = self.temp_dir / "a.fr.srt"
+        srt.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main(
+            [str(self.videos[0]), "--sub-lang-tag", "fr", "--language", "es"]
+        )
+        self.assertEqual(code, 3)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("fr", srt) + "\n")
+
+    def test_language_names_the_language_without_a_tag(self):
+        self.srt_a.write_text("hand edited", encoding="utf-8")
+        code, _, _ = self.run_main([str(self.videos[0]), "--language", "es"])
+        self.assertEqual(code, 3)
+        self.assertEqual(self.stdout.getvalue(), self.message("es", self.srt_a) + "\n")
+
+    def test_both_existing_files_get_one_line_each(self):
+        vtt_a = self.temp_dir / "a.vtt"
+        self.srt_a.write_text("srt", encoding="utf-8")
+        vtt_a.write_text("vtt", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.videos[0]), "--output-format", "both"])
+        self.assertEqual(code, 3)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(
+            self.stdout.getvalue(),
+            self.message("the spoken language", self.srt_a) + "\n"
+            + self.message("the spoken language", vtt_a) + "\n",
+        )
+
+    def test_output_dir_is_where_the_guard_looks(self):
+        out_dir = self.temp_dir / "out"
+        out_dir.mkdir()
+        srt = out_dir / "a.srt"
+        srt.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.videos[0]), "-o", str(out_dir)])
+        self.assertEqual(code, 3)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("the spoken language", srt) + "\n")
+        self.assertFalse((self.temp_dir / "a.srt").exists())
+
+    def test_embed_reuses_existing_sidecar_instead_of_refusing(self):
+        self.srt_a.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, fake_embed = self.run_main(
+            [str(self.videos[0]), "--embed", "--language", "fr"]
+        )
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        self.assertEqual(fake_embed.call_args[1]["subtitle_path"], self.srt_a)
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_embed_partial_pair_writes_only_the_missing_half(self):
+        # With --embed the sidecars are not guarded: the missing vtt is written, the srt is kept
+        self.srt_a.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, fake_embed = self.run_main(
+            [str(self.videos[0]), "--embed", "--output-format", "both"]
+        )
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_called_once()
+        fake_embed.assert_called_once()
+        self.assertTrue((self.temp_dir / "a.vtt").exists())
+        self.assertEqual(self.srt_a.read_text(encoding="utf-8"), "hand edited")
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_existing_subtitled_video_keeps_the_quiet_skip(self):
+        self.srt_a.write_text("hand edited", encoding="utf-8")
+        (self.temp_dir / "a_subtitled.mp4").write_text("existing", encoding="utf-8")
+        code, fake_transcribe, fake_embed = self.run_main([str(self.videos[0]), "--embed"])
+        self.assertEqual(code, 0)
+        fake_transcribe.assert_not_called()
+        fake_embed.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_batch_processes_the_rest_and_summarizes_the_refused(self):
+        self.srt_a.write_text("hand edited", encoding="utf-8")
+        code, fake_transcribe, _ = self.run_main([str(self.temp_dir)])
+        self.assertEqual(code, 3)
+        self.assertEqual(fake_transcribe.call_count, 2)
+        self.assertTrue((self.temp_dir / "b.srt").exists())
+        self.assertTrue((self.temp_dir / "c.srt").exists())
+        self.assertEqual(self.srt_a.read_text(encoding="utf-8"), "hand edited")
+        self.assertEqual(
+            self.stdout.getvalue(),
+            self.message("the spoken language", self.srt_a) + "\n"
+            + "Refused 1 video(s) with existing subtitles (use --overwrite to recreate):\n"
+            + f"  {self.videos[0]}: {self.srt_a}\n",
+        )
+
+    def test_batch_with_nothing_existing_prints_nothing_new(self):
+        code, fake_transcribe, _ = self.run_main([str(self.temp_dir)])
+        self.assertEqual(code, 0)
+        self.assertEqual(fake_transcribe.call_count, 3)
+        self.assertEqual(self.stdout.getvalue(), "")
+
+    def test_runtime_failure_keeps_exit_code_1(self):
+        self.srt_a.write_text("hand edited", encoding="utf-8")
+
+        def failing(video_path, **kwargs):
+            if video_path.name == "b.mp4":
+                raise RuntimeError("boom")
+            return self.fake_result(video_path)
+
+        code, _, _ = self.run_main([str(self.temp_dir)], transcribe=failing)
+        self.assertEqual(code, 1)
+        self.assertIn(f"  {self.videos[0]}: {self.srt_a}", self.stdout.getvalue())
 
 
 class TestCudaFallbackDuringTranscription(unittest.TestCase):
@@ -1669,13 +1846,15 @@ class TestTwoPassMain(unittest.TestCase):
 
     def run_main(self, extra, transcribe=None, llm=None, llm_ok=True):
         argv = [str(self.video), "--translate-to", "en", "--llm-url", "http://llm", "--llm-model", "m", *extra]
+        self.stdout = io.StringIO()
         with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
                 mock.patch.object(video_subtitles, "check_llm_api", return_value=llm_ok), \
                 mock.patch.object(
                     video_subtitles, "transcribe_video_file", side_effect=transcribe or self.fake_result
                 ) as fake_transcribe, \
                 mock.patch.object(video_subtitles, "request_llm_json", side_effect=llm or echo_reply()) as fake_llm, \
-                mock.patch.object(video_subtitles, "embed_subtitles_into_container") as fake_embed:
+                mock.patch.object(video_subtitles, "embed_subtitles_into_container") as fake_embed, \
+                contextlib.redirect_stdout(self.stdout):
             code = main(argv)
         return code, fake_transcribe, fake_llm, fake_embed
 
@@ -1747,12 +1926,34 @@ class TestTwoPassMain(unittest.TestCase):
         self.assertEqual(code, 0)
         fake_transcribe.assert_called_once()
 
-    def test_existing_target_is_skipped(self):
-        (self.temp_dir / "clip.en.srt").write_text("done", encoding="utf-8")
+    def test_existing_target_is_refused(self):
+        # EST-9216: the target-language file is a final output, so it is guarded
+        target = self.temp_dir / "clip.en.srt"
+        target.write_text("done", encoding="utf-8")
         code, fake_transcribe, fake_llm, _ = self.run_main([])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         fake_transcribe.assert_not_called()
         fake_llm.assert_not_called()
+        self.assertEqual(target.read_text(encoding="utf-8"), "done")
+        self.assertEqual(
+            self.stdout.getvalue(),
+            f'subtitles for "the spoken language" already exist: {target} '
+            "— use --overwrite to recreate subtitles in the spoken language\n",
+        )
+
+    def test_existing_source_and_target_refuses_without_touching_either(self):
+        source = self.temp_dir / "clip.it.srt"
+        target = self.temp_dir / "clip.en.srt"
+        source.write_text(render_srt(self.source_cues), encoding="utf-8")
+        target.write_text("done", encoding="utf-8")
+        before = source.read_bytes()
+        code, fake_transcribe, fake_llm, _ = self.run_main(["--language", "it"])
+        self.assertEqual(code, 3)
+        fake_transcribe.assert_not_called()
+        fake_llm.assert_not_called()
+        self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(target.read_text(encoding="utf-8"), "done")
+        self.assertIn('subtitles for "it" already exist:', self.stdout.getvalue())
 
     def test_loop_gate_stops_translation(self):
         self.source_cues = make_cues(["Non sono stato io."] * video_subtitles.LOOP_GATE_MIN_RUN)

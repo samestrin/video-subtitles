@@ -6,6 +6,7 @@ and WAV files made with FFmpeg from silence or a tone. No show audio or text.
 """
 
 import contextlib
+import io
 from pathlib import Path
 import re
 import shutil
@@ -671,13 +672,24 @@ class TestRepairMain(unittest.TestCase):
         sent = [c["text"] for call in run.llm.call_args_list for c in call.kwargs["payload"]["cues"]]
         self.assertEqual(sent, [c.text for c in self.SOURCE])
 
-    def test_existing_pair_without_repair_only_is_skipped_as_before(self):
+    def test_existing_pair_without_repair_only_is_refused(self):
+        # EST-9216: the target file exists, so a normal run refuses it; --repair-only above still works
         self.write_pair()
         tgt_before = self.tgt.read_bytes()
-        run = self.run_main(["--language", "es"])
-        self.assertEqual(run.code, 0)
+        src_before = self.src.read_bytes()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            run = self.run_main(["--language", "es"])
+        self.assertEqual(run.code, 3)
         run.maker.assert_not_called()
+        run.transcribe.assert_not_called()
+        run.llm.assert_not_called()
         self.assertEqual(self.tgt.read_bytes(), tgt_before)
+        self.assertEqual(self.src.read_bytes(), src_before)
+        self.assertIn(
+            f'subtitles for "es" already exist: {self.tgt} — use --overwrite to recreate subtitles in es',
+            out.getvalue(),
+        )
 
     def test_reused_source_is_repaired_before_translation(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
