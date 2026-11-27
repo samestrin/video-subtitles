@@ -258,12 +258,14 @@ class TranscriptionResult:
         language_probability: float,
         duration: float,
         cues: List[SubtitleCue],
+        holes: Optional[List["CaptionHole"]] = None,
     ):
         self.video_path = video_path
         self.language = language
         self.language_probability = language_probability
         self.duration = duration
         self.cues = cues
+        self.holes = holes or []
 
 
 class PipelineResult:
@@ -279,12 +281,14 @@ class PipelineResult:
         duration: float,
         cues: List[SubtitleCue],
         stages: Dict[str, Dict[str, Any]],
+        holes: Optional[List["CaptionHole"]] = None,
     ):
         self.language = language
         self.language_probability = language_probability
         self.duration = duration
         self.cues = cues
         self.stages = stages
+        self.holes = holes or []
 
 
 # ----------------------------------------------------------------------
@@ -705,6 +709,65 @@ def _gap_segment_is_trusted(seg: Any) -> bool:
     return _safe_float(_seg_value(seg, "compression_ratio", 0.0), 0.0) <= 2.4
 
 
+def _transcribe_clip(
+    wav_path: Path,
+    start: float,
+    length: float,
+    model: Optional[WhisperModel] = None,
+    api_url: Optional[str] = None,
+    remote_model: str = "large-v3",
+    language: Optional[str] = None,
+    api_key: Optional[str] = None,
+    timeout: float = 600.0,
+    beam_size: Optional[int] = None,
+) -> List[dict]:
+    """
+    Cuts length seconds from start out of wav_path and transcribes that clip alone, with
+    the VAD filter off. Returns the segments Whisper trusts (see _gap_segment_is_trusted)
+    as dicts, with times on the full-file clock.
+    """
+    with tempfile.TemporaryDirectory(prefix="clip_") as tmp:
+        clip = Path(tmp) / "clip.wav"
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
+             "-i", str(wav_path), str(clip)],
+            check=True, capture_output=True,
+        )
+        if api_url:
+            resp = request_remote_inference(
+                api_url=api_url, wav_path=clip, model=remote_model, language=language,
+                temperature=0.0, vad_filter=False, word_timestamps=True,
+                timeout=timeout, api_key=api_key,
+            )
+            clip_segments = resp.get("segments") or []
+        else:
+            options: Dict[str, Any] = {"beam_size": beam_size} if beam_size else {}
+            gen, _ = model.transcribe(
+                str(clip), language=language, temperature=0.0,
+                vad_filter=False, word_timestamps=True, **options,
+            )
+            clip_segments = list(gen)
+    found: List[dict] = []
+    for seg in clip_segments:
+        if not _gap_segment_is_trusted(seg):
+            continue
+        words = []
+        for w in _seg_value(seg, "words") or []:
+            words.append({
+                "word": _seg_value(w, "word", ""),
+                "start": start + _safe_float(_seg_value(w, "start"), 0.0),
+                "end": start + _safe_float(_seg_value(w, "end"), 0.0),
+                "probability": _safe_float(_seg_value(w, "probability", 1.0), 1.0),
+            })
+        found.append({
+            "start": start + _safe_float(_seg_value(seg, "start"), 0.0),
+            "end": start + _safe_float(_seg_value(seg, "end"), 0.0),
+            "text": str(_seg_value(seg, "text", "")),
+            "words": words or None,
+        })
+    return found
+
+
 def fill_transcript_gaps(
     wav_path: Path,
     segments: Sequence[Any],
@@ -729,46 +792,12 @@ def fill_transcript_gaps(
     if not gaps:
         return added
     logger.info(f"Filling {len(gaps)} gap(s) of {min_gap:g}s+ with no subtitles...")
-    with tempfile.TemporaryDirectory(prefix="gapfill_") as tmp:
-        clip = Path(tmp) / "gap.wav"
-        for gap_start, gap_end in gaps:
-            start = max(0.0, gap_start - pad)
-            length = min(duration, gap_end + pad) - start
-            subprocess.run(
-                ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-                 "-i", str(wav_path), str(clip)],
-                check=True, capture_output=True,
-            )
-            if api_url:
-                resp = request_remote_inference(
-                    api_url=api_url, wav_path=clip, model=remote_model, language=language,
-                    temperature=0.0, vad_filter=False, word_timestamps=True,
-                    timeout=timeout, api_key=api_key,
-                )
-                clip_segments = resp.get("segments") or []
-            else:
-                gen, _ = model.transcribe(
-                    str(clip), language=language, temperature=0.0,
-                    vad_filter=False, word_timestamps=True,
-                )
-                clip_segments = list(gen)
-            for seg in clip_segments:
-                if not _gap_segment_is_trusted(seg):
-                    continue
-                words = []
-                for w in _seg_value(seg, "words") or []:
-                    words.append({
-                        "word": _seg_value(w, "word", ""),
-                        "start": start + _safe_float(_seg_value(w, "start"), 0.0),
-                        "end": start + _safe_float(_seg_value(w, "end"), 0.0),
-                        "probability": _safe_float(_seg_value(w, "probability", 1.0), 1.0),
-                    })
-                added.append({
-                    "start": start + _safe_float(_seg_value(seg, "start"), 0.0),
-                    "end": start + _safe_float(_seg_value(seg, "end"), 0.0),
-                    "text": str(_seg_value(seg, "text", "")),
-                    "words": words or None,
-                })
+    for gap_start, gap_end in gaps:
+        start = max(0.0, gap_start - pad)
+        added.extend(_transcribe_clip(
+            wav_path, start, min(duration, gap_end + pad) - start, model=model, api_url=api_url,
+            remote_model=remote_model, language=language, api_key=api_key, timeout=timeout,
+        ))
     # Three or more identical lines in a row is Whisper repeating itself over noise
     norm = [re.sub(r"\W+", "", s["text"]).lower() for s in added]
     kept = [
@@ -877,6 +906,312 @@ def chunk_segment_text_into_cues(
         curr_start = curr_end
 
     return cues
+
+
+# ----------------------------------------------------------------------
+# Caption Hole Repair (EST-8834)
+# ----------------------------------------------------------------------
+
+# Speech with no caption shorter than this is not a hole (--min-hole)
+HOLE_MIN_SECONDS = 1.5
+# Any stretch with no caption this long is a hole, whatever the voice detector says (--min-gap)
+LONG_GAP_SECONDS = 20.0
+# A cue that ends this close before uncaptioned speech "ended early"
+HOLE_EARLY_END_SLACK = 0.3
+# A cue that ended early is lengthened to at most this many seconds in all
+HOLE_MAX_CUE_SECONDS = 10.0
+# Audio kept on each side of a hole when it is transcribed again
+HOLE_SLICE_PAD = 0.5
+# Long gaps are transcribed in windows of at most this many seconds, so a loop stays short
+LONG_GAP_WINDOW = 30.0
+# Beam for the local model on a hole (the main pass defaults to 5): recall over speed
+HOLE_BEAM_SIZE = 8
+# Space left between a cue and the next one, as in extend_short_cues
+CUE_GAP = 0.08
+# Recovered cues shorter than this after fitting between their neighbours are dropped
+HOLE_MIN_CUE_SECONDS = 0.3
+
+_HOLE_KINDS = {"no_cue": "no caption", "ended_early": "caption ended early", "long_gap": "long gap"}
+_HOLE_STATUSES = {
+    "found": "not repaired",
+    "extended": "cue extended",
+    "repaired": "transcribed again",
+    "empty": "still empty",
+    "failed": "transcription failed",
+}
+
+
+class CaptionHole:
+    """
+    A stretch with no caption. kind is 'no_cue' or 'ended_early' (speech the voice detector
+    found) or 'long_gap' (min_gap seconds or more with no caption). status is set by
+    repair_caption_holes; cues holds the cues it added.
+    """
+
+    def __init__(self, start: float, end: float, kind: str, speech: bool = True):
+        self.start = start
+        self.end = end
+        self.kind = kind
+        self.speech = speech
+        self.status = "found"
+        self.cue: Optional[SubtitleCue] = None
+        self.cues: List[SubtitleCue] = []
+
+    @property
+    def lyrics(self) -> bool:
+        """Text recovered from a long gap, or from sound the voice detector did not call speech, is sung."""
+        return self.kind == "long_gap" or not self.speech
+
+    def __repr__(self) -> str:
+        return f"<CaptionHole {self.kind} {self.start:.2f}->{self.end:.2f} {self.status}>"
+
+
+def is_lyrics(text: str) -> bool:
+    return any(marker in text for marker in LYRICS_MARKERS)
+
+
+def strip_lyrics(text: str) -> str:
+    for marker in LYRICS_MARKERS:
+        text = text.replace(marker, " ")
+    return " ".join(text.split())
+
+
+def mark_lyrics(lines: Sequence[str]) -> List[str]:
+    """Wraps cue lines in note marks (♪ … ♪), so the viewer sees they are sung."""
+    lines = list(lines)
+    if not lines or is_lyrics(" ".join(lines)):
+        return lines
+    if len(lines) == 1:
+        return [f"♪ {lines[0]} ♪"]
+    return [f"♪ {lines[0]}", *lines[1:-1], f"{lines[-1]} ♪"]
+
+
+def _uncovered(start: float, end: float, cues: Sequence[SubtitleCue]) -> List[Tuple[float, float]]:
+    """The parts of start-end that no cue covers. cues must be sorted by start."""
+    pieces = []
+    pos = start
+    for cue in cues:
+        if cue.end <= pos:
+            continue
+        if cue.start >= end:
+            break
+        if cue.start > pos:
+            pieces.append((pos, cue.start))
+        pos = cue.end
+        if pos >= end:
+            break
+    if pos < end:
+        pieces.append((pos, end))
+    return pieces
+
+
+def find_caption_holes(
+    cues: Sequence[SubtitleCue],
+    speech_regions: Optional[Sequence[Tuple[float, float]]],
+    duration: float,
+    min_hole: float = HOLE_MIN_SECONDS,
+    min_gap: float = LONG_GAP_SECONDS,
+    slack: float = HOLE_EARLY_END_SLACK,
+) -> List[CaptionHole]:
+    """
+    Finds speech no cue covers (at least min_hole seconds), and every stretch of min_gap seconds
+    or more with no cue. Speech that starts within slack seconds of a cue's end is 'ended_early'
+    (hole.cue is that cue); other speech is 'no_cue'. Speech inside a long gap is left to the gap.
+    """
+    ordered = sorted(cues, key=lambda c: c.start)
+    gaps = [CaptionHole(a, b, "long_gap") for a, b in _uncovered(0.0, duration, ordered) if b - a >= min_gap]
+    holes = []
+    for r_start, r_end in speech_regions or []:
+        for a, b in _uncovered(r_start, r_end, ordered):
+            if b - a < min_hole or any(a < g.end and b > g.start for g in gaps):
+                continue
+            before = [c for c in ordered if a - slack <= c.end <= a]
+            hole = CaptionHole(a, b, "ended_early" if before else "no_cue")
+            if before:
+                hole.cue = max(before, key=lambda c: c.end)
+            holes.append(hole)
+    return sorted(holes + gaps, key=lambda h: h.start)
+
+
+def _hole_cues(
+    hole: CaptionHole,
+    segments: Sequence[dict],
+    prev_cue: Optional[SubtitleCue],
+    next_cue: Optional[SubtitleCue],
+    language: Optional[str],
+    max_line_len: int,
+    max_lines: int,
+) -> List[SubtitleCue]:
+    """
+    Turns the segments heard in a hole into cues that fit between its neighbours. Drops text
+    that repeats a neighbour (heard again in the padding), runs of 3+ identical cues (a loop),
+    and, for dialogue, cues the language check puts in another language. Lyrics are kept in
+    any language and marked.
+    """
+    low = prev_cue.end + CUE_GAP if prev_cue else 0.0
+    high = next_cue.start - CUE_GAP if next_cue else float("inf")
+    neighbours = {_cue_source_text(c).lower() for c in (prev_cue, next_cue) if c is not None}
+    # Room for the note marks: '♪ ' and ' ♪' on a one-line cue
+    width = max_line_len - 4 if hole.lyrics else max_line_len
+    found: List[SubtitleCue] = []
+    for seg in segments:
+        for new in chunk_segment_text_into_cues(
+            _safe_float(seg.get("start"), 0.0), _safe_float(seg.get("end"), 0.0), str(seg.get("text") or ""),
+            max_line_len=width, max_lines=max_lines,
+        ):
+            new.start, new.end = max(new.start, low), min(new.end, high)
+            if new.end - new.start < HOLE_MIN_CUE_SECONDS or _cue_source_text(new).lower() in neighbours:
+                continue
+            if found and new.start < found[-1].end:
+                if _cue_source_text(found[-1]) == _cue_source_text(new):
+                    continue  # overlapping windows heard the same words
+                found[-1].end = max(found[-1].start, new.start)
+            found.append(new)
+    looped = {i for begin, end, _ in detect_repeated_cue_runs(found) for i in range(begin, end + 1)}
+    found = [c for i, c in enumerate(found) if i not in looped]
+    if hole.lyrics:
+        for new in found:
+            new.lines = mark_lyrics(new.lines)
+        return found
+    return [c for c in found if not detect_language_drift([c], language).off_language]
+
+
+def repair_caption_holes(
+    cues: Sequence[SubtitleCue],
+    duration: float,
+    speech_regions: Optional[Sequence[Tuple[float, float]]],
+    transcribe_slice: Any,
+    language: Optional[str] = None,
+    min_hole: float = HOLE_MIN_SECONDS,
+    min_gap: float = LONG_GAP_SECONDS,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+) -> Tuple[List[SubtitleCue], List[CaptionHole]]:
+    """
+    Finds and repairs caption holes. A cue that ended early is lengthened to the end of the
+    speech (never into the next cue, never past HOLE_MAX_CUE_SECONDS), with no model call.
+    Every other hole is transcribed again with transcribe_slice(start, end), which returns
+    segment dicts on the full-file clock; long gaps go in windows of LONG_GAP_WINDOW seconds.
+    Returns the cues (sorted, renumbered; the input cue objects are kept, so callers can tell
+    old cues from new) and the holes with their status.
+    """
+    ordered = sorted(cues, key=lambda c: c.start)
+    # Lengthen cues first, so the rest of a sentence is not taken for a long gap
+    extended = [h for h in find_caption_holes(ordered, speech_regions, duration, min_hole, float("inf"))
+                if h.kind == "ended_early"]
+    for hole in extended:
+        cue = hole.cue
+        later = [c.start for c in ordered if c.start > cue.start]
+        limit = min(hole.end, cue.start + HOLE_MAX_CUE_SECONDS, (min(later) - CUE_GAP) if later else float("inf"))
+        if limit > cue.end + 0.01:
+            cue.end = limit
+            hole.status = "extended"
+    # A cue already at the start of its hole could not grow; its speech is handled below
+    extended = [h for h in extended if h.status == "extended"]
+
+    others = []
+    for hole in find_caption_holes(ordered, speech_regions, duration, min_hole, min_gap):
+        if hole.kind == "ended_early":
+            if hole.cue.end - hole.cue.start < HOLE_MAX_CUE_SECONDS - 0.01:
+                continue  # the rest is shorter than the gap to the next cue
+            # Speech goes on past the longest a cue may last: transcribe the rest as its own hole
+            hole.kind, hole.cue = "no_cue", None
+        others.append(hole)
+    added: List[SubtitleCue] = []
+    for hole in others:
+        if hole.kind == "long_gap":
+            count = max(1, math.ceil((hole.end - hole.start) / LONG_GAP_WINDOW))
+            step = (hole.end - hole.start) / count
+            windows = [(hole.start + i * step, hole.start + (i + 1) * step) for i in range(count)]
+        else:
+            windows = [(hole.start, hole.end)]
+        segments: List[dict] = []
+        try:
+            for a, b in windows:
+                segments.extend(transcribe_slice(max(0.0, a - HOLE_SLICE_PAD), min(duration, b + HOLE_SLICE_PAD)))
+        except Exception as e:
+            logger.warning(f"Could not transcribe the hole at {format_timestamp(hole.start)}: {e}")
+            hole.status = "failed"
+            continue
+        prev_cue = next((c for c in reversed(ordered) if c.start < hole.start), None)
+        next_cue = next((c for c in ordered if c.start >= hole.end), None)
+        hole.cues = _hole_cues(hole, segments, prev_cue, next_cue, language, max_line_len, max_lines)
+        hole.status = "repaired" if hole.cues else "empty"
+        added.extend(hole.cues)
+
+    result = sorted(ordered + added, key=lambda c: c.start)
+    for index, cue in enumerate(result, start=1):
+        cue.index = index
+    return result, sorted(extended + others, key=lambda h: h.start)
+
+
+def make_slice_transcriber(
+    wav_path: Path,
+    model: Optional[WhisperModel] = None,
+    api_url: Optional[str] = None,
+    remote_model: str = "large-v3",
+    language: Optional[str] = None,
+    api_key: Optional[str] = None,
+    timeout: float = 600.0,
+) -> Any:
+    """
+    Returns transcribe_slice(start, end) for repair_caption_holes: that part of wav_path,
+    transcribed alone with the language forced, the VAD filter off and, on the local model,
+    a beam of HOLE_BEAM_SIZE.
+    """
+    if model is None and not api_url:
+        raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
+
+    def transcribe_slice(start: float, end: float) -> List[dict]:
+        return _transcribe_clip(
+            wav_path, start, end - start, model=model, api_url=api_url, remote_model=remote_model,
+            language=language, api_key=api_key, timeout=timeout, beam_size=HOLE_BEAM_SIZE,
+        )
+
+    return transcribe_slice
+
+
+def _wav_duration(wav_path: Path) -> float:
+    import wave
+
+    with wave.open(str(wav_path), "rb") as wf:
+        return wf.getnframes() / float(wf.getframerate())
+
+
+def log_holes(holes: Sequence[CaptionHole], source_name: str) -> None:
+    """Logs each hole with its time, kind and result. Empty long gaps (silence, instrumental) are not listed."""
+    for hole in holes:
+        if hole.kind == "long_gap" and hole.status == "empty":
+            continue
+        logger.info(
+            f"Caption hole {format_timestamp(hole.start)} - {format_timestamp(hole.end)} in '{source_name}': "
+            f"{_HOLE_KINDS[hole.kind]}, {_HOLE_STATUSES[hole.status]}"
+            + (f" ({len(hole.cues)} cue(s) added)." if hole.cues else ".")
+        )
+    fixed = sum(1 for h in holes if h.status in ("extended", "repaired"))
+    left = len(hole_report_lines(holes))
+    if fixed or left:
+        logger.info(f"Hole repair for '{source_name}': {fixed} repaired, {left} still empty.")
+
+
+def hole_report_lines(holes: Sequence[CaptionHole]) -> List[str]:
+    """One line for each speech hole that is still empty, for the sidecar report."""
+    return [
+        f"{format_timestamp(h.start)} --> {format_timestamp(h.end)}  {_HOLE_KINDS[h.kind]}, {_HOLE_STATUSES[h.status]}"
+        for h in holes
+        if h.kind != "long_gap" and h.status in ("empty", "failed")
+    ]
+
+
+def write_hole_report(path: Path, holes: Sequence[CaptionHole]) -> None:
+    """Writes the still-empty holes to path, or removes an old report when there are none."""
+    lines = hole_report_lines(holes)
+    if not lines:
+        path.unlink(missing_ok=True)
+        return
+    header = "# Speech with no caption after hole repair (start --> end, kind, result)\n"
+    _write_text_atomic(path, header + "\n".join(lines) + "\n")
+    logger.info(f"Saved hole report: {path}")
 
 
 # ----------------------------------------------------------------------
@@ -1154,6 +1489,9 @@ def transcribe_video_file(
     fill_gaps: bool = False,
     fill_gaps_url: Optional[str] = None,
     fill_gaps_model: str = "large-v3",
+    repair_holes: bool = False,
+    min_hole: float = HOLE_MIN_SECONDS,
+    min_gap: float = LONG_GAP_SECONDS,
 ) -> TranscriptionResult:
     """
     Extracts audio from video_path and performs Whisper transcription or translation,
@@ -1185,6 +1523,9 @@ def transcribe_video_file(
             fill_gaps=fill_gaps,
             fill_gaps_url=fill_gaps_url,
             fill_gaps_model=fill_gaps_model,
+            repair_holes=repair_holes,
+            min_hole=min_hole,
+            min_gap=min_gap,
             source_name=video_path.name,
         )
 
@@ -1194,6 +1535,7 @@ def transcribe_video_file(
         language_probability=result.language_probability,
         duration=result.duration,
         cues=result.cues,
+        holes=result.holes,
     )
 
 
@@ -1219,6 +1561,9 @@ def build_cues(
     fill_gaps: bool = False,
     fill_gaps_url: Optional[str] = None,
     fill_gaps_model: str = "large-v3",
+    repair_holes: bool = False,
+    min_hole: float = HOLE_MIN_SECONDS,
+    min_gap: float = LONG_GAP_SECONDS,
     source_name: Optional[str] = None,
 ) -> PipelineResult:
     """
@@ -1231,6 +1576,8 @@ def build_cues(
     service's original compressed upload, which stays under the provider's size
     limit); it is sent as stt_content_type, or a type guessed from its name.
     source_name only labels log lines and the progress bar.
+    repair_holes finds speech with no caption and long uncaptioned stretches, and transcribes
+    them again (repair_caption_holes), with the --fill-gaps server when one is given.
     """
     if model is None and not api_url:
         raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
@@ -1509,6 +1856,31 @@ def build_cues(
         "seconds": round(time.perf_counter() - clock, 3),
     }
 
+    holes: List[CaptionHole] = []
+    if repair_holes and task == "transcribe" and duration > 0:
+        clock = time.perf_counter()
+        cues_before = len(all_cues)
+        slice_lang = language or (detected_lang if detected_lang != "und" else None)
+        slice_url = fill_gaps_url or api_url
+        try:
+            transcribe_slice = make_slice_transcriber(
+                wav_path, model=None if slice_url else model, api_url=slice_url,
+                remote_model=fill_gaps_model if fill_gaps_url else remote_model,
+                language=slice_lang, api_key=api_key, timeout=api_timeout,
+            )
+            all_cues, holes = repair_caption_holes(
+                all_cues, duration, speech_regions, transcribe_slice, language=slice_lang,
+                min_hole=min_hole, min_gap=min_gap, max_line_len=max_line_len, max_lines=max_lines,
+            )
+            log_holes(holes, source_name)
+        except Exception as e:
+            logger.warning(f"Hole repair failed, keeping the cues without it: {e}")
+        stages["hole_repair"] = {
+            "holes": len(holes),
+            "cues_added": len(all_cues) - cues_before,
+            "seconds": round(time.perf_counter() - clock, 3),
+        }
+
     # A run of identical cues means the model latched onto a phrase (common in
     # translate mode over silence) and repeated it; flag it for re-transcription
     clock = time.perf_counter()
@@ -1538,6 +1910,7 @@ def build_cues(
         duration=duration,
         cues=all_cues,
         stages=stages,
+        holes=holes,
     )
 
 
@@ -1988,6 +2361,77 @@ def wrap_translated_text(text: str, max_line_len: int = 42, max_lines: int = 2) 
     return textwrap.wrap(" ".join(words), width=max_line_len)
 
 
+def in_language(text: str, code: str, detector_lang: str, min_chars: int = LANG_CHECK_MIN_CHARS) -> bool:
+    """
+    True when the offline detector built for detector_lang (the source language, which also knows
+    LANG_CHECK_CANDIDATES) puts text in language code. Text with fewer than min_chars letters is
+    never in a language here, because the detector guesses wrong on short lines.
+    """
+    text = strip_lyrics(text)
+    known = _detector_languages()
+    detector_code = {"no": "nb"}.get(detector_lang, detector_lang)
+    if sum(ch.isalpha() for ch in text) < min_chars or detector_code not in known or code not in known:
+        return False
+    found = _language_detector(detector_code).detect_language_of(text)
+    return found is not None and found.iso_code_639_1.name.lower() == code
+
+
+def _keeps_source_text(text: str, source_lang: str, target_lang: str) -> bool:
+    """Lyrics with no words, or already in the target language, are not sent to translation."""
+    return is_lyrics(text) and (not strip_lyrics(text) or in_language(text, target_lang, source_lang))
+
+
+def _translated_lines(source: SubtitleCue, text: str, max_line_len: int, max_lines: int) -> List[str]:
+    """Wraps a translation; a lyrics cue keeps its note marks."""
+    if not is_lyrics(source.text):
+        return wrap_translated_text(text, max_line_len, max_lines)
+    return mark_lyrics(wrap_translated_text(text, max_line_len - 4, max_lines))
+
+
+def translate_new_cues(
+    cues: Sequence[SubtitleCue],
+    existing: Sequence[Optional[List[str]]],
+    source_lang: str,
+    target_lang: str,
+    llm_url: str,
+    llm_model: str,
+    llm_api_key: Optional[str] = None,
+    timeout: float = 600.0,
+    max_line_len: int = 42,
+    max_lines: int = 2,
+) -> List[List[str]]:
+    """
+    Translates only the cues whose existing translation is None, and returns the lines for every
+    cue (the existing ones untouched). Each run of new cues is one request, with up to
+    TRANSLATION_CONTEXT_CUES earlier cues and their translations as context. Lyrics keep their
+    note marks; lyrics already in the target language are copied, not sent.
+    """
+    out: List[Optional[List[str]]] = list(existing)
+    llm_options = dict(llm_url=llm_url, model=llm_model, api_key=llm_api_key, timeout=timeout)
+    system_prompt = _translation_prompt(source_lang, target_lang, max_line_len * max_lines)
+    runs: List[List[int]] = []
+    for i, cue in enumerate(cues):
+        if out[i] is not None:
+            continue
+        if _keeps_source_text(cue.text, source_lang, target_lang):
+            out[i] = list(cue.lines)
+        elif runs and runs[-1][-1] == i - 1:
+            runs[-1].append(i)
+        else:
+            runs.append([i])
+    for run in runs:
+        context = [
+            (_cue_source_text(cues[j]), " ".join(out[j]))
+            for j in range(max(0, run[0] - TRANSLATION_CONTEXT_CUES), run[0])
+            if out[j]
+        ]
+        batch = [(n, strip_lyrics(_cue_source_text(cues[i]))) for n, i in enumerate(run, start=1)]
+        logger.info(f"Translating {len(run)} new cue(s) from {format_timestamp(cues[run[0]].start)}...")
+        for i, text in zip(run, translate_batch(batch, context, llm_options, system_prompt)):
+            out[i] = _translated_lines(cues[i], text, max_line_len, max_lines)
+    return [lines or [] for lines in out]
+
+
 def translate_cues(
     cues: Sequence[SubtitleCue],
     source_lang: str,
@@ -2013,7 +2457,9 @@ def translate_cues(
     llm_options = dict(llm_url=llm_url, model=llm_model, api_key=llm_api_key, timeout=timeout)
     system_prompt = _translation_prompt(source_lang, target_lang, max_chars)
     sources = [_cue_source_text(cue) for cue in cues]
-    items = [(i + 1, text) for i, text in enumerate(sources) if text]
+    # Lyrics go without their note marks, which come back on in _translated_lines
+    kept = {i + 1 for i, text in enumerate(sources) if _keeps_source_text(text, source_lang, target_lang)}
+    items = [(i + 1, strip_lyrics(text)) for i, text in enumerate(sources) if text and i + 1 not in kept]
     translations: dict[int, str] = {}
 
     total_batches = math.ceil(len(items) / TRANSLATION_BATCH_SIZE) if items else 0
@@ -2062,7 +2508,9 @@ def translate_cues(
             cue.index,
             cue.start,
             cue.end,
-            wrap_translated_text(translations[i], max_line_len, max_lines) if i in translations else [],
+            list(cue.lines) if i in kept
+            else _translated_lines(cue, translations[i], max_line_len, max_lines) if i in translations
+            else [],
         )
         for i, cue in enumerate(cues, start=1)
     ]
@@ -2434,6 +2882,36 @@ def build_parser() -> argparse.ArgumentParser:
              "translation stops.",
     )
     parser.add_argument(
+        "--skip-hole-repair",
+        action="store_true",
+        default=False,
+        help="Do not look for speech with no caption. By default, speech the voice detector finds with "
+             "no caption is transcribed again (a caption that ended too early is lengthened instead), "
+             "and so is every long stretch with no caption; text found in a long stretch is marked as "
+             "lyrics (with note signs). Holes still empty are listed in '<subtitle name>.holes.txt'.",
+    )
+    parser.add_argument(
+        "--min-hole",
+        type=float,
+        default=HOLE_MIN_SECONDS,
+        help="Shortest stretch of speech with no caption, in seconds, that counts as a hole.",
+    )
+    parser.add_argument(
+        "--min-gap",
+        type=float,
+        default=LONG_GAP_SECONDS,
+        help="Shortest stretch with no caption at all, in seconds, that is transcribed again whatever "
+             "the voice detector says (songs: singing is often not detected as speech).",
+    )
+    parser.add_argument(
+        "--repair-only",
+        action="store_true",
+        default=False,
+        help="Two-pass mode: repair the caption holes in an existing source and translated pair "
+             "(needs --language) without transcribing or translating the whole file again. Only "
+             "the new cues are translated; every other translated cue is kept as it is.",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -2462,6 +2940,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error(f"--api-timeout must be greater than 0 (got {args.api_timeout}).")
     if not 0.0 <= args.lang_check_threshold <= 1.0:
         parser.error(f"--lang-check-threshold must be between 0 and 1 (got {args.lang_check_threshold}).")
+    for name, value in (("--min-hole", args.min_hole), ("--min-gap", args.min_gap)):
+        if not value > 0:
+            parser.error(f"{name} must be greater than 0 (got {value}).")
+    if args.repair_only:
+        if not args.translate_to or not args.language:
+            parser.error("--repair-only works on an existing pair: it needs --translate-to and --language.")
+        if args.overwrite or args.skip_hole_repair or args.embed:
+            parser.error("--repair-only cannot be combined with --overwrite, --skip-hole-repair or --embed.")
 
     target_lang: Optional[str] = None
     source_lang_arg = normalize_language_code(args.language) if args.language else None
@@ -2606,6 +3092,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             fill_gaps=args.fill_gaps,
             fill_gaps_url=args.fill_gaps_url,
             fill_gaps_model=args.fill_gaps_model,
+            repair_holes=not args.skip_hole_repair,
+            min_hole=args.min_hole,
+            min_gap=args.min_gap,
         )
         try:
             return transcribe_video_file(model=model, **options)
@@ -2626,6 +3115,74 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             model, active_device, _ = load_whisper_model(model_size=model_size, device="cpu")
             return transcribe_video_file(model=model, **options)
 
+    def report_holes(video_path: Path, tag: Optional[str], holes: Sequence[CaptionHole]) -> None:
+        """Writes the sidecar report of still-empty holes next to the subtitles it describes."""
+        if args.skip_hole_repair:
+            return
+        path = next(iter(subtitle_paths(video_path, tag).values()))
+        write_hole_report(path.with_name(f"{path.stem}.holes.txt"), holes)
+
+    def repair_existing(
+        video_path: Path, cues: List[SubtitleCue], language: str
+    ) -> Tuple[List[SubtitleCue], List[CaptionHole]]:
+        """Repairs the holes in cues read from a file, with the video's audio and the main run's backend."""
+        slice_url = args.fill_gaps_url or args.api_url
+        with extract_audio_track(video_path, timeout=args.api_timeout) as wav_path:
+            regions = None if args.no_vad else detect_speech_regions(wav_path)
+            transcribe_slice = make_slice_transcriber(
+                wav_path, model=None if slice_url else model, api_url=slice_url,
+                remote_model=args.fill_gaps_model if args.fill_gaps_url else model_size,
+                language=language, api_key=args.api_key, timeout=args.api_timeout,
+            )
+            repaired, holes = repair_caption_holes(
+                cues, _wav_duration(wav_path), regions, transcribe_slice, language=language,
+                min_hole=args.min_hole, min_gap=args.min_gap,
+                max_line_len=args.max_line_len, max_lines=args.max_lines,
+            )
+        log_holes(holes, video_path.name)
+        return repaired, holes
+
+    def write_cues(video_path: Path, tag: str, cues: List[SubtitleCue]) -> None:
+        result = TranscriptionResult(video_path, tag, 1.0, 0.0, cues)
+        for fmt in subtitle_formats:
+            export_subtitles(result=result, output_format=fmt, output_dir=output_dir_for(video_path), lang_tag=tag)
+
+    def repair_pair(video_path: Path) -> None:
+        """--repair-only: repairs the source file's holes and translates only the new cues into the target file."""
+        source_paths = list(subtitle_paths(video_path, source_lang_arg).values())
+        target_paths = list(subtitle_paths(video_path, target_lang).values())
+        missing = [p.name for p in source_paths + target_paths if not p.exists()]
+        if missing:
+            raise RuntimeError(
+                f"--repair-only needs the existing source and translated subtitles; missing {', '.join(missing)}."
+            )
+        source = parse_subtitle_file(source_paths[0])
+        target = parse_subtitle_file(target_paths[0])
+        if len(source) != len(target) or any(
+            abs(s.start - t.start) > 0.002 or abs(s.end - t.end) > 0.002 for s, t in zip(source, target)
+        ):
+            raise RuntimeError(
+                f"'{source_paths[0].name}' and '{target_paths[0].name}' do not have the same timecodes, so "
+                "new cues cannot be merged by time. Use --overwrite to make both files again."
+            )
+        old = {id(cue): i for i, cue in enumerate(source)}
+        repaired, holes = repair_existing(video_path, source, source_lang_arg)
+        report_holes(video_path, source_lang_arg, holes)
+        if not any(h.status in ("extended", "repaired") for h in holes):
+            logger.info(f"No caption holes repaired in '{video_path.name}'. The subtitle files are unchanged.")
+            return
+        # Existing translations keep their text; an extended cue takes its new end from the source
+        lines = translate_new_cues(
+            repaired,
+            [target[old[id(cue)]].lines if id(cue) in old else None for cue in repaired],
+            source_lang_arg, target_lang,
+            llm_url=args.llm_url, llm_model=args.llm_model, llm_api_key=args.llm_api_key,
+            timeout=args.api_timeout, max_line_len=args.max_line_len, max_lines=args.max_lines,
+        )
+        translated = [SubtitleCue(cue.index, cue.start, cue.end, text) for cue, text in zip(repaired, lines)]
+        write_cues(video_path, source_lang_arg, repaired)
+        write_cues(video_path, target_lang, translated)
+
     def translate_video(video_path: Path, missing_formats: Sequence[str]) -> None:
         """Two-pass mode: source-language cues (reused or transcribed), loop and language gates, then LLM translation."""
         source_cues: Optional[List[SubtitleCue]] = None
@@ -2637,11 +3194,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if existing:
                 logger.info(f"Reusing source subtitles '{existing[0].name}' (use --overwrite to transcribe again).")
                 source_cues = parse_subtitle_file(existing[0])
-                # Files from older runs may predate the minimum display time. Apply it and write the
-                # source back, so the source and target files keep the same timecodes.
-                before = [cue.end for cue in source_cues]
+                # Files from older runs may predate the minimum display time and hole repair. Apply
+                # both and write the source back, so the source and target files keep the same timecodes.
+                before = [(cue.start, cue.end, cue.text) for cue in source_cues]
                 extend_short_cues(source_cues)
-                if [cue.end for cue in source_cues] != before:
+                if not args.skip_hole_repair:
+                    try:
+                        source_cues, holes = repair_existing(video_path, source_cues, source_lang)
+                        report_holes(video_path, source_lang, holes)
+                    except Exception as e:
+                        logger.warning(f"Hole repair failed, translating the subtitles as they are: {e}")
+                if [(cue.start, cue.end, cue.text) for cue in source_cues] != before:
                     reused = TranscriptionResult(video_path, source_lang, 1.0, 0.0, source_cues)
                     for fmt, path in subtitle_paths(video_path, source_lang).items():
                         if path in pre_existing:
@@ -2651,7 +3214,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                                 output_dir=output_dir_for(video_path),
                                 lang_tag=source_lang,
                             )
-                    logger.info(f"Applied the minimum display time to '{existing[0].name}'.")
+                    logger.info(f"Updated '{existing[0].name}' (minimum display time, caption holes).")
         if source_cues is None:
             result = transcribe(video_path)
             source_lang, source_cues, duration = result.language, result.cues, result.duration
@@ -2663,6 +3226,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         output_dir=output_dir_for(video_path),
                         lang_tag=source_lang,
                     )
+            report_holes(video_path, source_lang, result.holes)
         if source_lang == target_lang:
             logger.info(f"Source language is already '{target_lang}'. No translation needed.")
             return
@@ -2719,6 +3283,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         action_name = "Translating" if args.task == "translate" else "Transcribing"
         logger.info(f"\n[{idx}/{len(video_files)}] {action_name} '{video_path.name}'...")
         try:
+            if args.repair_only:
+                repair_pair(video_path)
+                successful_count += 1
+                continue
+
             sub_paths, embed_path = planned_outputs(video_path)
             # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
             missing_formats = [
@@ -2747,6 +3316,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         output_dir=output_dir_for(video_path),
                         lang_tag=args.sub_lang_tag,
                     )
+                report_holes(video_path, args.sub_lang_tag, result.holes)
                 sub_language = result.language
             else:
                 logger.info(f"Reusing existing subtitle file(s) for '{video_path.name}'.")

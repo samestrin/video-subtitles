@@ -97,6 +97,8 @@ usage: video_subtitles.py [-h]
                           [--llm-api-key LLM_API_KEY]
                           [--skip-lang-check]
                           [--lang-check-threshold LANG_CHECK_THRESHOLD]
+                          [--skip-hole-repair] [--min-hole MIN_HOLE]
+                          [--min-gap MIN_GAP] [--repair-only]
                           [--verbose]
                           input
 ```
@@ -122,6 +124,10 @@ usage: video_subtitles.py [-h]
 | `--llm-api-key` | Bearer token for the chat API | `$VIDEO_SUBTITLES_LLM_API_KEY` |
 | `--skip-lang-check` | Two-pass mode: turn off the [language check](#language-check) on the source subtitles | `False` (check on) |
 | `--lang-check-threshold` | Two-pass mode: the share (0-1) of scored source cues in another language above which translation stops | `0.1` |
+| `--skip-hole-repair` | Turn off [hole repair](#repairing-caption-holes): speech with no caption is not looked for | `False` (repair on) |
+| `--min-hole` | Shortest stretch of speech with no caption, in seconds, that counts as a hole | `1.5` |
+| `--min-gap` | Shortest stretch with no caption at all, in seconds, that is transcribed again whatever the voice detector says | `20` |
+| `--repair-only` | Two-pass mode: repair the holes in an existing `<name>.<source>.srt` and `<name>.<target>.srt` pair without transcribing or translating the whole file again. Needs `--language`. | `False` |
 | `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
 | `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
 | `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
@@ -192,6 +198,33 @@ Parakeet picks the language for each chunk of audio and cannot be forced to one 
 - If the detector does not know the expected language, a warning is logged and the file is translated.
 
 `--lang-check-threshold 0.2` raises the limit to 20%. `--skip-lang-check` turns the check off. The first check in a run loads the detector's models (about 0.6 GB of memory, a few seconds).
+
+#### Repairing caption holes
+
+Speech-to-text sometimes drops a line, and the timing rules can end a caption while the voice goes on. Hole repair is on by default for `--task transcribe` and for two-pass mode. After the timing rules, before translation:
+
+- **Caption ended too early.** When the voice detector finds speech with no caption, starting within 0.3 s of a caption's end, that caption is lengthened to the end of the speech. It never runs into the next caption and never lasts more than 10 s; speech that goes on past 10 s is transcribed again as a hole of its own (below). Lengthening calls no model.
+- **No caption at all.** Other speech with no caption (at least `--min-hole` seconds, default 1.5) is cut out with 0.5 s on each side and transcribed again on its own: the source language forced, the voice filter off and, on a local model, a beam of 8. It uses the `--fill-gaps-url` server when you set one, otherwise the same backend as the main run. Lines Whisper rates as noise, lines that repeat 3 or more times (a loop), and dialogue lines the [language check](#language-check) puts in another language are dropped.
+- **Long gaps.** Singing is often not detected as speech. So every stretch of `--min-gap` seconds (default 20) with no caption is transcribed again in windows of up to 30 s, whatever the voice detector says. Silence and music with no words come back empty and stay uncaptioned.
+- **Lyrics.** Text found in a long gap is marked as a song: `♪ … ♪`. Dialogue found by the voice detector is not marked. Lyrics are kept in any language. In two-pass mode, lyrics already in the target language (at least 20 letters, checked offline) are copied as they are; other lyrics are translated and keep their marks.
+
+The run log lists each hole with its time, its kind and the result. Speech holes that are still empty are written to `<subtitle name>.holes.txt` next to the subtitles (for example `video.es.holes.txt`), so you can jump to them; the file is removed when a later run leaves no holes. `--skip-hole-repair` turns all of this off.
+
+**Repairing an episode you already translated.** `--repair-only` works on an existing pair, without transcribing or translating the whole file again:
+
+```bash
+python video_subtitles.py /path/to/show/ \
+  --api-url http://gpu-server:8000 \
+  --language es \
+  --translate-to en \
+  --llm-url http://litellm:4000 \
+  --llm-model your-model-name \
+  --repair-only
+```
+
+It reads `<name>.es.srt` and `<name>.en.srt`, repairs the holes in the Spanish file with the video's audio, sends only the new cues to the LLM (with the 5 cues before each as context), and adds them to the English file by time. Every other English cue keeps its text and timing; a lengthened Spanish cue gives its new end time to the English cue. Both files are written back with the same timecodes. If either file is missing, or the two files do not have the same timecodes, the video fails with a clear message and nothing is written. Without `--repair-only`, a video whose files all exist is still skipped, so a daily run over a folder does not re-check finished episodes.
+
+When only `<name>.<source>.srt` exists (for example after a failed translation), it is repaired before it is translated.
 
 ### 3b. Local French to English Translation (CPU or Local CUDA)
 Translate locally without any remote network server:
