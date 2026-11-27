@@ -15,6 +15,7 @@ import {
 import { precheckDuration } from './limits.js';
 import { createPlayer } from './player.js';
 import { createRun } from './run.js';
+import { SAMPLES, loadSample } from './samples.js';
 import { createSteps } from './steps.js';
 
 const byId = (id) => document.getElementById(id);
@@ -27,6 +28,8 @@ const clearButton = byId('clear');
 const fileInput = byId('video-file');
 const lengthVideo = byId('length-video');
 const status = byId('status');
+const sampleSelect = byId('sample');
+const trySampleButton = byId('try-sample');
 
 export const player = createPlayer(byId('player'));
 
@@ -150,6 +153,23 @@ fileInput.addEventListener('change', () => {
   lengthVideo.src = videoUrl;
 });
 
+// A sample goes into the file input as if picked, so the change handler
+// above, the length check and the run treat it exactly like a picked file.
+trySampleButton.addEventListener('click', async () => {
+  trySampleButton.disabled = true;
+  try {
+    const file = await loadSample(SAMPLES[sampleSelect.selectedIndex]);
+    const list = new DataTransfer();
+    list.items.add(file);
+    fileInput.files = list.files;
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+  } catch {
+    setStatus('The sample could not be loaded. Please try again.');
+  } finally {
+    trySampleButton.disabled = false;
+  }
+});
+
 lengthVideo.addEventListener('loadedmetadata', () => {
   lastDuration = lengthVideo.duration;
   recheckLength();
@@ -179,6 +199,7 @@ export const run = createRun({
 });
 
 fillLanguages();
+for (const sample of SAMPLES) sampleSelect.append(new Option(sample.label, sample.file));
 // Restore the saved credential through properties, never attributes.
 secretInput.value = state.secret;
 rememberTick.checked = state.remember;

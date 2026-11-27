@@ -17,6 +17,11 @@
       <h2>Video</h2>
       <label for="video-file">Choose a video</label>
       <input type="file" id="video-file" accept="video/*">
+
+      <!-- Or one of the clips in samples/ (see samples/LICENSES.md). -->
+      <label for="sample">Sample</label>
+      <select id="sample"></select>
+      <button type="button" id="try-sample">Try a sample</button>
       <!-- Metadata only: the length check reads this element's duration.
            The player mounts its own <video> in #player. -->
       <video id="length-video" hidden preload="metadata" aria-hidden="true" tabindex="-1"></video>
