@@ -20,7 +20,7 @@ jobs:
     # Pinned, not ubuntu-latest: `latest` moved to Ubuntu 26.04, which has no
     # Python 3.9 build in the setup-python manifest (CI run 45542250859 failed
     # with "The version '3.9' ... was not found for Ubuntu 26.04").
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, gauntlet]
     strategy:
       fail-fast: false
       matrix:
@@ -48,7 +48,12 @@ jobs:
     # against web/ served as static files, the service answered from
     # web/tests/fixtures/subtitles/ (service/tests/test_web_fixtures.py keeps
     # those in step with the API on the Python legs above).
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, gauntlet]
+    # One Playwright run at a time on gauntlet: its web server uses a fixed port (4173),
+    # so a push run and a pull_request run on the same host would collide.
+    concurrency:
+      group: video-subtitles-web-e2e
+      cancel-in-progress: false
     defaults:
       run:
         working-directory: web
@@ -69,7 +74,7 @@ jobs:
         run: npm run test:e2e
 
   actionlint:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, gauntlet]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: actionlint (pinned release, checksum-verified)
@@ -83,7 +88,7 @@ jobs:
           ./actionlint -color
 
   build:
-    runs-on: ubuntu-24.04
+    runs-on: [self-hosted, gauntlet]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0

@@ -109,15 +109,14 @@ class TestCiWorkflow(unittest.TestCase):
         # Real CI failure (run 45542250859, job test (3.9)): ubuntu-latest moved
         # to Ubuntu 26.04 and setup-python has no Python 3.9 build for it:
         # "The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04."
-        # Pin the runner release so a moving `latest` label cannot break the matrix.
+        # Pin the runner so a moving `latest` label cannot break the matrix. This repo is
+        # private, so every job runs on the the CI runner host self-hosted runner (Ubuntu 24.04),
+        # never on a GitHub-hosted label (owner rule, 2026-11-27).
         for name, job in self.workflow["jobs"].items():
-            runs_on = str(job.get("runs-on", ""))
-            self.assertNotIn("-latest", runs_on, f"job {name} uses a moving runner label")
-            self.assertRegex(
-                runs_on,
-                r"^ubuntu-\d{2}\.\d{2}$",
-                f"job {name} must pin a specific Ubuntu release (e.g. ubuntu-24.04)",
-            )
+            runs_on = job.get("runs-on", "")
+            self.assertNotIn("-latest", str(runs_on), f"job {name} uses a moving runner label")
+            self.assertEqual(runs_on, ["self-hosted", "gauntlet"],
+                             f"job {name} must run on the gauntlet self-hosted runner")
 
     def test_permissions_contents_read(self):
         self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
@@ -208,8 +207,8 @@ class TestWebJob(unittest.TestCase):
             raise AssertionError("ci.yml has no `web` job")
         cls.runs = [step["run"] for step in cls.job["steps"] if "run" in step]
 
-    def test_runs_on_ubuntu_24_04(self):
-        self.assertEqual(self.job["runs-on"], "ubuntu-24.04")
+    def test_runs_on_gauntlet(self):
+        self.assertEqual(self.job["runs-on"], ["self-hosted", "gauntlet"])
 
     def test_setup_node_pinned_to_a_sha_with_npm_cache(self):
         (node,) = [s for s in self.job["steps"] if s.get("uses", "").startswith("actions/setup-node@")]
@@ -291,11 +290,8 @@ class TestReleaseWorkflow(unittest.TestCase):
 
     def test_runners_are_pinned_not_latest(self):
         for name, job in self.workflow["jobs"].items():
-            self.assertRegex(
-                str(job.get("runs-on", "")),
-                r"^ubuntu-\d{2}\.\d{2}$",
-                f"job {name} must pin a specific Ubuntu release",
-            )
+            self.assertEqual(job.get("runs-on", ""), ["self-hosted", "gauntlet"],
+                             f"job {name} must run on the gauntlet self-hosted runner")
 
     def test_release_attaches_both_files(self):
         runs = "\n".join(run_texts(self.workflow))
