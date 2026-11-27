@@ -18,7 +18,7 @@
       <label for="video-file">Choose a video</label>
       <input type="file" id="video-file" accept="video/*">
       <!-- Metadata only: the length check reads this element's duration.
-           The player (a later task) mounts its own <video> in #player. -->
+           The player mounts its own <video> in #player. -->
       <video id="length-video" hidden preload="metadata" aria-hidden="true" tabindex="-1"></video>
     </section>
 
@@ -49,8 +49,9 @@
 
     <p id="status" role="status" aria-live="polite"></p>
 
-    <!-- Mount points for the player, the run controls and the step view. -->
+    <!-- src/player.js mounts the video and the caption switch here. -->
     <section id="player" aria-label="Player"></section>
+    <!-- Mount points for the run controls and the step view. -->
     <section id="run" aria-label="Run"></section>
     <section id="steps" aria-label="Steps"></section>
   </main>

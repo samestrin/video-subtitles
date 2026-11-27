@@ -1,5 +1,5 @@
-// The page shell: preset dropdown, key panel, language selectors and the
-// length check. Nothing here decodes audio or calls POST /v1/subtitles —
+// The page shell: preset dropdown, key panel, language selectors, the length
+// check and the player. Nothing here decodes audio or calls POST /v1/subtitles —
 // the run wiring is a later task, and it must go through keys.js
 // credentialHeaders, which returns null when there is no credential.
 import { LANGUAGES } from './languages.js';
@@ -12,6 +12,7 @@ import {
   saveCredentials,
 } from './keys.js';
 import { checkDuration } from './limits.js';
+import { createPlayer } from './player.js';
 
 const byId = (id) => document.getElementById(id);
 
@@ -23,6 +24,9 @@ const clearButton = byId('clear');
 const fileInput = byId('video-file');
 const lengthVideo = byId('length-video');
 const status = byId('status');
+
+// The run hands the service's answer to player.setCaptions.
+export const player = createPlayer(byId('player'));
 
 let presets = [];
 let state = loadCredentials(sessionStorage, localStorage);
@@ -130,6 +134,7 @@ fileInput.addEventListener('change', () => {
     URL.revokeObjectURL(videoUrl);
     videoUrl = null;
   }
+  player.load(file ?? null);
   if (!file) {
     lastDuration = null;
     lengthVideo.removeAttribute('src');

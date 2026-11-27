@@ -62,3 +62,7 @@ button { cursor: pointer; margin-top: 0.75rem; }
     transition: none !important;
   }
 }
+#player video { display: block; width: 100%; max-height: 60vh; background: #000; }
+#player fieldset { border: 1px solid var(--line); border-radius: 4px; margin-top: 0.75rem; }
+#player fieldset label { margin-top: 0.25rem; }
+#captions-reason { color: var(--muted); margin: 0.25rem 0 0; }
