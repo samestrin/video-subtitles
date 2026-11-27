@@ -53,6 +53,38 @@ The script reads `.env` from its own folder. Variables already set in your shell
 
 ---
 
+## Web demo
+
+`web/` contains a browser-based demo for choosing a local video, generating subtitles, and playing the video with captions switched off, in the original language, or translated. It can also download SRT and WebVTT files for each available language, show a short summary of the processing steps, and run either of the bundled sample clips.
+
+**Your video stays in your browser. Only the audio track is sent to make the subtitles, and it is deleted when the job ends.** The page decodes the audio to 16 kHz mono and compresses it as FLAC in the browser, using Web Audio with an ffmpeg.wasm fallback. It checks the duration before decoding, or once the sound is decoded when the browser reports no finite length, and always before sending: up to **180 seconds with a demo code** or **900 seconds with a visitor key**.
+
+### Run locally
+
+Node 22 or newer is required. From the repository root:
+
+```bash
+cd web
+npm ci --include=dev
+npm run serve
+```
+
+Open <http://127.0.0.1:4173>. Set `PORT` to use a different port. This command serves only the static page; a real subtitle run also needs the [Subtitle API Service](#subtitle-api-service-optional) and its `/v1/` routes available from the page's origin. The browser tests use a mock service instead.
+
+### Test
+
+Run these commands from `web/` after the installation above:
+
+```bash
+npx playwright install chromium firefox
+npm run test:unit   # Vitest logic tests
+npm run test:e2e    # Playwright on Chromium and Firefox
+```
+
+The browser tests serve `web/` locally and answer `/v1/` requests from recorded responses in `web/tests/fixtures/subtitles/`; they never call a real service. `web/tests/e2e/a11y.spec.js` checks for serious or critical axe violations in idle, running, and result states and checks keyboard access to the visible controls. The two public-domain clips in `web/samples/` are documented with their licences and source URLs in `web/samples/LICENSES.md`.
+
+---
+
 ## Subtitle API Service (Optional)
 
 The repo also ships the HTTP service the web page uses: audio in, cues and SRT/VTT out for the original and a translated language. It stores nothing and takes the provider key or demo code from the request headers.
@@ -411,21 +443,7 @@ To test translation against a live chat API, set `VIDEO_SUBTITLES_TEST_LLM_URL` 
 
 ### Run the Web Tests
 
-The web page lives in `web/` and has its own Node toolchain (Node 22 or newer):
-
-```bash
-cd web
-npm ci --include=dev
-npx playwright install chromium firefox
-npm run test:unit   # Vitest
-npm run test:e2e    # Playwright on Chromium and Firefox
-```
-
-The browser tests never call a real service: `web/tests/helpers/mock-service.js` answers `/v1/` from the recorded answers in `web/tests/fixtures/subtitles/`, and `service/tests/test_web_fixtures.py` fails when one of them no longer matches the API or is missing from `manifest.json`.
-
-`web/tests/e2e/a11y.spec.js` runs axe (`@axe-core/playwright`) on the page idle, while a run waits for the service, and with the result shown, and fails on any serious or critical violation; it also checks that Tab alone reaches every control the page shows in each of those states.
-
-The page's "Try a sample" clips are in `web/samples/`. Only public-domain or CC0 clips go there, each listed in `web/samples/LICENSES.md` with its licence and source URL; `web/tests/unit/samples.test.js` fails on any file that is not.
+See [Web demo](#web-demo) for local setup and the web test commands. The recorded service responses are also checked by `service/tests/test_web_fixtures.py`, which fails if one no longer matches the API or is missing from `manifest.json`. `web/tests/unit/samples.test.js` fails when a sample clip is missing its licence or source URL.
 
 ---
 
