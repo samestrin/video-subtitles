@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Web length check: a video whose `<video>` metadata reports its length as Infinity (some playable WebM files, such as browser recordings, do until fully read) is no longer refused as unreadable. When the file is within the 250,000,000-byte source limit, the page says the length will be checked once the sound is read, and the decoded length is then held to the 180 s or 900 s cap before anything is sent. A zero, negative or NaN length is still refused (EST-9052).
+- Web page: Cancel now stops the audio extraction too, not only the request (EST-9051). The run hands `extractAudio` its abort signal (`extractAudio(file, {signal})`), which terminates the FLAC worker and the ffmpeg.wasm instance at once and drops Web Audio's decode, whose one step cannot be stopped; "Make subtitles" stays off until that decode ends, so two extractions of a large file never run at once. The translated download buttons now take their language from the same place as the player (the answer's translation, else the language asked for) and read "Translated SRT" rather than "undefined SRT" when neither is known; a language code such as `constructor` no longer breaks the labels; a download's Blob URL is kept for 10 s after the click instead of being revoked at once; and the timeout message takes its seconds from the deadline constant.
 
 ## [0.2.0] - 2026-11-25
 

@@ -7,7 +7,9 @@
 // A run can end three ways before its answer: the service errors, it does not
 // answer within 200 s, or the visitor presses Cancel. In each the request is
 // aborted, and every step checks it still belongs to the current run, so a
-// late answer never lands on a page that has moved on.
+// late answer never lands on a page that has moved on. Cancel also stops the
+// extraction; the one part of it that cannot be stopped (Web Audio's decode)
+// keeps Make subtitles off until it ends, so two never run at once.
 import { AudioError, extractAudio } from './audio.js';
 import { downloadsFor, saveFile } from './download.js';
 import { checkDuration, precheckDuration } from './limits.js';
@@ -23,7 +25,7 @@ export const MESSAGES = {
   waiting: 'Waiting for the subtitles…',
   ready: 'Subtitles ready.',
   stopped: 'Stopped waiting.',
-  timeout: 'The service did not answer within 200 seconds, so the page stopped waiting. Please try again.',
+  timeout: `The service did not answer within ${DEADLINE_MS / 1000} seconds, so the page stopped waiting. Please try again.`,
   unreachable: 'The service could not be reached. Check your connection and try again.',
   badAnswer: 'The service sent an answer the page could not read. Please try again.',
   failed: (status) => `The service could not make the subtitles (error ${status}). Please try again.`,
@@ -188,12 +190,14 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
   // current belongs to a run that was stopped, and does nothing.
   let current = 0;
   let cancel = null;
+  // Extractions not yet ended, a stopped one included: Start waits for them.
+  let extracting = 0;
 
   const api = { deadlineMs: DEADLINE_MS, reset };
 
   function idle() {
     cancel = null;
-    startButton.disabled = false;
+    startButton.disabled = extracting > 0;
     cancelButton.hidden = true;
   }
 
@@ -213,8 +217,8 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
     clearResults();
   }
 
-  function showDownloads(response, videoName) {
-    for (const item of downloadsFor(response, videoName)) {
+  function showDownloads(response, videoName, translateTo) {
+    for (const item of downloadsFor(response, videoName, { translateTo })) {
       const el = button(`Download ${item.label}`);
       el.addEventListener('click', () => saveFile(item));
       list.append(el);
@@ -230,6 +234,7 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
     const length = precheckDuration(input.duration, input.file.size, input.credentialType);
     if (!length.ok) return setStatus(length.message, 'refused');
 
+    if (extracting > 0) return;
     stop();
     clearResults();
     player.clearCaptions();
@@ -241,9 +246,17 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
     cancelButton.hidden = false;
 
     try {
-      const audio = await extract(input.file, {
-        onProgress: (progress) => live() && setStatus(progressMessage(progress)),
-      });
+      extracting += 1;
+      let audio;
+      try {
+        audio = await extract(input.file, {
+          signal: controller.signal,
+          onProgress: (progress) => live() && setStatus(progressMessage(progress)),
+        });
+      } finally {
+        extracting -= 1;
+        if (!cancel) idle();
+      }
       if (!live()) return;
       // The decoded sound is the length the service will measure; check it too.
       const decoded = checkDuration(audio.duration, input.credentialType);
@@ -262,7 +275,7 @@ export function createRun({ container, getInput, setStatus, player, onResult = (
       });
       if (!live()) return;
       player.setCaptions(response, { translateTo: input.translateTo });
-      showDownloads(response, input.file.name);
+      showDownloads(response, input.file.name, input.translateTo);
       onResult(response);
       setStatus(MESSAGES.ready);
     } catch (error) {

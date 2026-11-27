@@ -64,26 +64,42 @@ export function downmix(buffer) {
 
 /**
  * Decode with Web Audio. An OfflineAudioContext at 16 kHz resamples as it
- * decodes; rejects if the browser cannot read the file.
+ * decodes; rejects if the browser cannot read the file. The decode itself
+ * cannot be stopped, so options.signal is checked before it starts.
  */
-export async function decodeWithWebAudio(file) {
+export async function decodeWithWebAudio(file, { signal } = {}) {
+  const bytes = await file.arrayBuffer();
+  signal?.throwIfAborted();
   const context = new OfflineAudioContext(1, 1, SAMPLE_RATE);
-  return downmix(await context.decodeAudioData(await file.arrayBuffer()));
+  return downmix(await context.decodeAudioData(bytes));
 }
 
-/** Encode in a worker (src/flac-worker.js); the samples are handed over, not copied. */
-export function encodeInWorker(samples, onProgress) {
+/**
+ * Encode in a worker (src/flac-worker.js); the samples are handed over, not
+ * copied. options.signal terminates the worker and rejects with its reason.
+ */
+export function encodeInWorker(samples, onProgress, { signal } = {}) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(signal.reason);
     const worker = new Worker(new URL('./flac-worker.js', import.meta.url));
-    const fail = () => {
+    const end = () => {
       worker.terminate();
+      signal?.removeEventListener('abort', stop);
+    };
+    const stop = () => {
+      end();
+      reject(signal.reason);
+    };
+    const fail = () => {
+      end();
       reject(new AudioError('encode-failed', MESSAGES.encodeFailed));
     };
+    signal?.addEventListener('abort', stop);
     worker.onerror = fail;
     worker.onmessage = ({ data }) => {
       if (data.type === 'progress') return onProgress(data.fraction);
       if (data.type !== 'done') return fail();
-      worker.terminate();
+      end();
       resolve(new Blob([data.bytes], { type: 'audio/flac' }));
     };
     worker.postMessage({ samples, sampleRate: SAMPLE_RATE }, [samples.buffer]);
@@ -96,6 +112,9 @@ export function encodeInWorker(samples, onProgress) {
  * @param file the visitor's File (anything with size, name and arrayBuffer())
  * @param options.onProgress called with { stage: 'decode' | 'encode', fraction }
  *   (0..1; each stage ends at 1)
+ * @param options.signal the visitor's Cancel: stops ffmpeg.wasm and the FLAC
+ *   worker at once. Web Audio's decode cannot be stopped; its result is
+ *   dropped. Rejects with the signal's reason (an AbortError).
  * @returns {Promise<{blob: Blob, duration: number, via: 'webaudio' | 'ffmpeg'}>}
  *   duration in seconds; via names the decoder that read the file
  * @throws AudioError with a plain message: source-too-large, no-audio,
@@ -105,31 +124,37 @@ export async function extractAudio(
   file,
   {
     onProgress = () => {},
+    signal,
     decode = decodeWithWebAudio,
     loadFallback = () => import('./audio-ffmpeg.js'),
     encode = encodeInWorker,
   } = {},
 ) {
   checkSourceSize(file.size);
+  signal?.throwIfAborted();
   onProgress({ stage: 'decode', fraction: 0 });
   let samples;
   let via = 'webaudio';
   try {
-    samples = await decode(file);
+    samples = await decode(file, { signal });
   } catch {
+    signal?.throwIfAborted();
     via = 'ffmpeg';
     const { decodeWithFfmpeg } = await loadFallback();
+    signal?.throwIfAborted();
     samples = await decodeWithFfmpeg(file, {
       sampleRate: SAMPLE_RATE,
+      signal,
       onProgress: (fraction) => onProgress({ stage: 'decode', fraction }),
     });
   }
+  signal?.throwIfAborted();
   if (!samples.length) throw new AudioError('no-audio', MESSAGES.noAudio);
   onProgress({ stage: 'decode', fraction: 1 });
 
   const duration = samples.length / SAMPLE_RATE;
   onProgress({ stage: 'encode', fraction: 0 });
-  const blob = await encode(samples, (fraction) => onProgress({ stage: 'encode', fraction }));
+  const blob = await encode(samples, (fraction) => onProgress({ stage: 'encode', fraction }), { signal });
   checkEncodedSize(blob.size);
   return { blob, duration, via };
 }

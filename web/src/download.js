@@ -1,7 +1,7 @@
 // SRT and VTT downloads from a POST /v1/subtitles answer. The file names come
 // from the visitor's video name, which is anything the file system allowed on
 // their machine, so it is cut down to one safe name part before use.
-import { languageLabel } from './player.js';
+import { languageLabel, translatedLanguage } from './player.js';
 
 const FALLBACK = 'subtitles';
 const MAX_LENGTH = 100;
@@ -45,25 +45,31 @@ const TYPES = { srt: 'application/x-subrip', vtt: 'text/vtt' };
  * The downloads one answer offers: SRT and VTT in the original language, and
  * in the translated one when the answer has it.
  *
+ * @param options.translateTo the translate_to the run sent, for an answer
+ *   that does not name its translation's language
  * @returns {{label: string, name: string, type: string, text: string}[]}
  */
-export function downloadsFor(response, videoName) {
+export function downloadsFor(response, videoName, { translateTo = '' } = {}) {
   const sets = [{ language: response.language, srt: response.srt, vtt: response.vtt }];
   if (response.translated_srt && response.translated_vtt) {
-    sets.push({ language: response.translation?.language, srt: response.translated_srt, vtt: response.translated_vtt });
+    sets.push({ language: translatedLanguage(response, translateTo), srt: response.translated_srt, vtt: response.translated_vtt });
   }
   return sets.flatMap(({ language, srt, vtt }) =>
     [
       ['srt', srt],
       ['vtt', vtt],
     ].map(([format, text]) => ({
-      label: `${languageLabel(language)} ${format.toUpperCase()}`,
+      label: `${language ? languageLabel(language) : 'Translated'} ${format.toUpperCase()}`,
       name: fileName(videoName, language, format),
       type: TYPES[format],
       text,
     })),
   );
 }
+
+// How long the Blob URL outlives the click. Revoked at once, a browser may not
+// have started reading it yet, and the download fails.
+const REVOKE_AFTER_MS = 10_000;
 
 /** Save `text` as a file named `name`, through a Blob URL that is revoked after. */
 export function saveFile({ name, type, text }) {
@@ -75,5 +81,5 @@ export function saveFile({ name, type, text }) {
   document.body.append(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  setTimeout(() => URL.revokeObjectURL(url), REVOKE_AFTER_MS);
 }

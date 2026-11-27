@@ -12,15 +12,19 @@ const NO_AUDIO = /matches no streams|does not contain any stream/;
 /**
  * Decode `file` to mono float samples at `sampleRate` Hz with ffmpeg.wasm. The
  * File is mounted, not copied, into the worker's file system.
- * onProgress(fraction) climbs from 0 to 1.
+ * onProgress(fraction) climbs from 0 to 1. signal terminates ffmpeg.wasm at
+ * once and rejects with its reason.
  */
-export async function decodeWithFfmpeg(file, { sampleRate, onProgress = () => {} }) {
+export async function decodeWithFfmpeg(file, { sampleRate, signal, onProgress = () => {} }) {
   const log = [];
   let done = 0;
   let ffmpeg;
+  const stop = () => ffmpeg?.terminate();
   try {
     const { FFmpeg } = await import(new URL('ffmpeg/index.js', VENDOR).href);
+    signal?.throwIfAborted();
     ffmpeg = new FFmpeg();
+    signal?.addEventListener('abort', stop);
     ffmpeg.on('log', ({ message }) => log.push(message));
     ffmpeg.on('progress', ({ progress }) => {
       // FFmpeg's estimate can jump about or run past 1; report it climbing only.
@@ -31,7 +35,9 @@ export async function decodeWithFfmpeg(file, { sampleRate, onProgress = () => {}
       wasmURL: new URL('ffmpeg-core/ffmpeg-core.wasm', VENDOR).href,
     });
   } catch {
+    signal?.removeEventListener('abort', stop);
     ffmpeg?.terminate();
+    signal?.throwIfAborted();
     throw new AudioError('decoder-unavailable', MESSAGES.decoderUnavailable);
   }
   try {
@@ -52,9 +58,11 @@ export async function decodeWithFfmpeg(file, { sampleRate, onProgress = () => {}
       ? new Float32Array(pcm.buffer, pcm.byteOffset, pcm.byteLength >> 2)
       : new Float32Array(pcm.slice().buffer, 0, pcm.byteLength >> 2);
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof AudioError) throw error;
     throw new AudioError('unreadable', MESSAGES.unreadable);
   } finally {
+    signal?.removeEventListener('abort', stop);
     ffmpeg.terminate();
   }
 }

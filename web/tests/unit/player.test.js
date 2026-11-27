@@ -1,6 +1,12 @@
 // When the translated option is offered, and the one-line reason when not.
 import { describe, expect, test } from 'vitest';
-import { NOT_ASKED_MESSAGE, NOT_RETURNED_MESSAGE, languageLabel, translationReason } from '../../src/player.js';
+import {
+  NOT_ASKED_MESSAGE,
+  NOT_RETURNED_MESSAGE,
+  languageLabel,
+  translatedLanguage,
+  translationReason,
+} from '../../src/player.js';
 import { loadFixture } from '../helpers/fixtures.js';
 
 const translated = loadFixture('fr-translated-en.json').body;
@@ -48,5 +54,19 @@ describe('languageLabel', () => {
     expect(languageLabel('fr')).toBe('French');
     expect(languageLabel('en')).toBe('English');
     expect(languageLabel('xx')).toBe('xx');
+  });
+
+  test('a code that is a name every object inherits is still just unknown', () => {
+    for (const code of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+      expect(languageLabel(code)).toBe(code);
+    }
+  });
+});
+
+describe('translatedLanguage', () => {
+  test('the answer\'s own translation language, else the one the run asked for', () => {
+    expect(translatedLanguage(translated, 'de')).toBe('en');
+    expect(translatedLanguage({ ...translated, translation: null }, 'de')).toBe('de');
+    expect(translatedLanguage({ ...translated, translation: undefined }, '')).toBeNull();
   });
 });

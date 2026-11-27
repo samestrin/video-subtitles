@@ -9,8 +9,17 @@ export const NOT_ASKED_MESSAGE = 'No translation was asked for.';
 export const NOT_RETURNED_MESSAGE = 'The service returned no translation.';
 
 export function languageLabel(code) {
-  const name = LANGUAGES[code];
+  const name = Object.hasOwn(LANGUAGES, code) ? LANGUAGES[code] : null;
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : String(code);
+}
+
+/**
+ * The language of the answer's translation: its own, else the translate_to
+ * the run sent; null when neither is known. The player and the downloads both
+ * use this, so they never disagree.
+ */
+export function translatedLanguage(response, translateTo) {
+  return response.translation?.language || translateTo || null;
 }
 
 /**
@@ -140,9 +149,10 @@ export function createPlayer(container) {
       dropCaptions();
       const why = translationReason(response, translateTo);
       tracks.original = addTrack(response.vtt, response.language);
-      if (!why) tracks.translated = addTrack(response.translated_vtt, response.translation?.language ?? translateTo);
+      const translated = why ? null : translatedLanguage(response, translateTo);
+      if (!why) tracks.translated = addTrack(response.translated_vtt, translated);
 
-      const langs = { original: response.language, translated: why ? null : (response.translation?.language ?? translateTo) };
+      const langs = { original: response.language, translated };
       for (const option of OPTIONS) labels[option.value].textContent = option.label(langs);
       radios.translated.disabled = Boolean(why);
       if (why) radios.translated.setAttribute('aria-describedby', reason.id);

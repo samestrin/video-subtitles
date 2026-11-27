@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { baseName, downloadsFor, fileName } from '../../src/download.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { baseName, downloadsFor, fileName, saveFile } from '../../src/download.js';
 import { loadFixture } from '../helpers/fixtures.js';
 
 describe('baseName', () => {
@@ -73,5 +73,48 @@ describe('downloadsFor', () => {
       const list = downloadsFor(loadFixture(name).body, 'clip.webm');
       expect(list.map((d) => d.name)).toEqual(['clip.fr.srt', 'clip.fr.vtt']);
     }
+  });
+});
+
+describe('downloadsFor, the translated language', () => {
+  const body = loadFixture('fr-translated-en.json').body;
+
+  it('without a translation object, falls back to the language asked for, as the player does', () => {
+    const list = downloadsFor({ ...body, translation: undefined }, 'clip.webm', { translateTo: 'en' });
+    expect(list.slice(2).map((d) => [d.label, d.name])).toEqual([
+      ['English SRT', 'clip.en.srt'],
+      ['English VTT', 'clip.en.vtt'],
+    ]);
+  });
+
+  it('never labels a button "undefined" when no language is known at all', () => {
+    const list = downloadsFor({ ...body, translation: null }, 'clip.webm');
+    expect(list.slice(2).map((d) => [d.label, d.name])).toEqual([
+      ['Translated SRT', 'clip.srt'],
+      ['Translated VTT', 'clip.vtt'],
+    ]);
+  });
+});
+
+describe('saveFile', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('keeps the Blob URL alive for a few seconds after the click, then revokes it', () => {
+    vi.useFakeTimers();
+    const link = { click: vi.fn(), remove: vi.fn() };
+    vi.stubGlobal('document', { createElement: () => link, body: { append: vi.fn() } });
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:x');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    saveFile({ name: 'a.srt', type: 'application/x-subrip', text: '1' });
+    expect(link.click).toHaveBeenCalledOnce();
+    expect(link.download).toBe('a.srt');
+    vi.advanceTimersByTime(1000);
+    expect(revoke).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60_000);
+    expect(revoke).toHaveBeenCalledWith('blob:x');
   });
 });

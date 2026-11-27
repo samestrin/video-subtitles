@@ -280,6 +280,93 @@ test('Cancel while the sound is still being read sends nothing', async ({ page }
   expect(service.requests.filter((r) => r.method === 'POST')).toEqual([]);
 });
 
+// Every Worker the page or ffmpeg.wasm starts, and whether it was terminated.
+async function watchWorkers(page) {
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    window.__workers = [];
+    window.Worker = class extends Real {
+      constructor(url, options) {
+        super(url, options);
+        this.__record = { url: String(url), live: true };
+        window.__workers.push(this.__record);
+      }
+      terminate() {
+        this.__record.live = false;
+        return super.terminate();
+      }
+    };
+  });
+}
+
+const workers = (page) => page.evaluate(() => window.__workers.map((w) => ({ ...w })));
+const liveWorkers = async (page) => (await workers(page)).filter((w) => w.live).length;
+
+test('Cancel while the sound is compressed terminates the FLAC worker', async ({ page }) => {
+  const service = await mockService(page);
+  await watchWorkers(page);
+  await page.route('**/vendor/libflac/**', () => {});
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect.poll(async () => (await workers(page)).filter((w) => w.url.includes('flac-worker'))).toHaveLength(1);
+  await cancel(page).click();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expect.poll(() => liveWorkers(page)).toBe(0);
+  await expectNoResult(page);
+
+  // A new run after it is the only extraction, and completes.
+  await page.unroute('**/vendor/libflac/**');
+  await start(page).click();
+  await expect(page.locator('#status')).toHaveText(READY);
+  expect(await liveWorkers(page)).toBe(0);
+  expect(service.requests.filter((r) => r.method === 'POST')).toHaveLength(1);
+});
+
+test('Cancel while ffmpeg.wasm decodes terminates it', async ({ page }) => {
+  await mockService(page);
+  await watchWorkers(page);
+  await page.addInitScript(() => {
+    BaseAudioContext.prototype.decodeAudioData = () =>
+      Promise.reject(new DOMException('Unable to decode audio data', 'EncodingError'));
+  });
+  // Hold the core, so ffmpeg.wasm is still loading when Cancel is pressed.
+  await page.route('**/vendor/ffmpeg-core/**', () => {});
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect.poll(async () => (await workers(page)).length).toBeGreaterThan(0);
+  await cancel(page).click();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expect.poll(() => liveWorkers(page)).toBe(0);
+  await expectNoResult(page);
+});
+
+test('after Cancel, Make subtitles waits for a sound track Web Audio is still reading', async ({ page }) => {
+  await mockService(page);
+  // Web Audio's decode cannot be stopped; hold it until the test lets it go.
+  await page.addInitScript(() => {
+    const real = BaseAudioContext.prototype.decodeAudioData;
+    BaseAudioContext.prototype.decodeAudioData = function (data) {
+      return new Promise((resolve, reject) => {
+        window.__releaseDecode = () => real.call(this, data).then(resolve, reject);
+      });
+    };
+  });
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect.poll(() => page.evaluate(() => typeof window.__releaseDecode)).toBe('function');
+  await cancel(page).click();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expect(cancel(page)).toBeHidden();
+  await expect(start(page)).toBeDisabled();
+  await page.evaluate(() => window.__releaseDecode());
+  await expect(start(page)).toBeEnabled();
+  await expect(page.locator('#status')).toHaveText(STOPPED);
+  await expectNoResult(page);
+});
+
 test('with a short deadline a normal answer still completes, and the deadline never fires afterwards', async ({
   page,
 }) => {

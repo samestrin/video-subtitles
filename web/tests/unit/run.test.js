@@ -166,6 +166,12 @@ describe('requestSubtitles', () => {
     expect(DEADLINE_MS).toBe(200_000);
     expect(MESSAGES.timeout).toContain('200 seconds');
   });
+
+  it('the timeout message takes its seconds from DEADLINE_MS, not a second copy of the number', () => {
+    const source = readFileSync(new URL('../../src/run.js', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/\b200 seconds\b/);
+    expect(MESSAGES.timeout).toContain(`${DEADLINE_MS / 1000} seconds`);
+  });
 });
 
 describe('serviceErrorMessage', () => {

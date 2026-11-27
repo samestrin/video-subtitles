@@ -8,6 +8,7 @@ import {
   checkEncodedSize,
   checkSourceSize,
   downmix,
+  encodeInWorker,
   extractAudio,
 } from '../../src/audio.js';
 
@@ -89,4 +90,119 @@ test('when Web Audio refuses the file, the fallback decodes it, and its errors c
   }));
   await expect(extractAudio(file, { decode, loadFallback })).rejects.toBe(noAudio);
   expect(loadFallback).toHaveBeenCalledOnce();
+});
+
+// Cancel: the run hands extractAudio its abort signal, and every stage stops on it.
+const aFile = { name: 'a.webm', size: 10, arrayBuffer: async () => new ArrayBuffer(10) };
+
+test('the signal reaches the decoder, the ffmpeg.wasm fallback and the encoder', async () => {
+  const { signal } = new AbortController();
+  const seen = {};
+  const decode = async (file, options) => {
+    seen.decode = options?.signal;
+    throw new DOMException('Unable to decode audio data', 'EncodingError');
+  };
+  const loadFallback = async () => ({
+    decodeWithFfmpeg: async (file, options) => {
+      seen.ffmpeg = options.signal;
+      return new Float32Array(16000);
+    },
+  });
+  const encode = async (samples, onProgress, options) => {
+    seen.encode = options?.signal;
+    return new Blob(['fLaC']);
+  };
+  await extractAudio(aFile, { signal, decode, loadFallback, encode });
+  expect(seen).toEqual({ decode: signal, ffmpeg: signal, encode: signal });
+});
+
+test('Cancel while decoding: nothing is encoded, and extraction rejects with the abort', async () => {
+  const cancel = new AbortController();
+  const decode = async () => {
+    cancel.abort(); // Web Audio cannot be stopped; it finishes, and its result is dropped
+    return new Float32Array(16000);
+  };
+  const encode = vi.fn();
+  await expect(extractAudio(aFile, { signal: cancel.signal, decode, encode })).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(encode).not.toHaveBeenCalled();
+});
+
+test('Cancel while Web Audio refuses the file: the ffmpeg.wasm fallback is not even loaded', async () => {
+  const cancel = new AbortController();
+  const decode = async () => {
+    cancel.abort();
+    throw new DOMException('Unable to decode audio data', 'EncodingError');
+  };
+  const loadFallback = vi.fn();
+  await expect(extractAudio(aFile, { signal: cancel.signal, decode, loadFallback })).rejects.toMatchObject({
+    name: 'AbortError',
+  });
+  expect(loadFallback).not.toHaveBeenCalled();
+});
+
+test('an already-cancelled run reads nothing', async () => {
+  const cancel = new AbortController();
+  cancel.abort();
+  const decode = vi.fn();
+  await expect(extractAudio(aFile, { signal: cancel.signal, decode })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(decode).not.toHaveBeenCalled();
+});
+
+// A Worker that records itself and never answers, as a slow encode would.
+function fakeWorkers() {
+  const made = [];
+  class FakeWorker {
+    constructor(url) {
+      this.url = String(url);
+      this.terminated = false;
+      this.posted = [];
+      made.push(this);
+    }
+    postMessage(message) {
+      this.posted.push(message);
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  vi.stubGlobal('Worker', FakeWorker);
+  return made;
+}
+
+test('Cancel while encoding terminates the FLAC worker and rejects with the abort', async () => {
+  const workers = fakeWorkers();
+  try {
+    const cancel = new AbortController();
+    const pending = encodeInWorker(new Float32Array(8), () => {}, { signal: cancel.signal });
+    expect(workers).toHaveLength(1);
+    expect(workers[0].terminated).toBe(false);
+    cancel.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(workers[0].terminated).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test('an encode that finishes lets go of the signal, and an already-cancelled one starts no worker', async () => {
+  const workers = fakeWorkers();
+  try {
+    const cancel = new AbortController();
+    const pending = encodeInWorker(new Float32Array(8), () => {}, { signal: cancel.signal });
+    workers[0].onmessage({ data: { type: 'done', bytes: new Uint8Array([1, 2]) } });
+    expect((await pending).size).toBe(2);
+    cancel.abort(); // after the answer: nothing left to stop
+    expect(workers[0].terminated).toBe(true);
+
+    const gone = new AbortController();
+    gone.abort();
+    await expect(encodeInWorker(new Float32Array(8), () => {}, { signal: gone.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(workers).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
