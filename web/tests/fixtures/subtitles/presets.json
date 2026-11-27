@@ -1,0 +1,25 @@
+{
+  "presets": [
+    {
+      "id": "demo",
+      "label": "Demo code",
+      "credential": "demo_code",
+      "stt_model": "demo-stt",
+      "chat_model": "demo-chat"
+    },
+    {
+      "id": "openai",
+      "label": "OpenAI",
+      "credential": "model_key",
+      "stt_model": "whisper-1",
+      "chat_model": "gpt-4o-mini"
+    },
+    {
+      "id": "groq",
+      "label": "Groq",
+      "credential": "model_key",
+      "stt_model": "whisper-large-v3-turbo",
+      "chat_model": "llama-3.3-70b-versatile"
+    }
+  ]
+}

@@ -441,6 +441,37 @@ class TestPlanningDocsStayOut(unittest.TestCase):
             self.assertEqual(check_gitignore_planning_entries(repo), [])
 
 
+def git_ignores(root: Path, path: str) -> bool:
+    """True when .gitignore at ``root`` ignores ``path`` (which need not exist)."""
+    result = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "--no-index", "-q", path],
+        capture_output=True,
+    )
+    if result.returncode not in (0, 1):
+        raise AssertionError(f"git check-ignore failed: {result.stderr!r}")
+    return result.returncode == 0
+
+
+class TestWebIgnores(unittest.TestCase):
+    """npm and Playwright output stays out; web fixture media goes in (epic 03 T1)."""
+
+    def test_node_modules_ignored(self):
+        self.assertTrue(git_ignores(REPO_ROOT, "web/node_modules/vitest/package.json"))
+        self.assertTrue(git_ignores(REPO_ROOT, "node_modules/x.js"))
+
+    def test_playwright_output_ignored(self):
+        self.assertTrue(git_ignores(REPO_ROOT, "web/test-results/smoke/trace.zip"))
+        self.assertTrue(git_ignores(REPO_ROOT, "web/playwright-report/index.html"))
+
+    def test_fixture_media_is_not_ignored(self):
+        self.assertFalse(git_ignores(REPO_ROOT, "web/tests/fixtures/media/clip.mp4"))
+        self.assertFalse(git_ignores(REPO_ROOT, "web/tests/fixtures/clip.mp4"))
+
+    def test_other_media_still_ignored(self):
+        self.assertTrue(git_ignores(REPO_ROOT, "clip.mp4"))
+        self.assertTrue(git_ignores(REPO_ROOT, "web/clip.mp4"))
+
+
 class TestChangelogVersionAgrees(unittest.TestCase):
     """The newest CHANGELOG version heading must equal the package version."""
 

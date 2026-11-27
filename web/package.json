@@ -1,0 +1,21 @@
+{
+  "name": "video-subtitles-web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The video-subtitles web page: in-browser audio extraction and the caption player.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "serve": "node tests/helpers/serve.js",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "vitest run",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "vitest": "5.1.2"
+  }
+}

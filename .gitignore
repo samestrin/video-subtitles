@@ -33,8 +33,15 @@ wheels/
 *.srt
 # Committed test fixtures
 !fixtures/**/*.srt
+!web/tests/fixtures/**/*.mp4
 *.aiff
 !examples/
+
+# Web (npm and Playwright output)
+node_modules/
+web/test-results/
+web/playwright-report/
+web/coverage/
 
 # Local settings, review data, and notes
 .env

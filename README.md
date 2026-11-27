@@ -407,6 +407,20 @@ Both the unit tests and `verify_video_subtitles.py` use this variable. Without i
 
 To test translation against a live chat API, set `VIDEO_SUBTITLES_TEST_LLM_URL` and `VIDEO_SUBTITLES_TEST_LLM_MODEL` (and `VIDEO_SUBTITLES_LLM_API_KEY` if the API needs a key).
 
+### Run the Web Tests
+
+The web page lives in `web/` and has its own Node toolchain (Node 22 or newer):
+
+```bash
+cd web
+npm ci --include=dev
+npx playwright install chromium firefox
+npm run test:unit   # Vitest
+npm run test:e2e    # Playwright on Chromium and Firefox
+```
+
+The browser tests never call a real service: `web/tests/helpers/mock-service.js` answers `/v1/` from the recorded answers in `web/tests/fixtures/subtitles/`, and `service/tests/test_web_fixtures.py` fails when one of them no longer matches the API or is missing from `manifest.json`.
+
 ---
 
 ## Licence

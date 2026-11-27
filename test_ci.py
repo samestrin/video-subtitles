@@ -197,6 +197,38 @@ class TestCiWorkflow(unittest.TestCase):
         )
 
 
+class TestWebJob(unittest.TestCase):
+    """ci.yml's Node job runs the web tests (epic 03 T1)."""
+
+    @classmethod
+    def setUpClass(cls):
+        jobs = load_workflow()["jobs"]
+        cls.job = jobs.get("web")
+        if cls.job is None:
+            raise AssertionError("ci.yml has no `web` job")
+        cls.runs = [step["run"] for step in cls.job["steps"] if "run" in step]
+
+    def test_runs_on_ubuntu_24_04(self):
+        self.assertEqual(self.job["runs-on"], "ubuntu-24.04")
+
+    def test_setup_node_pinned_to_a_sha_with_npm_cache(self):
+        (node,) = [s for s in self.job["steps"] if s.get("uses", "").startswith("actions/setup-node@")]
+        self.assertRegex(node["uses"], r"^actions/setup-node@[0-9a-f]{40}$")
+        self.assertEqual(node["with"]["cache"], "npm")
+        self.assertEqual(node["with"]["cache-dependency-path"], "web/package-lock.json")
+
+    def test_steps_run_in_web(self):
+        self.assertEqual(self.job["defaults"]["run"]["working-directory"], "web")
+
+    def test_npm_ci_and_browsers(self):
+        self.assertIn("npm ci", self.runs)
+        self.assertIn("npx playwright install --with-deps chromium firefox", self.runs)
+
+    def test_runs_vitest_and_playwright(self):
+        self.assertTrue(any("vitest run" in r or "npm run test:unit" in r for r in self.runs))
+        self.assertTrue(any("playwright test" in r or "npm run test:e2e" in r for r in self.runs))
+
+
 class TestReleaseWorkflow(unittest.TestCase):
     """release.yml matches the epic's T6 criterion."""
 

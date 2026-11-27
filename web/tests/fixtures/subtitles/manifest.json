@@ -1,0 +1,47 @@
+{
+  "about": "Recorded service answers for the web tests. Every file here is listed below; service/tests/test_web_fixtures.py checks each one against the service's models and wording.",
+  "fixtures": [
+    {
+      "file": "fr-translated-en.json",
+      "kind": "subtitles",
+      "status": 200,
+      "about": "French original with an English translation."
+    },
+    {
+      "file": "fr-original-only.json",
+      "kind": "subtitles",
+      "status": 200,
+      "about": "French original, no translation asked for."
+    },
+    {
+      "file": "fr-translation-failed.json",
+      "kind": "subtitles",
+      "status": 200,
+      "about": "French original; the translation timed out, so translation_error is set."
+    },
+    {
+      "file": "error-missing-credentials.json",
+      "kind": "error",
+      "status": 401,
+      "about": "No demo code and no key."
+    },
+    {
+      "file": "error-audio-too-long.json",
+      "kind": "error",
+      "status": 422,
+      "about": "Over the 180 s demo-code cap."
+    },
+    {
+      "file": "error-stt-failed.json",
+      "kind": "error",
+      "status": 502,
+      "about": "Speech-to-text failed upstream."
+    },
+    {
+      "file": "presets.json",
+      "kind": "presets",
+      "status": 200,
+      "about": "GET /v1/presets."
+    }
+  ]
+}
