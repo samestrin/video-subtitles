@@ -1,11 +1,14 @@
 """
-test_subtitle_check.py - The --check engine (epic 07 T1): loading, loops and timing checks, no model or network call.
+test_subtitle_check.py - The --check engine (epic 07 T1, T2): loading, loops and timing checks, holes
+where speech or music has no caption, and language drift. No model server and no network call.
 
 Each SRT in fixtures/check/ holds one problem and must yield exactly that finding; good.srt and
-fixtures/lang_gate/es_clean.srt must yield no error or warn finding.
+fixtures/lang_gate/es_clean.srt must yield none. The audio checks get fake speech regions and fake
+music taggers; the language check runs the offline detector.
 """
 
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -15,12 +18,16 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import wave
+
+import numpy as np
 
 import video_subtitles
 from video_subtitles import (
     CHECK_MAX_CHARS_PER_SECOND,
     CHECK_MAX_CUE_SECONDS,
     EXIT_USAGE,
+    CheckAudio,
     SubtitleCue,
     check_loops,
     check_subtitle_cues,
@@ -41,6 +48,36 @@ EXPECTED = {
     "long_cue.srt": ("long_cue", "warn", [2]),
     "reading_speed.srt": ("reading_speed", "warn", [2]),
     "empty_cue.srt": ("empty_cue", "warn", [2]),
+}
+
+# Speech the fake voice detector reports in speech_hole.srt: the third region has no cue
+SPEECH_HOLE_SPEECH = [(0.0, 2.5), (3.0, 5.5), (6.5, 10.0), (11.0, 13.5), (14.0, 16.5)]
+MUSIC_HOLE_CUE_TIMES = [(0.0, 2.5), (5.0, 9.0), (9.5, 13.5), (22.0, 26.0), (30.0, 32.5)]
+
+# fixture -> (audio, --language, (check, severity, cue numbers, start, end)) of its one finding
+AUDIO_EXPECTED = {
+    "speech_hole.srt": (
+        CheckAudio(duration=17.0, speech_regions=SPEECH_HOLE_SPEECH, music_spans=[]),
+        None, ("speech_hole", "warn", [2, 3], 6.5, 10.0),
+    ),
+    # A song from 5 s to 27 s with no caption from 13.5 s to 22 s
+    "music_hole.srt": (
+        CheckAudio(duration=33.0, speech_regions=MUSIC_HOLE_CUE_TIMES, music_spans=[(5.0, 27.0)]),
+        None, ("music_hole", "warn", [3, 4], 13.5, 22.0),
+    ),
+    # The language comes from the file name tag (.es)
+    "language_drift.es.srt": (
+        None, None, ("language_drift", "error", [4, 5, 6, 14, 15, 16, 17, 28, 29, 30], 9.0, 89.5),
+    ),
+}
+
+NO_AUDIO = "skipped: no audio"
+# What a bare subtitle file with no --language skips
+BARE_FILE_SKIPS = {
+    "past_media_end": "skipped: no media duration",
+    "speech_hole": NO_AUDIO,
+    "music_hole": NO_AUDIO,
+    "language_drift": "skipped: language unknown",
 }
 
 
@@ -84,7 +121,23 @@ class TestFixtures(unittest.TestCase):
                 finding = report.findings[0]
                 self.assertEqual(set(finding), FINDING_KEYS)
                 self.assertEqual((finding["check"], finding["severity"], finding["cues"]), (check, severity, cues))
-                self.assertEqual(report.skipped, {"past_media_end": "skipped: no media duration"})
+                self.assertEqual(report.skipped, BARE_FILE_SKIPS)
+
+    def test_each_audio_and_language_fixture_yields_exactly_its_finding(self):
+        for name, (audio, language, (check, severity, cues, start, end)) in AUDIO_EXPECTED.items():
+            with self.subTest(fixture=name):
+                path = CHECK_FIXTURES / name
+                language = video_subtitles.check_file_language(path, language, None)
+                report = check_subtitle_cues(
+                    video_subtitles.parse_subtitle_file(path), audio=audio, language=language, path=path
+                )
+                self.assertEqual(len(report.findings), 1, report.findings)
+                finding = report.findings[0]
+                self.assertEqual(set(finding), FINDING_KEYS)
+                self.assertEqual(
+                    (finding["check"], finding["severity"], finding["cues"], finding["start"], finding["end"]),
+                    (check, severity, cues, start, end),
+                )
 
     def test_past_media_end_fixture_with_a_ten_second_video(self):
         cues = video_subtitles.parse_subtitle_file(CHECK_FIXTURES / "past_media_end.srt")
@@ -94,7 +147,7 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual((finding["check"], finding["severity"], finding["cues"]), ("past_media_end", "error", [3]))
         self.assertEqual((finding["start"], finding["end"]), (11.0, 13.0))
         self.assertIn("00:00:10", finding["evidence"])
-        self.assertEqual(report.skipped, {})
+        self.assertNotIn("past_media_end", report.skipped)
 
     def test_known_good_files_yield_no_problems(self):
         for path in (CHECK_FIXTURES / "good.srt", FIXTURES / "lang_gate" / "es_clean.srt"):
@@ -103,10 +156,21 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual(problems(check_subtitle_cues(cues).findings), [])
                 self.assertEqual(problems(check_subtitle_cues(cues, media_duration=cues[-1].end).findings), [])
 
+    def test_known_good_files_with_audio_and_language_yield_none(self):
+        for path, language in ((CHECK_FIXTURES / "good.srt", "en"), (FIXTURES / "lang_gate" / "es_clean.srt", "es"),
+                               (FIXTURES / "lang_gate" / "es_english_lyrics.srt", "es")):
+            with self.subTest(path=path.name):
+                cues = video_subtitles.parse_subtitle_file(path)
+                # Speech exactly where the cues are, and no music
+                audio = CheckAudio(cues[-1].end, [(c.start, c.end) for c in cues], [])
+                report = check_subtitle_cues(cues, cues[-1].end, audio=audio, language=language)
+                self.assertEqual(report.findings, [])
+                self.assertEqual(report.skipped, {})
+
     def test_every_fixture_is_covered(self):
         self.assertEqual(
             {p.name for p in CHECK_FIXTURES.glob("*.srt")},
-            set(EXPECTED) | {"good.srt", "past_media_end.srt"},
+            set(EXPECTED) | set(AUDIO_EXPECTED) | {"good.srt", "past_media_end.srt"},
         )
 
     def test_deterministic(self):
@@ -217,19 +281,19 @@ class TestMediaDuration(unittest.TestCase):
                     self.assertIsNone(probe_media_duration(Path("clip.mp4")))
 
     def test_falls_back_to_the_extracted_wav(self):
-        @contextlib.contextmanager
-        def fake_extract(video_path, **kwargs):
-            yield Path("audio.wav")
+        audio = CheckAudio(duration=8.25)
+        with mock.patch.object(video_subtitles, "probe_media_duration", return_value=None):
+            self.assertEqual(video_subtitles.check_media_duration(Path("clip.mp4"), audio), (8.25, None))
 
-        with mock.patch.object(video_subtitles, "probe_media_duration", return_value=None), \
-                mock.patch.object(video_subtitles, "extract_audio_track", fake_extract), \
-                mock.patch.object(video_subtitles, "_wav_duration", return_value=8.25):
-            self.assertEqual(video_subtitles.check_media_duration(Path("clip.mp4")), (8.25, None))
+    def test_ffprobe_comes_first(self):
+        with mock.patch.object(video_subtitles, "probe_media_duration", return_value=12.0):
+            self.assertEqual(video_subtitles.check_media_duration(Path("clip.mp4"), CheckAudio(8.25)), (12.0, None))
 
     def test_no_duration_says_why(self):
         with mock.patch.object(video_subtitles, "probe_media_duration", return_value=None), \
                 mock.patch.object(video_subtitles, "extract_audio_track", side_effect=RuntimeError("no audio")):
-            duration, why = video_subtitles.check_media_duration(Path("clip.mp4"))
+            audio = video_subtitles.read_check_audio(Path("clip.mp4"))
+            duration, why = video_subtitles.check_media_duration(Path("clip.mp4"), audio)
         self.assertIsNone(duration)
         self.assertTrue(why.startswith("skipped: no media duration"), why)
 
@@ -306,7 +370,7 @@ class TestCheckMode(unittest.TestCase):
         (file_report,) = data["files"]
         self.assertEqual(file_report["path"], str(CHECK_FIXTURES / "overlap.srt"))
         self.assertEqual([f["check"] for f in file_report["findings"]], ["overlap"])
-        self.assertEqual(file_report["skipped"], {"past_media_end": "skipped: no media duration"})
+        self.assertEqual(file_report["skipped"], BARE_FILE_SKIPS)
 
     def test_vtt_file(self):
         cues = video_subtitles.parse_subtitle_file(CHECK_FIXTURES / "empty_cue.srt")
@@ -443,6 +507,420 @@ class TestRealVideo(unittest.TestCase):
         self.assertEqual(code, 1)
         (finding,) = json.loads(out)["files"][0]["findings"]
         self.assertEqual((finding["check"], finding["cues"]), ("past_media_end", [2]))
+
+
+
+SR = 16000
+
+
+def write_wav(path, seconds, frequency=440.0):
+    t = np.arange(int(seconds * SR)) / SR
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(SR)
+        wf.writeframes((np.sin(2 * np.pi * frequency * t) * 8000).astype(np.int16).tobytes())
+
+
+def fake_extract(wav):
+    """extract_audio_track that yields the given WAV instead of running ffmpeg."""
+    @contextlib.contextmanager
+    def extract(video_path, **kwargs):
+        yield wav
+
+    return extract
+
+
+class MusicFrom:
+    """Fake tagger: music (score 1) in the seconds from start to end of the audio given to it."""
+
+    def __init__(self, start, end):
+        self.start, self.end = start, end
+
+    def __call__(self, audio):
+        frames = max(1, int((len(audio) / SR - video_subtitles.MUSIC_FRAME_SECONDS) / video_subtitles.MUSIC_FRAME_HOP) + 1)
+        centres = np.arange(frames) * video_subtitles.MUSIC_FRAME_HOP + video_subtitles.MUSIC_FRAME_SECONDS / 2
+        return ((centres >= self.start) & (centres < self.end)).astype(np.float32)
+
+
+def cue(index, start, end, *lines):
+    return SubtitleCue(index, start, end, list(lines))
+
+
+class TestHoleChecks(unittest.TestCase):
+    def test_speech_hole_record(self):
+        cues = video_subtitles.parse_subtitle_file(CHECK_FIXTURES / "speech_hole.srt")
+        findings, holes = video_subtitles.check_speech_holes(cues, SPEECH_HOLE_SPEECH)
+        self.assertEqual(findings, [{
+            "id": "speech_hole:6.500s", "check": "speech_hole", "severity": "warn", "start": 6.5, "end": 10.0,
+            "cues": [2, 3], "evidence": "3.5 s of speech with no caption, between cue 2 and cue 3",
+        }])
+        self.assertEqual([(h.start, h.end) for h in holes], [(6.5, 10.0)])
+
+    def test_caption_that_ended_early(self):
+        cues = [cue(1, 0.0, 2.0, "We were just"), cue(2, 8.0, 9.0, "Later.")]
+        (finding,), _ = video_subtitles.check_speech_holes(cues, [(0.0, 5.0), (8.0, 9.0)])
+        self.assertEqual((finding["start"], finding["end"], finding["cues"]), (2.0, 5.0, [1, 2]))
+        self.assertEqual(finding["evidence"], "cue 1 ends at 00:00:02,000 but the speech goes on for 3.0 s")
+
+    def test_speech_before_the_first_and_after_the_last_cue(self):
+        cues = [cue(1, 5.0, 7.0, "Middle.")]
+        findings, _ = video_subtitles.check_speech_holes(cues, [(0.0, 3.0), (5.0, 7.0), (40.0, 45.0)])
+        self.assertEqual([(f["cues"], f["start"]) for f in findings], [([1], 0.0), ([1], 40.0)])
+        self.assertIn("before cue 1", findings[0]["evidence"])
+        self.assertIn("after cue 1", findings[1]["evidence"])
+        no_cues, _ = video_subtitles.check_speech_holes([], [(0.0, 3.0)])
+        self.assertEqual(no_cues[0]["cues"], [])
+        self.assertEqual(no_cues[0]["evidence"], "3.0 s of speech with no caption")
+
+    def test_long_stretch_of_speech_is_one_hole_and_min_hole_counts(self):
+        # Speech with no cue for 30 s is reported as speech, not as a 'long gap' the voice detector ignores
+        cues = [cue(1, 0.0, 2.0, "Start."), cue(2, 40.0, 42.0, "End.")]
+        (finding,), _ = video_subtitles.check_speech_holes(cues, [(5.0, 35.0)])
+        self.assertEqual((finding["start"], finding["end"]), (5.0, 35.0))
+        short = [(2.5, 3.5)]
+        self.assertEqual(video_subtitles.check_speech_holes(cues, short)[0], [])
+        self.assertEqual(len(video_subtitles.check_speech_holes(cues, short, min_hole=0.5)[0]), 1)
+
+    def test_music_hole_skips_what_a_speech_hole_holds(self):
+        cues = [cue(1, 0.0, 2.0, "Intro."), cue(2, 20.0, 22.0, "♪ Last line ♪")]
+        findings, holes = video_subtitles.check_speech_holes(cues, [(5.0, 9.0)])
+        music = video_subtitles.check_music_holes(cues, [(2.0, 22.0)], holes)
+        self.assertEqual([(f["start"], f["end"]) for f in music], [(2.0, 5.0), (9.0, 20.0)])
+        self.assertTrue(all(f["check"] == "music_hole" for f in music))
+        self.assertIn("of music with no caption", music[0]["evidence"])
+
+    def test_instrumental_cue_captions_its_song(self):
+        # The cue hole repair writes for a song with no words covers its first seconds only
+        cues = [cue(1, 10.0, 14.0, video_subtitles.INSTRUMENTAL_TEXT)]
+        self.assertEqual(video_subtitles.check_music_holes(cues, [(10.0, 60.0)], []), [])
+        self.assertEqual(len(video_subtitles.check_music_holes([], [(10.0, 60.0)], [])), 1)
+
+    def test_short_music_gaps_are_not_holes(self):
+        cues = [cue(1, 0.0, 5.0, "♪ One ♪"), cue(2, 7.0, 12.0, "♪ Two ♪")]
+        self.assertEqual(video_subtitles.check_music_holes(cues, [(0.0, 12.0)], []), [])
+
+    def test_hole_findings_sort_with_the_others(self):
+        cues = [cue(1, 0.0, 9.0, "Long one."), cue(2, 20.0, 21.0, "Late.")]
+        report = check_subtitle_cues(cues, audio=CheckAudio(21.0, [(0.0, 9.0), (12.0, 16.0), (20.0, 21.0)], []))
+        self.assertEqual([f["check"] for f in report.findings], ["long_cue", "speech_hole"])
+
+
+class TestCheckAudio(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="test_check_audio_"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.wav = self.dir / "audio.wav"
+        write_wav(self.wav, 30.0)
+
+    def test_reads_speech_and_music_from_the_video(self):
+        with mock.patch.object(video_subtitles, "extract_audio_track", fake_extract(self.wav)), \
+                mock.patch.object(video_subtitles, "detect_speech_regions", return_value=[(1.0, 4.0)]) as vad, \
+                mock.patch.object(video_subtitles, "load_music_tagger", return_value=MusicFrom(10.0, 25.0)) as load:
+            audio = video_subtitles.read_check_audio(Path("clip.mp4"))
+        self.assertAlmostEqual(audio.duration, 30.0)
+        self.assertEqual(audio.speech_regions, [(1.0, 4.0)])
+        self.assertEqual(audio.music_spans, [(10.0, 25.0)])
+        self.assertEqual(audio.skipped, {})
+        vad.assert_called_once_with(self.wav)
+        load.assert_called_once_with(local_files_only=True)
+
+    def test_no_audio_skips_both_audio_checks(self):
+        with mock.patch.object(video_subtitles, "extract_audio_track", side_effect=RuntimeError("no audio stream")):
+            audio = video_subtitles.read_check_audio(Path("clip.mp4"))
+        self.assertIsNone(audio.duration)
+        self.assertEqual(set(audio.skipped), {"speech_hole", "music_hole"})
+        for reason in audio.skipped.values():
+            self.assertTrue(reason.startswith(NO_AUDIO), reason)
+            self.assertIn("no audio stream", reason)
+        report = check_subtitle_cues([cue(1, 0.0, 1.0, "Hi.")], audio=audio)
+        self.assertEqual(report.skipped["speech_hole"], audio.skipped["speech_hole"])
+
+    def test_no_audio_without_a_video(self):
+        report = check_subtitle_cues([cue(1, 0.0, 1.0, "Hi.")])
+        self.assertEqual((report.skipped["speech_hole"], report.skipped["music_hole"]), (NO_AUDIO, NO_AUDIO))
+
+    def test_music_model_not_downloaded(self):
+        missing = video_subtitles.MusicTaggerNotDownloaded("not in the cache")
+        with mock.patch.object(video_subtitles, "extract_audio_track", fake_extract(self.wav)), \
+                mock.patch.object(video_subtitles, "detect_speech_regions", return_value=[]), \
+                mock.patch.object(video_subtitles, "load_music_tagger", side_effect=missing):
+            audio = video_subtitles.read_check_audio(Path("clip.mp4"))
+        self.assertEqual(audio.skipped, {"music_hole": "skipped: music model not downloaded"})
+        self.assertEqual(audio.speech_regions, [])
+        report = check_subtitle_cues([cue(1, 0.0, 1.0, "Hi.")], audio=audio)
+        self.assertNotIn("speech_hole", report.skipped)
+        self.assertEqual(report.skipped["music_hole"], "skipped: music model not downloaded")
+
+    def test_music_detection_failing_mid_file_skips_the_music_check_only(self):
+        class Broken:
+            def __call__(self, audio):
+                raise RuntimeError("tagger broke")
+
+        with mock.patch.object(video_subtitles, "extract_audio_track", fake_extract(self.wav)), \
+                mock.patch.object(video_subtitles, "detect_speech_regions", return_value=[(1.0, 4.0)]), \
+                mock.patch.object(video_subtitles, "load_music_tagger", return_value=Broken()):
+            audio = video_subtitles.read_check_audio(Path("clip.mp4"))
+        self.assertEqual(audio.skipped, {"music_hole": "skipped: music detection failed (tagger broke)"})
+        self.assertIsNone(audio.music_spans)
+        report = check_subtitle_cues([cue(1, 0.0, 1.0, "Hi.")], audio=audio)
+        self.assertEqual([f["check"] for f in report.findings], ["speech_hole"])
+        self.assertEqual(report.skipped["music_hole"], "skipped: music detection failed (tagger broke)")
+
+    def test_detector_failures_skip_their_check_only(self):
+        with mock.patch.object(video_subtitles, "extract_audio_track", fake_extract(self.wav)), \
+                mock.patch.object(video_subtitles, "detect_speech_regions", side_effect=RuntimeError("vad broke")), \
+                mock.patch.object(video_subtitles, "load_music_tagger", side_effect=RuntimeError("bad checksum")):
+            audio = video_subtitles.read_check_audio(Path("clip.mp4"))
+        self.assertAlmostEqual(audio.duration, 30.0)
+        self.assertIn("vad broke", audio.skipped["speech_hole"])
+        self.assertIn("bad checksum", audio.skipped["music_hole"])
+        self.assertTrue(all(r.startswith("skipped: ") for r in audio.skipped.values()))
+
+
+class TestMusicModelCache(unittest.TestCase):
+    """The check loads YAMNet from the local cache only, with the network refused, and keeps the hash check."""
+
+    # conftest.py replaces load_music_tagger in every other test
+    real_tagger_loader = True
+
+    def setUp(self):
+        from huggingface_hub import constants
+
+        self.cache = Path(tempfile.mkdtemp(prefix="test_check_hf_cache_"))
+        self.addCleanup(shutil.rmtree, self.cache, True)
+        patcher = mock.patch.object(constants, "HF_HUB_CACHE", str(self.cache))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        video_subtitles._MUSIC_TAGGERS.clear()
+        self.addCleanup(video_subtitles._MUSIC_TAGGERS.clear)
+
+    def cache_model(self, content):
+        snapshot = (self.cache / "models--zeropointnine--yamnet-onnx" / "snapshots"
+                    / video_subtitles.MUSIC_TAGGER_REVISION)
+        snapshot.mkdir(parents=True)
+        (snapshot / video_subtitles.MUSIC_TAGGER_FILE).write_bytes(content)
+        return snapshot / video_subtitles.MUSIC_TAGGER_FILE
+
+    def test_cache_miss_skips_and_never_downloads(self):
+        import huggingface_hub
+
+        spy = mock.patch("huggingface_hub.hf_hub_download", wraps=huggingface_hub.hf_hub_download)
+        with no_network(), spy as download:
+            with self.assertRaises(video_subtitles.MusicTaggerNotDownloaded):
+                video_subtitles.load_music_tagger(local_files_only=True)
+            self.assertEqual(video_subtitles.check_music_spans(Path("audio.wav")),
+                             (None, "skipped: music model not downloaded"))
+        self.assertTrue(download.call_args_list)
+        for call in download.call_args_list:
+            self.assertIs(call.kwargs["local_files_only"], True)
+        self.assertEqual(list(self.cache.rglob("*.onnx")), [])
+
+    def test_cache_hit_loads_the_checked_file(self):
+        path = self.cache_model(b"weights")
+        digest = hashlib.sha256(b"weights").hexdigest()
+        wav = self.cache / "audio.wav"
+        write_wav(wav, 20.0)
+        with no_network(), mock.patch.object(video_subtitles, "MUSIC_TAGGER_SHA256", digest), \
+                mock.patch.object(video_subtitles, "YamnetTagger", side_effect=lambda p: MusicFrom(2.0, 12.0)) as make:
+            spans, skip = video_subtitles.check_music_spans(wav)
+        self.assertEqual((spans, skip), ([(2.0, 12.0)], None))
+        self.assertEqual(Path(make.call_args.args[0]).resolve(), path.resolve())
+
+    def test_generation_cache_miss_keeps_the_download_error(self):
+        # Generation (local_files_only=False) may download; a failure there is not "not downloaded"
+        from huggingface_hub.utils import LocalEntryNotFoundError
+
+        with no_network(), mock.patch("huggingface_hub.hf_hub_download",
+                                      side_effect=LocalEntryNotFoundError("offline")) as download:
+            with self.assertRaises(LocalEntryNotFoundError) as err:
+                video_subtitles.load_music_tagger()
+        self.assertNotIsInstance(err.exception, video_subtitles.MusicTaggerNotDownloaded)
+        self.assertIs(download.call_args.kwargs["local_files_only"], False)
+
+    def test_cache_hit_with_a_wrong_hash_is_refused(self):
+        self.cache_model(b"tampered")
+        with no_network(), mock.patch.object(video_subtitles, "YamnetTagger") as make:
+            spans, skip = video_subtitles.check_music_spans(Path("audio.wav"))
+        self.assertIsNone(spans)
+        self.assertTrue(skip.startswith("skipped: music model could not run"), skip)
+        self.assertIn("checksum", skip)
+        make.assert_not_called()
+
+
+class TestLanguageCheck(unittest.TestCase):
+    def test_file_language(self):
+        lang = video_subtitles.check_file_language
+        cases = [
+            # (file, --language, --translate-to, is the --against file) -> language
+            (("clip.srt", "es", None, False), "es"),
+            (("clip.srt", None, None, False), None),
+            (("clip.en.srt", None, None, False), "en"),
+            # A file tagged with a language that is neither --language nor --translate-to is in its tag's language
+            (("clip.en.srt", "es", None, False), "en"),
+            (("clip.en.srt", "es", "fr", False), "en"),
+            (("clip.srt", "es", "en", False), "es"),
+            (("clip.2024.fr.vtt", None, None, False), "fr"),
+            (("clip.xx.srt", None, None, False), None),
+            (("clip.fr.srt", "es", "fr", False), "fr"),
+            (("clip.es.srt", "es", "fr", False), "es"),
+            (("clip.srt", "es", "fr", False), "es"),
+            (("translated.srt", "es", "fr", True), "fr"),
+            (("translated.de.srt", "es", None, True), "de"),
+            (("translated.srt", "es", None, True), None),
+            (("clip.EN.srt", None, None, False), "en"),
+        ]
+        for (name, source, target, against), expected in cases:
+            with self.subTest(name=name, source=source, target=target, against=against):
+                self.assertEqual(lang(Path(name), source, target, translated=against), expected)
+
+    def test_language_drift_record(self):
+        cues = video_subtitles.parse_subtitle_file(CHECK_FIXTURES / "language_drift.es.srt")
+        findings, skip = video_subtitles.check_language(cues, "es")
+        self.assertIsNone(skip)
+        (finding,) = findings
+        self.assertEqual(finding["id"], "language_drift:4")
+        self.assertIn("9 of 30 scored cues (30%, limit 10%) are in English (9)", finding["evidence"])
+        self.assertIn("Cues 4-6, 14-17, 28-30", finding["evidence"])
+        self.assertIn("not Spanish.", finding["evidence"])
+
+    def test_drift_evidence_names_the_language_given(self):
+        # The detector reads Norwegian as Bokmål ('nb'); the evidence names the language the user gave
+        cues = [cue(i + 1, i * 3.0, i * 3.0 + 2.5, "I really do not know what you are doing here today.")
+                for i in range(5)]
+        (finding,), _ = video_subtitles.check_language(cues, "no")
+        self.assertIn("not Norwegian.", finding["evidence"])
+
+    def test_drift_under_the_limit_is_info(self):
+        cues = video_subtitles.parse_subtitle_file(FIXTURES / "lang_gate" / "es_short_english_song.srt")
+        (finding,), _ = video_subtitles.check_language(cues, "es")
+        self.assertEqual((finding["check"], finding["severity"], finding["cues"]), ("language_drift", "info", [16, 17]))
+
+    def test_unknown_language_skips_only_the_language_check(self):
+        cues = video_subtitles.parse_subtitle_file(CHECK_FIXTURES / "loop.srt")
+        for language, why in ((None, "skipped: language unknown"),
+                              ("xx", "skipped: language unknown ('xx' is not a language code)")):
+            with self.subTest(language=language):
+                report = check_subtitle_cues(cues, language=language)
+                self.assertEqual(report.skipped["language_drift"], why)
+                self.assertEqual([f["check"] for f in report.findings], ["repeated_cues"])
+
+    def test_language_the_detector_does_not_know(self):
+        self.assertNotIn("haw", video_subtitles._detector_languages())
+        cues = video_subtitles.parse_subtitle_file(CHECK_FIXTURES / "good.srt")
+        self.assertEqual(video_subtitles.check_language(cues, "haw"),
+                         ([], "skipped: the language detector cannot check 'haw'"))
+
+
+class TestCheckModeAudioAndLanguage(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="test_check_mode_audio_"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.video = self.dir / "clip.mp4"
+        self.video.write_bytes(b"dummy")
+        self.wav = self.dir / "audio.wav"
+        write_wav(self.wav, 33.0)
+
+    def run_video(self, argv, speech, tagger, duration=33.0):
+        with no_network() as guards, \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=duration), \
+                mock.patch.object(video_subtitles, "extract_audio_track", fake_extract(self.wav)), \
+                mock.patch.object(video_subtitles, "detect_speech_regions", return_value=speech), \
+                mock.patch.object(video_subtitles, "load_music_tagger", return_value=tagger):
+            result = run_main([str(self.video), "--check", "--json", *argv])
+        for guard in guards:
+            guard.assert_not_called()
+        return result
+
+    def test_video_audio_checks_find_speech_and_music_holes(self):
+        cases = (("speech_hole.srt", SPEECH_HOLE_SPEECH, MusicFrom(0.0, 0.0)),
+                 ("music_hole.srt", MUSIC_HOLE_CUE_TIMES, MusicFrom(5.0, 27.0)))
+        for name, speech, tagger in cases:
+            with self.subTest(fixture=name):
+                shutil.copy(CHECK_FIXTURES / name, self.dir / "clip.srt")
+                code, out, _ = self.run_video([], speech, tagger)
+                self.assertEqual(code, 1)
+                (report,) = json.loads(out)["files"]
+                check, severity, cues, start, end = AUDIO_EXPECTED[name][2]
+                self.assertEqual([(f["check"], f["severity"], f["cues"], f["start"], f["end"]) for f in report["findings"]],
+                                 [(check, severity, cues, start, end)])
+                self.assertEqual(report["skipped"], {"language_drift": "skipped: language unknown"})
+
+    def test_min_hole_is_used(self):
+        shutil.copy(CHECK_FIXTURES / "speech_hole.srt", self.dir / "clip.srt")
+        code, out, _ = self.run_video(["--min-hole", "4"], SPEECH_HOLE_SPEECH, MusicFrom(0, 0))
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["files"][0]["findings"], [])
+
+    def test_language_flags_and_against(self):
+        shutil.copy(CHECK_FIXTURES / "good.srt", self.dir / "clip.srt")
+        shutil.copy(CHECK_FIXTURES / "language_drift.es.srt", self.dir / "clip.fr.srt")
+        code, out, _ = self.run_video(["--language", "english", "--translate-to", "es"], [], MusicFrom(0, 0), 95.0)
+        self.assertEqual(code, 1)
+        files = {Path(f["path"]).name: f for f in json.loads(out)["files"]}
+        # clip.fr.srt is neither role, so it is read as French (its tag): the Spanish in it is drift
+        self.assertEqual([f["check"] for f in files["clip.fr.srt"]["findings"]], ["language_drift"])
+        self.assertEqual(files["clip.srt"]["findings"], [])
+        against = self.dir / "translated.srt"
+        shutil.copy(FIXTURES / "lang_gate" / "es_clean.srt", against)
+        with no_network():
+            code, out, _ = run_main([str(CHECK_FIXTURES / "good.srt"), "--check", "--json", "--language", "en",
+                                     "--translate-to", "es", "--against", str(against)])
+        # The two unrelated fixtures do not line up, so the cue-by-cue translation report (EST-9478) has
+        # findings; the files' own checks have none, and the --against file is checked as Spanish
+        self.assertEqual(code, 1, out)
+        own, translated, pair = json.loads(out)["files"]
+        self.assertEqual((own["findings"], translated["findings"]), ([], []))
+        self.assertNotIn("language_drift", translated["skipped"])
+        self.assertTrue(pair["findings"])
+        self.assertNotIn("language_drift", {f["check"] for f in pair["findings"]})
+
+    def test_bare_file_text_report_says_no_audio(self):
+        with no_network():
+            code, out, _ = run_main([str(CHECK_FIXTURES / "good.srt"), "--check"])
+        self.assertEqual(code, 0)
+        self.assertIn("speech_hole: skipped: no audio", out)
+        self.assertIn("music_hole: skipped: no audio", out)
+
+    def test_video_with_no_audio(self):
+        shutil.copy(CHECK_FIXTURES / "good.srt", self.dir / "clip.srt")
+        with no_network(), mock.patch.object(video_subtitles, "probe_media_duration", return_value=40.0), \
+                mock.patch.object(video_subtitles, "extract_audio_track", side_effect=RuntimeError("no audio stream")):
+            code, out, _ = run_main([str(self.video), "--check", "--json"])
+        self.assertEqual(code, 0)
+        skipped = json.loads(out)["files"][0]["skipped"]
+        self.assertTrue(skipped["speech_hole"].startswith(NO_AUDIO))
+        self.assertTrue(skipped["music_hole"].startswith(NO_AUDIO))
+        self.assertNotIn("past_media_end", skipped)
+
+
+class TestCheckModeOffline(unittest.TestCase):
+    """The real voice detector, music-model lookup and language detector, with every network path refused."""
+
+    real_tagger_loader = True
+
+    def test_no_network_call(self):
+        from huggingface_hub import constants
+
+        directory = Path(tempfile.mkdtemp(prefix="test_check_offline_"))
+        self.addCleanup(shutil.rmtree, directory, True)
+        video_subtitles._MUSIC_TAGGERS.clear()
+        self.addCleanup(video_subtitles._MUSIC_TAGGERS.clear)
+        video = directory / "clip.mp4"
+        video.write_bytes(b"dummy")
+        shutil.copy(CHECK_FIXTURES / "language_drift.es.srt", directory / "clip.es.srt")
+        wav = directory / "audio.wav"
+        write_wav(wav, 95.0)
+        with no_network() as guards, mock.patch.object(constants, "HF_HUB_CACHE", str(directory / "hf")), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=95.0), \
+                mock.patch.object(video_subtitles, "extract_audio_track", fake_extract(wav)):
+            code, out, _ = run_main([str(video), "--check", "--json"])
+        for guard in guards:
+            guard.assert_not_called()
+        self.assertEqual(code, 1)
+        (report,) = json.loads(out)["files"]
+        self.assertEqual([f["check"] for f in report["findings"]], ["language_drift"])
+        self.assertEqual(report["skipped"], {"music_hole": "skipped: music model not downloaded"})
 
 
 if __name__ == "__main__":

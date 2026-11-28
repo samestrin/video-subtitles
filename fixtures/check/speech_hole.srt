@@ -1,0 +1,15 @@
+1
+00:00:00,000 --> 00:00:02,500
+Good morning, everyone.
+
+2
+00:00:03,000 --> 00:00:05,500
+Thanks for coming in today.
+
+3
+00:00:11,000 --> 00:00:13,500
+Let's get started.
+
+4
+00:00:14,000 --> 00:00:16,500
+Any questions before we begin?

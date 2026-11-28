@@ -508,7 +508,7 @@ class TestLoadMusicTagger(unittest.TestCase):
         self.assertEqual(first, ("tagger", path))
         self.assertIs(first, second)  # loaded once per run
         dl.assert_called_once_with(video_subtitles.MUSIC_TAGGER_REPO, video_subtitles.MUSIC_TAGGER_FILE,
-                                   revision=video_subtitles.MUSIC_TAGGER_REVISION)
+                                   revision=video_subtitles.MUSIC_TAGGER_REVISION, local_files_only=False)
         make.assert_called_once()
 
     def test_wrong_hash_is_refused(self):

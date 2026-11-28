@@ -972,14 +972,29 @@ class YamnetTagger:
         return scores[:, [YAMNET_MUSIC, YAMNET_SINGING]].max(axis=1)
 
 
-def load_music_tagger() -> YamnetTagger:
-    """Downloads the pinned YAMNet file (once; it is cached), checks its hash and loads it, once per run."""
+class MusicTaggerNotDownloaded(RuntimeError):
+    """load_music_tagger(local_files_only=True) found no YAMNet file in the local cache."""
+
+
+def load_music_tagger(local_files_only: bool = False) -> YamnetTagger:
+    """
+    Downloads the pinned YAMNet file (once; it is cached), checks its hash and loads it, once per run.
+    local_files_only: never download; raises MusicTaggerNotDownloaded when the file is not cached.
+    """
     if "yamnet" not in _MUSIC_TAGGERS:
         import hashlib
 
         from huggingface_hub import hf_hub_download
+        from huggingface_hub.utils import LocalEntryNotFoundError
 
-        path = Path(hf_hub_download(MUSIC_TAGGER_REPO, MUSIC_TAGGER_FILE, revision=MUSIC_TAGGER_REVISION))
+        try:
+            path = Path(hf_hub_download(
+                MUSIC_TAGGER_REPO, MUSIC_TAGGER_FILE, revision=MUSIC_TAGGER_REVISION, local_files_only=local_files_only
+            ))
+        except LocalEntryNotFoundError as e:
+            if not local_files_only:
+                raise
+            raise MusicTaggerNotDownloaded(str(e)) from e
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if digest != MUSIC_TAGGER_SHA256:
             raise RuntimeError(f"The music tagger at {path} failed its checksum ({digest}). Delete it and run again.")
@@ -3027,10 +3042,37 @@ CHECK_OPTIONS = {
 
 MEDIA_END_CHECK = "past_media_end"
 NO_MEDIA_DURATION = "skipped: no media duration"
+SPEECH_HOLE_CHECK = "speech_hole"
+MUSIC_HOLE_CHECK = "music_hole"
+LANGUAGE_DRIFT_CHECK = "language_drift"
+AUDIO_CHECKS = (SPEECH_HOLE_CHECK, MUSIC_HOLE_CHECK)
+NO_AUDIO = "skipped: no audio"
+MUSIC_MODEL_MISSING = "skipped: music model not downloaded"
+LANGUAGE_UNKNOWN = "skipped: language unknown"
 
 
 class CheckUsageError(Exception):
     """A PATH --check cannot read (missing, a directory, unsupported or unreadable): exit code 2."""
+
+
+class CheckAudio:
+    """
+    What the audio checks need from the video, read once for all its subtitle files: the length of
+    its audio, where the voice detector hears speech and where the tagger hears music (None when
+    that detector could not run), and the audio checks skipped with their reason.
+    """
+
+    def __init__(
+        self,
+        duration: Optional[float] = None,
+        speech_regions: Optional[List[Tuple[float, float]]] = None,
+        music_spans: Optional[List[Tuple[float, float]]] = None,
+        skipped: Optional[Dict[str, str]] = None,
+    ):
+        self.duration = duration
+        self.speech_regions = speech_regions
+        self.music_spans = music_spans
+        self.skipped = dict(skipped or {})
 
 
 class CheckReport:
@@ -3130,16 +3172,166 @@ def check_timing(cues: Sequence[SubtitleCue], media_duration: Optional[float] = 
     return findings
 
 
+def span_finding(
+    check: str, severity: str, start: float, end: float, cues: Sequence[SubtitleCue], evidence: str
+) -> Dict[str, Any]:
+    """A finding for a stretch of time (a hole) rather than for cues: the id is the check and its start."""
+    return {
+        "id": f"{check}:{start:.3f}s",
+        "check": check,
+        "severity": severity,
+        "start": round(start, 3),
+        "end": round(end, 3),
+        "cues": [cue.index for cue in cues],
+        "evidence": evidence,
+    }
+
+
+def _neighbours(ordered: Sequence[SubtitleCue], start: float, end: float) -> List[SubtitleCue]:
+    """The cue that ends last at or before start and the first that starts at or after end, if any."""
+    before = [c for c in ordered if c.end <= start + CHECK_TIME_SLACK]
+    after = [c for c in ordered if c.start >= end - CHECK_TIME_SLACK]
+    return ([max(before, key=lambda c: c.end)] if before else []) + after[:1]
+
+
+def _between(neighbours: Sequence[SubtitleCue], start: float) -> str:
+    if len(neighbours) == 2:
+        return f", between cue {neighbours[0].index} and cue {neighbours[1].index}"
+    if neighbours:
+        side = "after" if neighbours[0].end <= start + CHECK_TIME_SLACK else "before"
+        return f", {side} cue {neighbours[0].index}"
+    return ""
+
+
+def check_speech_holes(
+    cues: Sequence[SubtitleCue],
+    speech_regions: Sequence[Tuple[float, float]],
+    min_hole: float = HOLE_MIN_SECONDS,
+) -> Tuple[List[Dict[str, Any]], List[CaptionHole]]:
+    """
+    Speech the voice detector hears that no cue covers, for at least min_hole seconds
+    (find_caption_holes). Long silent gaps are not reported: only speech counts. Returns the
+    findings and the holes, which the music check leaves alone.
+    """
+    ordered = sorted(cues, key=lambda c: c.start)
+    end = max([b for _, b in speech_regions] + [c.end for c in ordered] + [0.0])
+    holes = find_caption_holes(ordered, speech_regions, end, min_hole, min_gap=float("inf"))
+    findings = []
+    for hole in holes:
+        neighbours = _neighbours(ordered, hole.start, hole.end)
+        length = hole.end - hole.start
+        if hole.kind == "ended_early" and hole.cue is not None:
+            evidence = (f"cue {hole.cue.index} ends at {format_timestamp(hole.cue.end)} "
+                        f"but the speech goes on for {length:.1f} s")
+        else:
+            evidence = f"{length:.1f} s of speech with no caption{_between(neighbours, hole.start)}"
+        findings.append(span_finding(SPEECH_HOLE_CHECK, "warn", hole.start, hole.end, neighbours, evidence))
+    return findings, holes
+
+
+def check_music_holes(
+    cues: Sequence[SubtitleCue],
+    music_spans: Sequence[Tuple[float, float]],
+    holes: Sequence[CaptionHole] = (),
+) -> List[Dict[str, Any]]:
+    """
+    Stretches of music of MUSIC_GAP_SECONDS or more that no cue covers and no speech hole holds
+    (find_music_holes): lyrics that may be missing. A song with an INSTRUMENTAL_TEXT cue is captioned.
+    """
+    ordered = sorted(cues, key=lambda c: c.start)
+    instrumental = [c for c in ordered if " ".join(c.lines) == INSTRUMENTAL_TEXT]
+    spans = [(a, b) for a, b in music_spans if not any(c.start < b and c.end > a for c in instrumental)]
+    findings = []
+    for hole in find_music_holes(ordered, spans, holes):
+        neighbours = _neighbours(ordered, hole.start, hole.end)
+        evidence = (f"{hole.end - hole.start:.1f} s of music with no caption{_between(neighbours, hole.start)}; "
+                    "lyrics may be missing")
+        findings.append(span_finding(MUSIC_HOLE_CHECK, "warn", hole.start, hole.end, neighbours, evidence))
+    return findings
+
+
+def check_language(
+    cues: Sequence[SubtitleCue], language: Optional[str]
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """
+    Cues in another language than the file's (detect_language_drift, offline). Over
+    LANG_CHECK_THRESHOLD of the scored cues is an error (translation would stop); fewer is info.
+    Returns the findings, or the reason the check was skipped.
+    """
+    if language is None:
+        return [], LANGUAGE_UNKNOWN
+    if language not in WHISPER_LANGUAGES:
+        return [], f"{LANGUAGE_UNKNOWN} ('{language}' is not a language code)"
+    report = detect_language_drift(cues, language)
+    if not report.supported:
+        return [], f"skipped: the language detector cannot check '{language}'"
+    if not report.off_language:
+        return [], None
+    drifted = [cue for a, b in report.ranges for cue in cues[a - 1 : b]]
+    languages = ", ".join(
+        f"{language_name(lang)} ({count})" for lang, count in sorted(report.languages.items(), key=lambda i: -i[1])
+    )
+    ranges = ", ".join(f"{cues[a - 1].index}-{cues[b - 1].index}" if a != b else str(cues[a - 1].index)
+                       for a, b in report.ranges)
+    examples = " | ".join(f"'{line[:80]}'" for line in report.examples)
+    severity = "error" if report.share > LANG_CHECK_THRESHOLD else "info"
+    evidence = (
+        f"{report.off_language} of {report.scored} scored cues ({report.share:.0%}, limit "
+        f"{LANG_CHECK_THRESHOLD:.0%}) are in {languages}, not {language_name(language)}. "
+        f"Cues {ranges}. Examples: {examples}"
+    )
+    return [check_finding(LANGUAGE_DRIFT_CHECK, severity, drifted, evidence)], None
+
+
+def check_file_language(
+    path: Path, source: Optional[str], target: Optional[str], translated: bool = False
+) -> Optional[str]:
+    """
+    The language a subtitle file should be in. The translation (the --against file, or a file
+    tagged with the --translate-to code) takes target; an untagged file or one tagged with the
+    source code takes source (--language). When that is not given, the file's last name tag
+    ('clip.en.srt' -> 'en') if it is a known language code; else None. A file tagged with another
+    known language (clip.en.srt next to a Spanish source) is neither, so it takes its tag.
+    """
+    stem = path.name[: -len(path.suffix)] if path.suffix else path.name
+    tag = stem.rsplit(".", 1)[1].lower() if "." in stem else None
+    tag = tag if tag in WHISPER_LANGUAGES else None
+    if translated or (target is not None and tag == target):
+        return target or tag
+    if tag is None or tag == source:
+        return source or tag
+    return tag
+
+
 def check_subtitle_cues(
     cues: List[SubtitleCue],
     media_duration: Optional[float] = None,
     media_skip: str = NO_MEDIA_DURATION,
     path: Optional[Path] = None,
+    audio: Optional[CheckAudio] = None,
+    language: Optional[str] = None,
+    min_hole: float = HOLE_MIN_SECONDS,
 ) -> CheckReport:
-    """Runs every check that needs only the cues (and the media length, when known). Deterministic."""
-    findings = check_loops(cues) + check_timing(cues, media_duration)
-    findings.sort(key=lambda f: (f["start"], f["cues"][0], f["check"]))
+    """
+    Runs every check: on the cues, the media length when known, the video's audio (speech and
+    music holes; skipped with no audio) and the file's language (skipped when unknown). Deterministic.
+    """
+    if audio is None:
+        audio = CheckAudio(skipped={check: NO_AUDIO for check in AUDIO_CHECKS})
     skipped = {} if media_duration is not None else {MEDIA_END_CHECK: media_skip}
+    findings = check_loops(cues) + check_timing(cues, media_duration)
+    holes: List[CaptionHole] = []
+    if audio.speech_regions is not None:
+        speech_findings, holes = check_speech_holes(cues, audio.speech_regions, min_hole)
+        findings += speech_findings
+    if audio.music_spans is not None:
+        findings += check_music_holes(cues, audio.music_spans, holes)
+    skipped.update(audio.skipped)
+    language_findings, language_skip = check_language(cues, language)
+    findings += language_findings
+    if language_skip:
+        skipped[LANGUAGE_DRIFT_CHECK] = language_skip
+    findings.sort(key=lambda f: (f["start"], f["cues"][0] if f["cues"] else 0, f["check"]))
     return CheckReport(path, findings, skipped)
 
 
@@ -3427,17 +3619,49 @@ def probe_media_duration(path: Path, timeout: float = FFPROBE_TIMEOUT) -> Option
     return duration
 
 
-def check_media_duration(video_path: Path) -> Tuple[Optional[float], Optional[str]]:
+def check_music_spans(wav_path: Path) -> Tuple[Optional[List[Tuple[float, float]]], Optional[str]]:
+    """
+    Where music plays in the WAV, with YAMNet from the local cache only: --check never downloads.
+    Returns the spans, or None and the reason the music check is skipped.
+    """
+    try:
+        tagger = load_music_tagger(local_files_only=True)
+    except MusicTaggerNotDownloaded:
+        return None, MUSIC_MODEL_MISSING
+    except Exception as e:
+        return None, f"skipped: music model could not run ({e})"
+    try:
+        return detect_music_spans(wav_path, tagger), None
+    except Exception as e:
+        return None, f"skipped: music detection failed ({e})"
+
+
+def read_check_audio(video_path: Path) -> CheckAudio:
+    """Extracts the video's audio once and finds its length, speech and music for the audio checks."""
+    try:
+        with extract_audio_track(video_path) as wav_path:
+            audio = CheckAudio(duration=_wav_duration(wav_path))
+            try:
+                audio.speech_regions = detect_speech_regions(wav_path)
+            except Exception as e:
+                audio.skipped[SPEECH_HOLE_CHECK] = f"skipped: voice detection failed ({e})"
+            audio.music_spans, music_skip = check_music_spans(wav_path)
+            if music_skip:
+                audio.skipped[MUSIC_HOLE_CHECK] = music_skip
+            return audio
+    except Exception as e:
+        logger.debug(f"No audio for '{video_path.name}': {e}")
+        return CheckAudio(skipped={check: f"{NO_AUDIO} ({e})" for check in AUDIO_CHECKS})
+
+
+def check_media_duration(video_path: Path, audio: CheckAudio) -> Tuple[Optional[float], Optional[str]]:
     """The video's length (ffprobe, else the length of its extracted audio), or None and the skip reason."""
     duration = probe_media_duration(video_path)
     if duration is not None:
         return duration, None
-    try:
-        with extract_audio_track(video_path) as wav_path:
-            return _wav_duration(wav_path), None
-    except Exception as e:
-        logger.debug(f"No media duration for '{video_path.name}': {e}")
-        return None, f"{NO_MEDIA_DURATION} (ffprobe and audio extraction could not read '{video_path.name}')"
+    if audio.duration is not None:
+        return audio.duration, None
+    return None, f"{NO_MEDIA_DURATION} (ffprobe and audio extraction could not read '{video_path.name}')"
 
 
 def find_check_subtitle_files(
@@ -3532,6 +3756,8 @@ def run_check(
             if flag == "--translate-to" and code not in WHISPER_LANGUAGES:
                 parser.error(f"--translate-to: unknown language '{value}'.")
             tags.append(code)
+    source = normalize_language_code(args.language)
+    target = normalize_language_code(args.translate_to)
 
     try:
         files, video = check_targets(
@@ -3542,26 +3768,33 @@ def run_check(
             if args.against.suffix.lower() not in SUBTITLE_EXTENSIONS:
                 raise CheckUsageError(f"--against takes an .srt/.vtt file, not '{args.against}'.")
             against, _ = check_targets(args.against)
-            files += against
-        loaded = [(path, load_check_cues(path)) for path in files]
+        else:
+            against = []
+        loaded = [(path, load_check_cues(path), path in against) for path in files + against]
     except CheckUsageError as e:
         print(f"{parser.prog}: error: {e}", file=sys.stderr)
         return EXIT_USAGE
 
-    duration, media_skip = check_media_duration(video) if video is not None else (None, NO_MEDIA_DURATION)
-    reports = [check_subtitle_cues(cues, duration, media_skip or NO_MEDIA_DURATION, path) for path, cues in loaded]
-    cues_of = dict(loaded)
-    source_tag = normalize_language_code(args.language) if args.language else None
-    target_tag = normalize_language_code(args.translate_to) if args.translate_to else None
-    for source_path, translated_path, reason in translation_pairs(
-        own_files, video, args.against, source_tag, target_tag
-    ):
+    if video is not None:
+        audio = read_check_audio(video)
+        duration, media_skip = check_media_duration(video, audio)
+    else:
+        audio, (duration, media_skip) = None, (None, NO_MEDIA_DURATION)
+    reports = [
+        check_subtitle_cues(
+            cues, duration, media_skip or NO_MEDIA_DURATION, path, audio,
+            check_file_language(path, source, target, translated), args.min_hole,
+        )
+        for path, cues, translated in loaded
+    ]
+    cues_of = {path: cues for path, cues, _ in loaded}
+    for source_path, translated_path, reason in translation_pairs(own_files, video, args.against, source, target):
         if reason is not None:
             reports.append(CheckReport(translated_path, [], {TRANSLATION_PAIR_CHECK: reason}, pair=True))
             continue
         reports.append(check_translation_pair(
             cues_of[source_path], cues_of[translated_path],
-            source_tag or file_language_tag(source_path), target_tag or file_language_tag(translated_path),
+            source or file_language_tag(source_path), target or file_language_tag(translated_path),
             args.max_line_len, args.max_lines, translated_path, source_path,
         ))
 

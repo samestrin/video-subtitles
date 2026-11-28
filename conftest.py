@@ -18,7 +18,7 @@ def _no_music_tagger_download(request, monkeypatch):
     if getattr(request.cls, "real_tagger_loader", False):
         return
 
-    def refuse():
+    def refuse(*args, **kwargs):
         raise RuntimeError("tests do not download the music tagger")
 
     monkeypatch.setattr(video_subtitles, "load_music_tagger", refuse)
