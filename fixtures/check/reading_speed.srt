@@ -1,0 +1,12 @@
+1
+00:00:01,000 --> 00:00:03,000
+Everybody, stay calm.
+
+2
+00:00:03,500 --> 00:00:05,000
+The exits are on both sides of
+the hall, behind the red doors.
+
+3
+00:00:06,000 --> 00:00:08,000
+Walk, do not run.

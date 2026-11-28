@@ -2995,6 +2995,302 @@ def discover_video_files(input_target: Path) -> List[Path]:
 
 
 # ----------------------------------------------------------------------
+# Subtitle Quality Check (--check)
+# ----------------------------------------------------------------------
+# Reads finished subtitle files and reports problems, with no model call and no network.
+# Each finding is a plain dict: {id, check, severity, start, end, cues, evidence}.
+
+# A cue longer than this stays on screen past the speech it belongs to
+CHECK_MAX_CUE_SECONDS = 7.0
+# Characters per second (newlines read as spaces) above which a cue cannot be read in time
+CHECK_MAX_CHARS_PER_SECOND = 20.0
+# Shortest run of identical cues reported as a loop; runs of LOOP_GATE_MIN_RUN or more are errors
+CHECK_LOOP_MIN_RUN = 3
+# Timecodes have millisecond precision
+CHECK_TIME_SLACK = 0.001
+# A short last cue may be held a little past the media end (extend_short_cues); more is reported
+CHECK_MEDIA_END_SLACK = 0.5
+
+EXIT_USAGE = 2
+
+SUBTITLE_EXTENSIONS = (".srt", ".vtt")
+
+# Options --check accepts: the path, lookup-only options and settings retries are built from.
+# Every other option makes or changes files and is a usage error with --check.
+CHECK_OPTIONS = {
+    "input", "check", "against", "json", "verbose",
+    "language", "translate_to", "max_line_len", "max_lines", "min_hole",
+    "api_url", "api_key", "llm_url", "llm_model", "llm_api_key",
+    "fill_gaps", "fill_gaps_url", "fill_gaps_model",
+    "output_dir", "output_format",
+}
+
+MEDIA_END_CHECK = "past_media_end"
+NO_MEDIA_DURATION = "skipped: no media duration"
+
+
+class CheckUsageError(Exception):
+    """A PATH --check cannot read (missing, a directory, unsupported or unreadable): exit code 2."""
+
+
+class CheckReport:
+    """The findings for one subtitle file, and the checks skipped for it with their reason."""
+
+    def __init__(self, path: Optional[Path], findings: List[Dict[str, Any]], skipped: Dict[str, str]):
+        self.path = path
+        self.findings = findings
+        self.skipped = skipped
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"path": str(self.path), "findings": self.findings, "skipped": self.skipped}
+
+
+def check_finding(
+    check: str, severity: str, cues: Sequence[SubtitleCue], evidence: str, key: Optional[SubtitleCue] = None
+) -> Dict[str, Any]:
+    """
+    One finding record. The id is the check and the number of the cue with the problem (key,
+    else the first cue), so it is stable between runs and unique within a file.
+    """
+    return {
+        "id": f"{check}:{(key or cues[0]).index}",
+        "check": check,
+        "severity": severity,
+        "start": round(min(cue.start for cue in cues), 3),
+        "end": round(max(cue.end for cue in cues), 3),
+        "cues": [cue.index for cue in cues],
+        "evidence": evidence,
+    }
+
+
+def check_loops(cues: List[SubtitleCue]) -> List[Dict[str, Any]]:
+    """Runs of identical cues (the transcript looped). '♪ instrumental music ♪' cues may repeat."""
+    findings = []
+    for start, end, text in detect_repeated_cue_runs(cues, min_run=CHECK_LOOP_MIN_RUN):
+        if text == INSTRUMENTAL_TEXT:
+            continue
+        run = cues[start : end + 1]
+        severity = "error" if len(run) >= LOOP_GATE_MIN_RUN else "warn"
+        findings.append(check_finding(
+            "repeated_cues", severity, run, f'cues {run[0].index}-{run[-1].index} repeat "{text[:60]}"'
+        ))
+    return findings
+
+
+def check_timing(cues: Sequence[SubtitleCue], media_duration: Optional[float] = None) -> List[Dict[str, Any]]:
+    """Overlapping, long, too fast to read and empty cues, and cues past the media end when it is known."""
+    findings = []
+    latest: Optional[SubtitleCue] = None  # the earlier cue that ends last
+    for cue in cues:
+        duration = cue.end - cue.start
+        text = " ".join(cue.lines)
+        if latest is not None and cue.start < latest.end - CHECK_TIME_SLACK:
+            findings.append(check_finding(
+                "overlap", "warn", [latest, cue],
+                f"cue {cue.index} starts at {format_timestamp(cue.start)}, "
+                f"{latest.end - cue.start:.3f} s before cue {latest.index} ends",
+                key=cue,
+            ))
+        if latest is None or cue.end > latest.end:
+            latest = cue
+        if duration > CHECK_MAX_CUE_SECONDS + CHECK_TIME_SLACK:
+            findings.append(check_finding(
+                "long_cue", "warn", [cue],
+                f"cue {cue.index} is on screen for {duration:.3f} s (limit {CHECK_MAX_CUE_SECONDS:g} s)",
+            ))
+        if text and duration > 0 and len(text) / duration > CHECK_MAX_CHARS_PER_SECOND:
+            findings.append(check_finding(
+                "reading_speed", "warn", [cue],
+                f"cue {cue.index} has {len(text)} characters in {duration:.3f} s "
+                f"({len(text) / duration:.1f} per second, limit {CHECK_MAX_CHARS_PER_SECOND:g})",
+            ))
+        if not text:
+            findings.append(check_finding("empty_cue", "warn", [cue], f"cue {cue.index} has no text"))
+        if media_duration is not None and cue.end > media_duration + CHECK_MEDIA_END_SLACK:
+            # A cue that starts after the end can never be seen; one that only ends late is cut short
+            severity = "error" if cue.start >= media_duration else "warn"
+            findings.append(check_finding(
+                MEDIA_END_CHECK, severity, [cue],
+                f"cue {cue.index} ends at {format_timestamp(cue.end)}, "
+                f"after the media ends at {format_timestamp(media_duration)}",
+            ))
+    return findings
+
+
+def check_subtitle_cues(
+    cues: List[SubtitleCue],
+    media_duration: Optional[float] = None,
+    media_skip: str = NO_MEDIA_DURATION,
+    path: Optional[Path] = None,
+) -> CheckReport:
+    """Runs every check that needs only the cues (and the media length, when known). Deterministic."""
+    findings = check_loops(cues) + check_timing(cues, media_duration)
+    findings.sort(key=lambda f: (f["start"], f["cues"][0], f["check"]))
+    skipped = {} if media_duration is not None else {MEDIA_END_CHECK: media_skip}
+    return CheckReport(path, findings, skipped)
+
+
+def probe_media_duration(path: Path, timeout: float = FFPROBE_TIMEOUT) -> Optional[float]:
+    """Media length in seconds from ffprobe's format=duration, or None when it cannot be read."""
+    # Mirrors service/limits.py probe_duration, which the CLI must not import
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        return None
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    try:
+        duration = float(proc.stdout.strip())
+    except ValueError:
+        return None
+    if proc.returncode != 0 or not math.isfinite(duration) or not duration > 0:
+        return None
+    return duration
+
+
+def check_media_duration(video_path: Path) -> Tuple[Optional[float], Optional[str]]:
+    """The video's length (ffprobe, else the length of its extracted audio), or None and the skip reason."""
+    duration = probe_media_duration(video_path)
+    if duration is not None:
+        return duration, None
+    try:
+        with extract_audio_track(video_path) as wav_path:
+            return _wav_duration(wav_path), None
+    except Exception as e:
+        logger.debug(f"No media duration for '{video_path.name}': {e}")
+        return None, f"{NO_MEDIA_DURATION} (ffprobe and audio extraction could not read '{video_path.name}')"
+
+
+def find_check_subtitle_files(
+    video_path: Path,
+    output_dir: Optional[Path] = None,
+    output_format: Optional[str] = None,
+    tags: Sequence[str] = (),
+) -> List[Path]:
+    """
+    The subtitle files a run on video_path wrote, by the export naming: '<stem>.<ext>' and
+    '<stem>.<tag>.<ext>' for a known language code or one of tags. Without output_format the
+    SRT is taken and the VTT only where no SRT exists; 'both' takes both.
+    """
+    target_dir = output_dir if output_dir is not None else video_path.parent
+    prefix = video_path.stem + "."
+    found_tags = set(tags)
+    if target_dir.is_dir():
+        for path in target_dir.iterdir():
+            name = path.name
+            if name.startswith(prefix) and path.suffix.lower() in SUBTITLE_EXTENSIONS:
+                tag = name[len(prefix) : -len(path.suffix)]
+                if tag in WHISPER_LANGUAGES:
+                    found_tags.add(tag)
+    files: List[Path] = []
+    for tag in [None, *sorted(found_tags)]:
+        paths = planned_subtitle_paths(video_path, output_format or "both", output_dir, tag)
+        existing = [path for path in paths.values() if path.is_file()]
+        files.extend(existing if output_format else existing[:1])
+    return files
+
+
+def load_check_cues(path: Path) -> List[SubtitleCue]:
+    """Reads an SRT or VTT file for --check. Anything it cannot read is a CheckUsageError."""
+    try:
+        cues = parse_subtitle_file(path)
+        if not cues:
+            content = path.read_text(encoding="utf-8-sig").strip()
+            if content and content.split(None, 1)[0] != "WEBVTT":
+                raise CheckUsageError(f"'{path}' has no subtitle cues.")
+    except (OSError, UnicodeDecodeError, ValueError) as e:
+        raise CheckUsageError(f"Cannot read '{path}': {e}") from e
+    return cues
+
+
+def check_targets(
+    path: Path,
+    output_dir: Optional[Path] = None,
+    output_format: Optional[str] = None,
+    tags: Sequence[str] = (),
+) -> Tuple[List[Path], Optional[Path]]:
+    """The subtitle files to check for PATH, and the video they belong to (None for a bare SRT/VTT)."""
+    if not path.exists():
+        raise CheckUsageError(f"'{path}' does not exist.")
+    if path.is_dir():
+        raise CheckUsageError(f"'{path}' is a directory. --check takes one video or one .srt/.vtt file.")
+    suffix = path.suffix.lower()
+    if suffix in SUBTITLE_EXTENSIONS:
+        return [path], None
+    if suffix in VIDEO_EXTENSIONS:
+        files = find_check_subtitle_files(path, output_dir, output_format, tags)
+        if not files:
+            looked = output_dir if output_dir is not None else path.parent
+            raise CheckUsageError(f"No subtitle files for '{path.name}' in '{looked}'.")
+        return files, path
+    raise CheckUsageError(f"'{path}' is not a video or an .srt/.vtt file.")
+
+
+def supplied_options(argv: Optional[Sequence[str]]) -> set:
+    """The dests of the options given on the command line (not those left at their default)."""
+    probe = build_parser()
+    unset = object()
+    for action in probe._actions:
+        if action.dest != "help":
+            action.default = unset
+    namespace = probe.parse_args(argv)
+    return {dest for dest, value in vars(namespace).items() if value is not unset}
+
+
+def run_check(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
+) -> int:
+    """--check: reads the subtitle files for args.input and prints their findings. Writes nothing."""
+    supplied = supplied_options(argv)
+    option_names = {a.dest: max(a.option_strings, key=len) for a in parser._actions if a.option_strings}
+    refused = sorted(option_names[dest] for dest in supplied - CHECK_OPTIONS)
+    if refused:
+        parser.error(f"--check only reads subtitles; it cannot be combined with {', '.join(refused)}.")
+    tags = []
+    for flag, value in (("--language", args.language), ("--translate-to", args.translate_to)):
+        if value:
+            code = normalize_language_code(value)
+            if flag == "--translate-to" and code not in WHISPER_LANGUAGES:
+                parser.error(f"--translate-to: unknown language '{value}'.")
+            tags.append(code)
+
+    try:
+        files, video = check_targets(
+            args.input, args.output_dir, args.output_format if "output_format" in supplied else None, tags
+        )
+        if args.against is not None:
+            if args.against.suffix.lower() not in SUBTITLE_EXTENSIONS:
+                raise CheckUsageError(f"--against takes an .srt/.vtt file, not '{args.against}'.")
+            against, _ = check_targets(args.against)
+            files += against
+        loaded = [(path, load_check_cues(path)) for path in files]
+    except CheckUsageError as e:
+        print(f"{parser.prog}: error: {e}", file=sys.stderr)
+        return EXIT_USAGE
+
+    duration, media_skip = check_media_duration(video) if video is not None else (None, NO_MEDIA_DURATION)
+    reports = [check_subtitle_cues(cues, duration, media_skip or NO_MEDIA_DURATION, path) for path, cues in loaded]
+
+    if args.json:
+        print(json.dumps({"files": [report.to_dict() for report in reports]}, ensure_ascii=False, indent=2))
+    else:
+        for report in reports:
+            print(f"{report.path}: {len(report.findings)} finding(s)")
+            for f in report.findings:
+                print(f"  [{f['severity']}] {f['check']} {format_timestamp(f['start'])} --> "
+                      f"{format_timestamp(f['end'])}: {f['evidence']}")
+            for check, reason in report.skipped.items():
+                print(f"  {check}: {reason}")
+    problems = any(f["severity"] in ("error", "warn") for report in reports for f in report.findings)
+    return 1 if problems else 0
+
+
+# ----------------------------------------------------------------------
 # CLI Interface
 # ----------------------------------------------------------------------
 
@@ -3022,7 +3318,28 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "input",
         type=Path,
-        help="Path to a video file or directory of videos (batch mode).",
+        help="Path to a video file or directory of videos (batch mode). "
+             "With --check: one video (its subtitle files are found by name) or one .srt/.vtt file.",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        default=False,
+        help="Check existing subtitles instead of making them: report loops and timing problems "
+             "in the subtitle files of PATH, with no model call and no network. Writes nothing.",
+    )
+    parser.add_argument(
+        "--against",
+        type=Path,
+        default=None,
+        metavar="TRANSLATED",
+        help="With --check: the translated .srt/.vtt file of PATH, checked too.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        default=False,
+        help="With --check: print the findings as JSON.",
     )
     parser.add_argument(
         "--model",
@@ -3285,6 +3602,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         ("--min-music-gap", args.min_music_gap)):
         if not value > 0:
             parser.error(f"{name} must be greater than 0 (got {value}).")
+    if args.check:
+        return run_check(parser, args, argv)
+    if args.against is not None or args.json:
+        parser.error("--against and --json work only with --check.")
     if args.repair_only:
         if not args.translate_to or not args.language:
             parser.error("--repair-only works on an existing pair: it needs --translate-to and --language.")
