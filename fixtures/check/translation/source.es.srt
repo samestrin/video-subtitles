@@ -1,0 +1,43 @@
+1
+00:00:00,000 --> 00:00:03,000
+No sé qué estás haciendo aquí, mi amor.
+
+2
+00:00:03,500 --> 00:00:06,500
+¿Dónde está el dinero que te di ayer?
+
+3
+00:00:07,000 --> 00:00:10,000
+Te lo juro por mi madre, yo no fui.
+
+4
+00:00:10,500 --> 00:00:13,500
+Vamos a la casa de mi abuela mañana.
+
+5
+00:00:14,000 --> 00:00:17,000
+Pero eso no tiene nada que ver contigo.
+
+6
+00:00:17,500 --> 00:00:20,500
+Ella me dijo que no quería volver nunca más.
+
+7
+00:00:21,000 --> 00:00:24,000
+Señor Ramírez, lo esperan en la oficina.
+
+8
+00:00:24,500 --> 00:00:27,500
+Mañana vamos a cenar con tus padres.
+
+9
+00:00:28,000 --> 00:00:31,000
+No olvides comprar el pan de camino a casa.
+
+10
+00:00:31,500 --> 00:00:34,500
+Tenemos que hablar de lo que pasó anoche.
+
+11
+00:00:35,000 --> 00:00:36,500
+Ramírez.

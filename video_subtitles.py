@@ -3036,13 +3036,26 @@ class CheckUsageError(Exception):
 class CheckReport:
     """The findings for one subtitle file, and the checks skipped for it with their reason."""
 
-    def __init__(self, path: Optional[Path], findings: List[Dict[str, Any]], skipped: Dict[str, str]):
+    def __init__(
+        self,
+        path: Optional[Path],
+        findings: List[Dict[str, Any]],
+        skipped: Dict[str, str],
+        source: Optional[Path] = None,
+        pair: bool = False,
+    ):
         self.path = path
         self.findings = findings
         self.skipped = skipped
+        # A translation pair report: path is the translation, source its source file (None when unknown)
+        self.pair = pair or source is not None
+        self.source = source
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"path": str(self.path), "findings": self.findings, "skipped": self.skipped}
+        data = {"path": str(self.path), "findings": self.findings, "skipped": self.skipped}
+        if self.pair:
+            data["source"] = str(self.source) if self.source is not None else None
+        return data
 
 
 def check_finding(
@@ -3128,6 +3141,267 @@ def check_subtitle_cues(
     findings.sort(key=lambda f: (f["start"], f["cues"][0], f["check"]))
     skipped = {} if media_duration is not None else {MEDIA_END_CHECK: media_skip}
     return CheckReport(path, findings, skipped)
+
+
+# --- Translation pairs: a source file and its translation, compared cue by cue ---
+
+# A translated cue whose start or end is further than this from its source cue is misaligned
+# (translate_cues keeps the timecodes of the source)
+CHECK_ALIGN_SLACK = 0.5
+# Translated length over source length (characters) outside these bounds is reported
+CHECK_MIN_LENGTH_RATIO = 0.3
+CHECK_MAX_LENGTH_RATIO = 3.0
+# Cue pairs where neither text has this many characters are not compared by length
+CHECK_RATIO_MIN_CHARS = 20
+# The same translation for this many different source lines (of LANG_CHECK_MIN_CHARS letters or more) is filler
+CHECK_FILLER_MIN_SOURCES = 3
+
+TRANSLATION_PAIR_CHECK = "translation"
+LANGUAGE_UNKNOWN = "skipped: language unknown"
+
+
+def _letters(text: str) -> int:
+    return sum(ch.isalpha() for ch in text)
+
+
+def _same_text(a: str, b: str) -> bool:
+    return " ".join(a.casefold().split()) == " ".join(b.casefold().split())
+
+
+def _detector_code(code: Optional[str]) -> Optional[str]:
+    """The detector's code for a language, or None when it is unknown or the detector lacks it."""
+    code = {"no": "nb"}.get(code or "", code)
+    return code if code in _detector_languages() else None
+
+
+def _overlap(a: SubtitleCue, b: SubtitleCue) -> float:
+    return min(a.end, b.end) - max(a.start, b.start)
+
+
+def _best_overlaps(cues: Sequence[SubtitleCue], others: Sequence[SubtitleCue]) -> List[Optional[int]]:
+    """
+    For each cue, the position in others of the cue it overlaps most, or None. Ties go to the closest
+    timecodes, then the first. A zero-length cue matches a cue it touches.
+    """
+    best: List[Optional[int]] = []
+    for cue in cues:
+        found, most = None, None
+        for i, other in enumerate(others):
+            if other.start > cue.end + CHECK_TIME_SLACK:
+                break
+            overlap = _overlap(cue, other)
+            point = min(cue.end - cue.start, other.end - other.start) <= CHECK_TIME_SLACK
+            if overlap > CHECK_TIME_SLACK or (point and overlap >= -CHECK_TIME_SLACK):
+                score = (round(overlap, 3), -abs(cue.start - other.start) - abs(cue.end - other.end))
+                if most is None or score > most:
+                    found, most = i, score
+        best.append(found)
+    return best
+
+
+def _cue_range(cues: Sequence[SubtitleCue]) -> str:
+    return f"cues {cues[0].index}-{cues[-1].index}"
+
+
+def check_translation_pair(
+    source: List[SubtitleCue],
+    translated: List[SubtitleCue],
+    source_lang: Optional[str],
+    target_lang: Optional[str],
+    max_line_len: int = 42,
+    max_lines: int = 2,
+    path: Optional[Path] = None,
+    source_path: Optional[Path] = None,
+) -> CheckReport:
+    """
+    Compares a translation with its source cue by cue, by time. Missing, merged, split and extra cues
+    (any difference in cue count shows as one of these) and misaligned timecodes are found first; the
+    text checks then run on the cues that pair one to one: untranslated (identical to the source, or
+    still in the source language), not in the target language, length outliers and filler. Cues over
+    the line limits are checked on every translated cue. Cue numbers in a finding are those of the
+    translation, except for a missing cue, which has none. Lyrics are not scored for language, since a
+    song may stay in another language. Deterministic; no model or network call.
+    """
+    source = sorted(source, key=lambda c: (c.start, c.end))
+    translated = sorted(translated, key=lambda c: (c.start, c.end))
+    findings: List[Dict[str, Any]] = []
+    skipped: Dict[str, str] = {}
+    source_code, target_code = _detector_code(source_lang), _detector_code(target_lang)
+    if source_code is None:
+        reason = LANGUAGE_UNKNOWN if not source_lang else f"skipped: the detector cannot check '{source_lang}'"
+        skipped["untranslated"] = f"{reason}; only lines identical to the source are checked"
+    if target_code is None:
+        skipped["wrong_language"] = (
+            LANGUAGE_UNKNOWN if not target_lang else f"skipped: the detector cannot check '{target_lang}'"
+        )
+
+    source_best = _best_overlaps(source, translated)
+    translated_best = _best_overlaps(translated, source)
+    sources_of: Dict[int, List[int]] = {}
+    for s, t in enumerate(source_best):
+        if t is not None:
+            sources_of.setdefault(t, []).append(s)
+    translations_of: Dict[int, List[int]] = {}
+    for t, s in enumerate(translated_best):
+        if s is not None:
+            translations_of.setdefault(s, []).append(t)
+    counts = f"(source {len(source)} cues, translation {len(translated)})"
+
+    for s, t in enumerate(source_best):
+        if t is None:
+            findings.append(check_finding(
+                "missing_cue", "error", [source[s]],
+                f"source cue {source[s].index} has no translated cue {counts}",
+            ))
+    for t, group in sorted(sources_of.items()):
+        if len(group) > 1:
+            findings.append(check_finding(
+                "merged_cues", "warn", [translated[t]],
+                f"cue {translated[t].index} holds source {_cue_range([source[s] for s in group])} {counts}",
+            ))
+    for s, group in sorted(translations_of.items()):
+        if len(group) > 1:
+            findings.append(check_finding(
+                "split_cue", "warn", [translated[t] for t in group],
+                f"source cue {source[s].index} is split into {_cue_range([translated[t] for t in group])} {counts}",
+            ))
+    for t, s in enumerate(translated_best):
+        if s is None:
+            findings.append(check_finding(
+                "extra_cue", "warn", [translated[t]],
+                f"cue {translated[t].index} has no source cue {counts}",
+            ))
+
+    # Cues that pair one to one, in time order
+    pairs = [
+        (source[s], translated[t]) for s, t in enumerate(source_best)
+        if t is not None and sources_of[t] == [s] and translations_of.get(s) == [t]
+    ]
+    for src, cue in pairs:
+        if abs(cue.start - src.start) > CHECK_ALIGN_SLACK or abs(cue.end - src.end) > CHECK_ALIGN_SLACK:
+            findings.append(check_finding(
+                "misaligned", "warn", [cue],
+                f"cue {cue.index} runs {format_timestamp(cue.start)} --> {format_timestamp(cue.end)}, source cue "
+                f"{src.index} {format_timestamp(src.start)} --> {format_timestamp(src.end)}",
+            ))
+
+    texts = [(src, cue, " ".join(src.lines), " ".join(cue.lines)) for src, cue in pairs]
+    filler: Dict[str, List[Tuple[SubtitleCue, str]]] = {}
+    for src, cue, src_text, text in texts:
+        if text and text != INSTRUMENTAL_TEXT and not is_lyrics(text) and _letters(src_text) >= LANG_CHECK_MIN_CHARS:
+            filler.setdefault(" ".join(text.casefold().split()), []).append((cue, src_text))
+    filler_cues = set()
+    for group in filler.values():
+        if len({" ".join(s.casefold().split()) for _, s in group}) >= CHECK_FILLER_MIN_SOURCES:
+            cues = [cue for cue, _ in group]
+            filler_cues.update(id(cue) for cue in cues)
+            findings.append(check_finding(
+                "filler", "warn", cues,
+                f'{len(cues)} cues with different source lines all read "{" ".join(cues[0].lines)[:60]}"',
+            ))
+
+    for src, cue, src_text, text in texts:
+        # Empty cues are reported by the empty_cue check of each file
+        if not src_text or not text or id(cue) in filler_cues:
+            continue
+        lyrics = is_lyrics(src_text) or is_lyrics(text)
+        if (
+            _same_text(src_text, text) and _letters(text) >= LANG_CHECK_MIN_CHARS
+            and not (target_code and in_language(text, target_code, target_code))
+        ):
+            findings.append(check_finding(
+                "untranslated", "error", [cue], f"cue {cue.index} is identical to the source: \"{text[:60]}\""
+            ))
+        elif source_code and not lyrics and in_language(text, source_code, source_code):
+            findings.append(check_finding(
+                "untranslated", "error", [cue],
+                f"cue {cue.index} is still in {language_name(source_lang or source_code)}: \"{text[:60]}\"",
+            ))
+        elif (
+            target_code and not lyrics and _letters(text) >= LANG_CHECK_MIN_CHARS
+            and not in_language(text, target_code, target_code)
+        ):
+            findings.append(check_finding(
+                "wrong_language", "error", [cue],
+                f"cue {cue.index} is not in {language_name(target_lang or target_code)}: \"{text[:60]}\"",
+            ))
+        elif max(len(src_text), len(text)) >= CHECK_RATIO_MIN_CHARS and not (
+            CHECK_MIN_LENGTH_RATIO <= len(text) / len(src_text) <= CHECK_MAX_LENGTH_RATIO
+        ):
+            findings.append(check_finding(
+                "length_ratio", "warn", [cue],
+                f"cue {cue.index} has {len(text)} characters for {len(src_text)} in source cue {src.index} "
+                f"(ratio {len(text) / len(src_text):.2f}, limits {CHECK_MIN_LENGTH_RATIO:g}-{CHECK_MAX_LENGTH_RATIO:g})",
+            ))
+
+    for cue in translated:
+        text = " ".join(cue.lines)
+        # translate_cues wraps lyrics 4 characters short, for the note marks
+        fits = (
+            fits_in_cue(strip_lyrics(text), max_line_len - 4, max_lines) if is_lyrics(text)
+            else fits_in_cue(text, max_line_len, max_lines)
+        )
+        if text and not fits:
+            findings.append(check_finding(
+                "over_line_limits", "warn", [cue],
+                f"cue {cue.index} does not fit in {max_lines} lines of {max_line_len} characters",
+            ))
+
+    findings.sort(key=lambda f: (f["start"], f["cues"][0], f["check"]))
+    return CheckReport(path, findings, skipped, source=source_path, pair=True)
+
+
+def file_language_tag(path: Path) -> Optional[str]:
+    """The last tag of a subtitle file name ('clip.es.srt' -> 'es') when it is a known language code."""
+    parts = path.name.split(".")
+    tag = parts[-2] if len(parts) > 2 else None
+    return tag if tag in WHISPER_LANGUAGES else None
+
+
+def translation_pairs(
+    files: Sequence[Path],
+    video: Optional[Path],
+    against: Optional[Path],
+    source_lang: Optional[str],
+    target_lang: Optional[str],
+) -> List[Tuple[Optional[Path], Path, Optional[str]]]:
+    """
+    The (source, translation, skip reason) pairs to compare. With --against the roles are explicit:
+    PATH's file is the source (for a video with several files, the one tagged --language). Otherwise a
+    video's '<stem>.<source>' and '<stem>.<target>' files pair by format (a lone source file pairs
+    with a target of either format), with the roles from --language
+    and --translate-to; without both, the pair is not guessed and the reason says so.
+    """
+    if against is not None:
+        own = [path for path in files if path.resolve() != against.resolve()]
+        if not own:
+            return [(None, against, "skipped: --against names the same file as PATH")]
+        if len(own) > 1:
+            own = [path for path in own if source_lang and file_language_tag(path) == source_lang]
+        if len(own) != 1:
+            return [(None, against, "skipped: cannot tell which subtitle file of PATH is the source; "
+                                    "pass --language")]
+        return [(own[0], against, None)]
+    if video is None or not target_lang:
+        return []
+    targets = [path for path in files if file_language_tag(path) == target_lang]
+    if not targets:
+        return []
+    if not source_lang:
+        return [(None, targets[0], "skipped: source language unknown; pass --language (the roles of a pair "
+                                   "are never guessed), or --against")]
+    if source_lang == target_lang:
+        return [(None, targets[0], f"skipped: --language and --translate-to are the same language ({target_lang})")]
+    sources = {path.suffix.lower(): path for path in files if file_language_tag(path) == source_lang}
+    pairs: List[Tuple[Optional[Path], Path, Optional[str]]] = []
+    for target in targets:
+        src = sources.get(target.suffix.lower()) or (next(iter(sources.values())) if len(sources) == 1 else None)
+        if src is None:
+            pairs.append((None, target, f"skipped: no source file '{video.stem}.{source_lang}' next to "
+                                        f"'{target.name}'"))
+        else:
+            pairs.append((src, target, None))
+    return pairs
 
 
 def probe_media_duration(path: Path, timeout: float = FFPROBE_TIMEOUT) -> Optional[float]:
@@ -3263,6 +3537,7 @@ def run_check(
         files, video = check_targets(
             args.input, args.output_dir, args.output_format if "output_format" in supplied else None, tags
         )
+        own_files = list(files)
         if args.against is not None:
             if args.against.suffix.lower() not in SUBTITLE_EXTENSIONS:
                 raise CheckUsageError(f"--against takes an .srt/.vtt file, not '{args.against}'.")
@@ -3275,12 +3550,29 @@ def run_check(
 
     duration, media_skip = check_media_duration(video) if video is not None else (None, NO_MEDIA_DURATION)
     reports = [check_subtitle_cues(cues, duration, media_skip or NO_MEDIA_DURATION, path) for path, cues in loaded]
+    cues_of = dict(loaded)
+    source_tag = normalize_language_code(args.language) if args.language else None
+    target_tag = normalize_language_code(args.translate_to) if args.translate_to else None
+    for source_path, translated_path, reason in translation_pairs(
+        own_files, video, args.against, source_tag, target_tag
+    ):
+        if reason is not None:
+            reports.append(CheckReport(translated_path, [], {TRANSLATION_PAIR_CHECK: reason}, pair=True))
+            continue
+        reports.append(check_translation_pair(
+            cues_of[source_path], cues_of[translated_path],
+            source_tag or file_language_tag(source_path), target_tag or file_language_tag(translated_path),
+            args.max_line_len, args.max_lines, translated_path, source_path,
+        ))
 
     if args.json:
         print(json.dumps({"files": [report.to_dict() for report in reports]}, ensure_ascii=False, indent=2))
     else:
         for report in reports:
-            print(f"{report.path}: {len(report.findings)} finding(s)")
+            name = report.path
+            if report.pair:
+                name = f"{report.path} (translation of {report.source or 'an unknown source'})"
+            print(f"{name}: {len(report.findings)} finding(s)")
             for f in report.findings:
                 print(f"  [{f['severity']}] {f['check']} {format_timestamp(f['start'])} --> "
                       f"{format_timestamp(f['end'])}: {f['evidence']}")
@@ -3326,14 +3618,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Check existing subtitles instead of making them: report loops and timing problems "
-             "in the subtitle files of PATH, with no model call and no network. Writes nothing.",
+             "in the subtitle files of PATH and compare a translation with its source (with "
+             "--language and --translate-to, or --against), with no model call and no network. "
+             "Writes nothing.",
     )
     parser.add_argument(
         "--against",
         type=Path,
         default=None,
         metavar="TRANSLATED",
-        help="With --check: the translated .srt/.vtt file of PATH, checked too.",
+        help="With --check: the translated .srt/.vtt file of PATH, checked too and compared with "
+             "PATH cue by cue.",
     )
     parser.add_argument(
         "--json",
