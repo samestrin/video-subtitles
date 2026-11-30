@@ -15,11 +15,13 @@ The key is kept out of repr(), and no error message repeats a header value.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
+from urllib.parse import urlsplit
 
 from fastapi import Header
 
@@ -64,6 +66,30 @@ class Credentials:
         return duration_cap_for(self.kind)
 
 
+def _is_lan_host(host: Optional[str]) -> bool:
+    """True for a host that only resolves inside a private network.
+
+    Loopback, private and link-local IP literals, `localhost`, and names ending
+    `.lan`, `.local` or `.internal`. Host names are case-insensitive and a
+    trailing dot names the same host. Legacy numeric forms (`2130706433`,
+    `0x7f000001`, `127.1`) are refused too: getaddrinfo resolves them to
+    127.0.0.1 even though they are not dotted-quad literals.
+    """
+    host = (host or "").rstrip(".").lower()
+    if not host:
+        return True
+    if host == "localhost" or host.endswith((".lan", ".local", ".internal", ".localhost")):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return all(p.isdigit() or p.startswith("0x") for p in host.split("."))
+    mapped = getattr(addr, "ipv4_mapped", None)
+    if mapped is not None:
+        addr = mapped
+    return addr.is_loopback or addr.is_private or addr.is_link_local
+
+
 def load_presets(path: Path = PRESETS_PATH) -> Dict[str, Preset]:
     """Read and check the presets file; a bad file stops the service at import."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -80,6 +106,8 @@ def load_presets(path: Path = PRESETS_PATH) -> Dict[str, Preset]:
         elif credential == MODEL_KEY:
             if not isinstance(base_url, str) or not base_url.startswith("https://"):
                 raise ValueError(f"preset {pid!r} needs an https base_url")
+            if _is_lan_host(urlsplit(base_url).hostname):
+                raise ValueError(f"preset {pid!r} needs a public base_url, not a LAN address")
         else:
             raise ValueError(f"preset {pid!r} has an unknown credential {credential!r}")
         presets[pid] = Preset(id=pid, label=entry["label"], credential=credential,

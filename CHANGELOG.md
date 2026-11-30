@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Service presets can no longer point at a LAN address (EST-9794): on top of the `https://` check, `load_presets` in `service/credentials.py` rejects a `base_url` whose host is a loopback, private or link-local IP literal (IPv4 and IPv6, including IPv4-mapped and legacy numeric forms such as `2130706433` or `127.1`), `localhost`, or a name ending `.lan`, `.local` or `.internal`, so a visitor's key and audio can only go to a public provider. A bad presets file still stops the service at import with a fixed message that never echoes the URL. The shipped presets (`demo`, `openai`, `groq`) are unchanged, and the demo gateway URL (`DEMO_GATEWAY_URL`) is not affected: it is internal by design.
 - The two-pass loop gate now lists every loop run, not only the worst one (EST-9567). When a file stops because the source subtitles repeat the same cue 10 or more times in a row, the error names every such run: cue range, timecodes and the repeated text (truncated to 60 characters), worst first, at most 20 runs followed by a count of the rest (`... and N more loop runs`). Before, only the single worst run was named, so an episode with several loops was rescued one loop per run and tripped the gate again each time. Shorter runs (3–9 identical cues) are logged as one warning summary line when the gate stops the file. Exit codes are unchanged: a stopped file still fails the run with exit code 1, in file and directory mode.
 
 ### Fixed

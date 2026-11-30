@@ -33,7 +33,7 @@ A request needs exactly one way in: a demo code, or a visitor key with its prese
 | --- | --- | --- |
 | `X-Demo-Code` | nothing else | The demo gateway's virtual key. The service sends it to `DEMO_GATEWAY_URL` with the `demo` preset's models; with that variable unset, demo codes are refused with `demo_unavailable`. |
 | `X-Model-Key` | `X-Model-Preset` | The visitor's own provider key. It is never echoed, logged or stored, and never shown in `repr`. |
-| `X-Model-Preset` | `X-Model-Key` | A preset id from `GET /v1/presets`, for example `openai` or `groq`. The base URL always comes from the presets file, never from the request, so a request cannot choose where its key or audio goes. |
+| `X-Model-Preset` | `X-Model-Key` | A preset id from `GET /v1/presets`, for example `openai` or `groq`. The base URL always comes from the presets file, never from the request, so a request cannot choose where its key or audio goes. The presets file only accepts public `https://` URLs: a loopback, private or link-local address, `localhost`, or a name ending `.lan`, `.local` or `.internal` stops the service at startup. |
 
 Sending both a demo code and a key is `ambiguous_credentials`; sending neither is
 `missing_credentials`.

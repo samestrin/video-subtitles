@@ -247,6 +247,74 @@ def test_bad_presets_file_is_refused(tmp_path):
 
 
 # ----------------------------------------------------------------------
+# No LAN address in presets (epic 04 T2)
+# ----------------------------------------------------------------------
+
+LAN_URLS = [
+    "https://127.0.0.1/v1",
+    "https://10.0.0.5/v1",
+    "https://192.168.1.2/v1",
+    "https://169.254.1.1/v1",
+    "https://[::1]/v1",
+    "https://nas.lan/v1",
+    "https://host.local/v1",
+    "https://x.internal/v1",
+    "https://localhost/v1",
+    "https://172.16.0.1/v1",
+    "https://0.0.0.0/v1",
+    "https://[fd00::1]/v1",            # IPv6 unique-local
+    "https://[fe80::1]/v1",            # IPv6 link-local
+    "https://[::ffff:127.0.0.1]/v1",   # IPv4-mapped loopback
+    "https://NAS.LAN/v1",              # host names are case-insensitive
+    "https://nas.lan./v1",             # trailing dot is the same host
+    "https://sub.host.internal/v1",
+    "https://2130706433/v1",           # legacy numeric forms of 127.0.0.1
+    "https://127.1/v1",
+    "https://0x7f000001/v1",
+    "https:///v1",                     # no host at all: fail closed
+    "https://user@nas.lan:8443/v1",    # userinfo and port do not hide the host
+]
+
+
+@pytest.mark.parametrize("url", LAN_URLS)
+def test_lan_base_url_is_refused(tmp_path, url):
+    presets = {"x": {"label": "x", "credential": "model_key", "base_url": url,
+                     "stt_model": "s", "chat_model": "c"}}
+    path = tmp_path / "lan.json"
+    path.write_text(json.dumps(presets))
+    with pytest.raises(ValueError) as info:
+        credentials.load_presets(path)
+    assert url not in str(info.value)  # fixed wording, no echo of the file's URL
+
+
+PUBLIC_URLS = [
+    "https://api.openai.com/v1",
+    "https://api.groq.com/openai/v1",
+    "https://8.8.8.8/v1",                  # public IP literals stay allowed
+    "https://[2606:4700:4700::1111]/v1",   # public IPv6
+    "https://123.com/v1",                  # a numeric label is not a numeric host
+    "https://provider.example/v1",
+]
+
+
+@pytest.mark.parametrize("url", PUBLIC_URLS)
+def test_public_base_url_still_loads(tmp_path, url):
+    presets = {"x": {"label": "x", "credential": "model_key", "base_url": url,
+                     "stt_model": "s", "chat_model": "c"}}
+    path = tmp_path / "public.json"
+    path.write_text(json.dumps(presets))
+    loaded = credentials.load_presets(path)
+    assert loaded["x"].base_url == url
+
+
+def test_shipped_presets_still_load():
+    loaded = credentials.load_presets(credentials.PRESETS_PATH)
+    assert set(loaded) == {"demo", "openai", "groq"}
+    assert loaded["openai"].base_url == "https://api.openai.com/v1"
+    assert loaded["groq"].base_url == "https://api.groq.com/openai/v1"
+
+
+# ----------------------------------------------------------------------
 # GET /v1/presets
 # ----------------------------------------------------------------------
 
