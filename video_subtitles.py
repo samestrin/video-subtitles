@@ -3246,6 +3246,11 @@ CHECK_MEDIA_END_SLACK = 0.5
 
 EXIT_USAGE = 2
 
+# Finding severities, in report order; only error and warn make a run exit 1 (info counts as clean)
+CHECK_SEVERITIES = ("error", "warn", "info")
+# The --json report schema version (docs/check-report.md); bump it only on a breaking change
+CHECK_JSON_VERSION = 1
+
 SUBTITLE_EXTENSIONS = (".srt", ".vtt")
 
 # Options --check accepts: the path, lookup-only options and settings retries are built from.
@@ -4150,10 +4155,49 @@ def check_suggestions(
     return suggestions
 
 
+def check_report_lines(report: CheckReport, suggestions: Dict[str, List[Dict[str, Any]]]) -> List[str]:
+    """
+    The text report for one file: a summary line with the finding counts by severity, then the
+    findings grouped by check with their time ranges and the suggested commands to try (a
+    template command is labelled and not runnable as printed), then the skipped checks with
+    their reason. suggestions is check_suggestions' map from finding id to commands; every
+    finding of one check shares them, so they print once per group.
+    """
+    counts = {severity: 0 for severity in CHECK_SEVERITIES}
+    for finding in report.findings:
+        counts[finding["severity"]] += 1
+    name = report.path
+    if report.pair:
+        name = f"{report.path} (translation of {report.source or 'an unknown source'})"
+    lines = [
+        f"{name}: {len(report.findings)} finding(s) "
+        f"({counts['error']} error, {counts['warn']} warn, {counts['info']} info)"
+    ]
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for finding in report.findings:
+        groups.setdefault(finding["check"], []).append(finding)
+    for check, findings in groups.items():
+        lines.append(f"  {check} ({len(findings)}):")
+        for f in findings:
+            lines.append(f"    [{f['severity']}] {f['check']} {format_timestamp(f['start'])} --> "
+                         f"{format_timestamp(f['end'])}: {f['evidence']}")
+        for record in suggestions.get(findings[0]["id"], []):
+            label = "try (template)" if record["template"] else "try"
+            lines.append(f"    {label}: {record['command']}")
+    for check, reason in report.skipped.items():
+        lines.append(f"  {check}: {reason}")
+    return lines
+
+
 def run_check(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> int:
-    """--check: reads the subtitle files for args.input and prints their findings. Writes nothing."""
+    """
+    --check: reads the subtitle files for args.input and prints their report. Writes nothing.
+    --json prints {version, summary, files}: the schema of docs/check-report.md, version
+    CHECK_JSON_VERSION. Exit 0 when no finding is error or warn (info-only is clean), 1 when
+    one is, EXIT_USAGE (2) on usage errors and on a PATH it cannot read.
+    """
     supplied = supplied_options(argv)
     option_names = {a.dest: max(a.option_strings, key=len) for a in parser._actions if a.option_strings}
     refused = sorted(option_names[dest] for dest in supplied - CHECK_OPTIONS)
@@ -4190,39 +4234,45 @@ def run_check(
         duration, media_skip = check_media_duration(video, audio)
     else:
         audio, (duration, media_skip) = None, (None, NO_MEDIA_DURATION)
-    reports = [
-        check_subtitle_cues(
-            cues, duration, media_skip or NO_MEDIA_DURATION, path, audio,
-            check_file_language(path, source, target, translated), args.min_hole,
-        )
-        for path, cues, translated in loaded
-    ]
+    # Each report keeps the languages its suggestions are built from
+    reports: List[Tuple[CheckReport, Optional[str], Optional[str]]] = []
+    for path, cues, translated in loaded:
+        language = check_file_language(path, source, target, translated)
+        reports.append((check_subtitle_cues(
+            cues, duration, media_skip or NO_MEDIA_DURATION, path, audio, language, args.min_hole,
+        ), language, target))
     cues_of = {path: cues for path, cues, _ in loaded}
     for source_path, translated_path, reason in translation_pairs(own_files, video, args.against, source, target):
+        pair_source = source or (file_language_tag(source_path) if source_path is not None else None)
+        pair_target = target or file_language_tag(translated_path)
         if reason is not None:
-            reports.append(CheckReport(translated_path, [], {TRANSLATION_PAIR_CHECK: reason}, pair=True))
-            continue
-        reports.append(check_translation_pair(
-            cues_of[source_path], cues_of[translated_path],
-            source or file_language_tag(source_path), target or file_language_tag(translated_path),
-            args.max_line_len, args.max_lines, translated_path, source_path,
-        ))
+            report = CheckReport(translated_path, [], {TRANSLATION_PAIR_CHECK: reason}, pair=True)
+        else:
+            report = check_translation_pair(
+                cues_of[source_path], cues_of[translated_path], pair_source, pair_target,
+                args.max_line_len, args.max_lines, translated_path, source_path,
+            )
+        reports.append((report, pair_source, pair_target))
 
+    suggestions = [
+        check_suggestions(report, args, supplied, video, language, pair_target, args.min_hole)
+        for report, language, pair_target in reports
+    ]
+    summary = {
+        severity: sum(f["severity"] == severity for report, _, _ in reports for f in report.findings)
+        for severity in CHECK_SEVERITIES
+    }
     if args.json:
-        print(json.dumps({"files": [report.to_dict() for report in reports]}, ensure_ascii=False, indent=2))
+        files = [dict(report.to_dict(), suggestions=s) for (report, _, _), s in zip(reports, suggestions)]
+        print(json.dumps(
+            {"version": CHECK_JSON_VERSION, "summary": summary, "files": files},
+            ensure_ascii=False, indent=2,
+        ))
     else:
-        for report in reports:
-            name = report.path
-            if report.pair:
-                name = f"{report.path} (translation of {report.source or 'an unknown source'})"
-            print(f"{name}: {len(report.findings)} finding(s)")
-            for f in report.findings:
-                print(f"  [{f['severity']}] {f['check']} {format_timestamp(f['start'])} --> "
-                      f"{format_timestamp(f['end'])}: {f['evidence']}")
-            for check, reason in report.skipped.items():
-                print(f"  {check}: {reason}")
-    problems = any(f["severity"] in ("error", "warn") for report in reports for f in report.findings)
-    return 1 if problems else 0
+        for (report, _, _), s in zip(reports, suggestions):
+            for line in check_report_lines(report, s):
+                print(line)
+    return 1 if summary["error"] or summary["warn"] else 0
 
 
 # ----------------------------------------------------------------------
@@ -4277,7 +4327,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--json",
         action="store_true",
         default=False,
-        help="With --check: print the findings as JSON.",
+        help=f"With --check: print the report as JSON (stable schema, version {CHECK_JSON_VERSION}; "
+             "see docs/check-report.md).",
     )
     parser.add_argument(
         "--model",

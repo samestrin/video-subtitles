@@ -1,0 +1,100 @@
+# The `--check` report
+
+`video_subtitles.py PATH --check` reads finished subtitle files and reports problems. It writes
+nothing, calls no model and makes no network request. This page documents the report layout, the
+`--json` schema and the exit codes. The README's "Check your subtitles" section explains the
+checks themselves and the try-again loop.
+
+## Text report
+
+One block per subtitle file, in the order the files were found (a translation pair gets its own
+block after the two files):
+
+```text
+overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
+  overlap (1):
+    [warn] overlap 00:00:01,000 --> 00:00:05,500: cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends
+    try (template): python video_subtitles.py '<your-video-file>' --max-line-len 36 --overwrite
+    try (template): python video_subtitles.py '<your-video-file>' --max-lines 1 --overwrite
+  past_media_end: skipped: no media duration
+  speech_hole: skipped: no audio
+  music_hole: skipped: no audio
+  language_drift: skipped: language unknown
+```
+
+- The first line is the summary: the file name and the finding counts by severity. A pair report
+  names its source: `filler.en.srt (translation of source.es.srt): ...`.
+- Findings are grouped by check (`overlap (1):` is the check and its finding count). Each finding
+  line carries its severity, check, time range and evidence.
+- Under each group, the settings to try, in the order to try them. `try:` is a runnable command
+  built from the flags you supplied with `--check` plus the suggested settings, always with
+  `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as
+  `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it.
+- Checks that could not run say `skipped: <why>` instead of failing.
+
+## `--json` schema (version 1)
+
+`--check --json` prints one JSON object. The schema is stable: fields are only added, and a
+breaking change bumps `version`. This page documents version 1.
+
+```json
+{
+  "version": 1,
+  "summary": {"error": 0, "warn": 1, "info": 0},
+  "files": [
+    {
+      "path": "overlap.srt",
+      "findings": [
+        {
+          "id": "overlap:2",
+          "check": "overlap",
+          "severity": "warn",
+          "start": 1.0,
+          "end": 5.5,
+          "cues": [1, 2],
+          "evidence": "cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends"
+        }
+      ],
+      "skipped": {
+        "past_media_end": "skipped: no media duration",
+        "speech_hole": "skipped: no audio",
+        "music_hole": "skipped: no audio",
+        "language_drift": "skipped: language unknown"
+      },
+      "suggestions": {
+        "overlap:2": [
+          {"command": "python video_subtitles.py '<your-video-file>' --max-line-len 36 --overwrite", "template": true},
+          {"command": "python video_subtitles.py '<your-video-file>' --max-lines 1 --overwrite", "template": true}
+        ]
+      }
+    }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `version` | integer | The schema version, currently `1`. |
+| `summary` | object | Finding counts by severity (`error`, `warn`, `info`) across all files. |
+| `files` | array | One report per subtitle file, in text-report order. |
+| `files[].path` | string | The subtitle file, as given on the command line or found for the video. |
+| `files[].source` | string or null | Pair reports only: the source file, or null when unknown. |
+| `files[].findings` | array | The findings, ordered by start time. |
+| `findings[].id` | string | `<check>:<cue number>`, or `<check>:<start>s` for a stretch of time. Unique within a file. |
+| `findings[].check` | string | The check that found the problem (for example `repeated_cues`, `overlap`, `filler`). |
+| `findings[].severity` | string | `error`, `warn` or `info`. |
+| `findings[].start`, `findings[].end` | number | The time range in seconds. |
+| `findings[].cues` | array of integers | The cue numbers involved (1-based). |
+| `findings[].evidence` | string | One readable line saying what is wrong. |
+| `files[].skipped` | object | Check name to the reason it could not run (`skipped: ...`). |
+| `files[].suggestions` | object | Finding id to its suggested commands, in the order to try them. Every finding id has an entry (possibly an empty array). |
+| `suggestions[][].command` | string | The full command line, shell-quoted. |
+| `suggestions[][].template` | boolean | `true` when the command carries a labelled placeholder and is not runnable as printed. |
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Checking completed with no `error` or `warn` finding. An `info`-only report counts as clean. |
+| 1 | Checking completed with at least one `error` or `warn` finding. |
+| 2 | A usage error (for example `--check` with a flag that would write files, or `--json` without `--check`), or a PATH that is missing, unreadable, unsupported or a directory. Check-mode loading failures never reuse generation's exit code 1. |
