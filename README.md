@@ -16,6 +16,7 @@ A standalone, production-ready Python CLI tool that extracts audio from video fi
   - **Broadcast-standard line wrapping:** Subtitles never exceed **2 lines** or **~42 characters per line**, with balanced line lengths and natural punctuation breaks.
 - **Remote Inference (Optional):** `--api-url` sends the audio to any server that implements the OpenAI speech-to-text API (`/v1/audio/transcriptions`), for example a GPU box on your network running speaches (formerly faster-whisper-server). Other servers with this endpoint, such as vLLM or LocalAI, should also work but are untested. Ollama does not provide this endpoint. For European languages, the included [Parakeet server](#parakeet-server-optional) is a faster option that rarely loops. No single setup is best for every video; see [Choosing a Speech-to-Text Setup](#choosing-a-speech-to-text-setup).
 - **Two-Pass Translation (Optional):** `--translate-to LANG` transcribes the speech in its original language, then translates the subtitle text with a text LLM behind any OpenAI-compatible chat API (`/v1/chat/completions`), such as litellm, vLLM, or OpenAI. Both files keep the same timecodes. It works for any target language, and it avoids the repeat loops that Whisper translate mode can produce on long files.
+- **Read-Only Quality Check:** `--check` reviews subtitles and translations you already have for loops, caption holes, language drift and timing problems, then prints the settings to try next. It calls no speech-to-text or translation model, makes no network request and writes nothing. See [Check your subtitles](#check-your-subtitles).
 - **Container Soft-Embedding:** `--embed` flag soft-embeds generated subtitles directly into an output MKV (`-c:s srt`) or MP4 (`-c:s mov_text`) container using stream copy without re-encoding video/audio tracks.
 - **Interactive Progress Bar:** Visual progress tracking via `tqdm` indicating processed audio duration in seconds, transcription speed, and active text snippet.
 
@@ -101,32 +102,24 @@ uvicorn service.main:app
 ## CLI Usage
 
 ```text
-usage: video_subtitles.py [-h]
-                          [--model MODEL]
-                          [--device {auto,cuda,cpu}]
+usage: video_subtitles.py [-h] [--check] [--against TRANSLATED] [--json]
+                          [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
-                          [--sub-lang-tag SUB_LANG_TAG]
-                          [--embed]
-                          [--overwrite]
-                          [--language LANGUAGE]
+                          [--sub-lang-tag SUB_LANG_TAG] [--embed]
+                          [--overwrite] [--language LANGUAGE]
                           [--max-line-len MAX_LINE_LEN]
-                          [--max-lines MAX_LINES]
-                          [--beam-size BEAM_SIZE]
-                          [--temperature TEMPERATURE]
-                          [--no-vad]
-                          [--fill-gaps] [--fill-gaps-url FILL_GAPS_URL]
+                          [--max-lines MAX_LINES] [--beam-size BEAM_SIZE]
+                          [--temperature TEMPERATURE] [--no-vad]
+                          [--no-word-timestamps] [--api-url API_URL]
+                          [--api-key API_KEY] [--fill-gaps]
+                          [--fill-gaps-url FILL_GAPS_URL]
                           [--fill-gaps-model FILL_GAPS_MODEL]
-                          [--no-word-timestamps]
-                          [--api-url API_URL]
-                          [--api-key API_KEY]
                           [--api-timeout API_TIMEOUT]
                           [--task {transcribe,translate}]
-                          [--translate-to TRANSLATE_TO]
-                          [--llm-url LLM_URL]
-                          [--llm-model LLM_MODEL]
-                          [--llm-api-key LLM_API_KEY]
+                          [--translate-to TRANSLATE_TO] [--llm-url LLM_URL]
+                          [--llm-model LLM_MODEL] [--llm-api-key LLM_API_KEY]
                           [--skip-lang-check]
                           [--lang-check-threshold LANG_CHECK_THRESHOLD]
                           [--skip-hole-repair] [--min-hole MIN_HOLE]
@@ -140,6 +133,9 @@ usage: video_subtitles.py [-h]
 | Argument | Description | Default |
 |---|---|---|
 | `input` | Path to video file or directory of videos (batch mode) | *(Required)* |
+| `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](#check-your-subtitles). | `False` |
+| `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
+| `--json` | With `--check`: print the report as JSON instead of text (stable schema, version 1; see [docs/check-report.md](docs/check-report.md)). | `False` |
 | `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` (local) / `large-v3` (remote) |
 | `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |
@@ -325,6 +321,102 @@ The exit code is **3** when any video was refused, **1** for a runtime failure (
 Some cases are exempt on purpose: `--embed` reuses existing subtitle files instead of refusing them, an existing source-language file in two-pass mode is reused to resume a failed translation, an existing `<name>_subtitled` video keeps its quiet skip, and `--repair-only` works on existing files.
 
 With `--embed --overwrite`, the new video keeps only the new subtitle track: every source subtitle track, in any language, is dropped.
+
+---
+
+## Check your subtitles
+
+`--check` reads subtitles you already have and tells you what is wrong with them and which settings to try next. It calls no speech-to-text or translation model, makes no network request and writes nothing, so it is safe to run on a finished file, a hand-edited file, or a whole season before you start over. Because results depend on the model and the settings, the fastest way to a good file is to measure, change one setting, and measure again.
+
+```bash
+# A video: its subtitle files are found the same way a run writes them
+python video_subtitles.py episode.mkv --check --language es --translate-to en
+
+# A single subtitle file
+python video_subtitles.py episode.es.srt --check --language es
+
+# A translation checked against its source, cue by cue
+python video_subtitles.py episode.es.srt --check --against episode.en.srt --language es --translate-to en
+```
+
+For a video, the files are found by the export naming: `<name>.srt`/`<name>.vtt`, or `<name>.<language>.srt`/`.vtt` when `--language` and `--translate-to` are given, in `--output-dir` when one is set. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
+
+Only read-only options can be combined with `--check` (`--language`, `--translate-to`, `--max-line-len`, `--max-lines`, `--min-hole`, `--api-url`, `--llm-url`, `--llm-model`, `--fill-gaps*` and their keys). An option that would write files is a usage error, so checking can never overwrite a good file.
+
+### What each check means
+
+| Check | What it means | Severity |
+|---|---|---|
+| `repeated_cues` | The same line three or more cues in a row: the transcript looped. The instrumental-music cue may repeat. | `warn`; `error` at 10 or more in a row |
+| `overlap` | A cue starts before the cue before it ends, so the two are on screen together. | `warn` |
+| `long_cue` | A cue stays on screen for more than 7 seconds. | `warn` |
+| `reading_speed` | A cue carries more than 20 characters per second of its own duration. | `warn` |
+| `empty_cue` | A cue with no text. | `warn` |
+| `past_media_end` | A cue ends after the media ends, so its tail is cut off. Needs the media length (from `ffprobe`). | `warn`; `error` when the cue starts after the end |
+| `speech_hole` | The voice detector hears speech that no cue covers, for at least `--min-hole` seconds (default 1.5), or speech that runs on after a cue ends. Needs the video's audio. | `warn` |
+| `music_hole` | A stretch of music of 3 seconds or more with no cue and no speech hole: lyrics may be missing. Needs the audio and the cached music tagger. | `warn` |
+| `language_drift` | More than 10% of the scored cues are in another language than the file's: the transcript drifted. Needs a known language. | `info`; `error` above the limit |
+| `missing_cue` | Translation pair: a source cue with no translated cue. | `error` |
+| `merged_cues` | Translation pair: one translated cue holds two or more source cues. | `warn` |
+| `split_cue` | Translation pair: one source cue is split across several translated cues. | `warn` |
+| `extra_cue` | Translation pair: a translated cue with no source cue. | `warn` |
+| `misaligned` | Translation pair: a cue's start or end is more than 0.5 s away from its source cue. | `warn` |
+| `untranslated` | Translation pair: a line is identical to the source, or still in the source language. Lines with fewer than 20 letters are not scored. | `error` |
+| `wrong_language` | Translation pair: a line is not in the target language. | `error` |
+| `length_ratio` | Translation pair: a translation under 0.3 or over 3 times the length of its source line. | `warn` |
+| `filler` | Translation pair: three or more different source lines all get the same translation. | `warn` |
+| `over_line_limits` | Translation pair: a translated cue does not fit `--max-line-len` × `--max-lines`. | `warn` |
+
+A check that needs something the input does not have says `skipped: <why>` instead of failing, for example `skipped: no media duration` for a bare subtitle file, `skipped: no audio` for the speech and music checks, `skipped: music model not downloaded` when the YAMNet tagger is not in the Hugging Face cache (it is never downloaded), and `skipped: language unknown` when neither the flags nor the file name give a language.
+
+### An example report
+
+`fixtures/check/loop.srt` ships with the repository so the output below can be tested. Run:
+
+```bash
+python video_subtitles.py fixtures/check/loop.srt --check --language en
+```
+
+```text
+fixtures/check/loop.srt: 1 finding(s) (1 error, 0 warn, 0 info)
+  repeated_cues (1):
+    [error] repeated_cues 00:00:06,000 --> 00:00:29,800: cues 3-14 repeat "Thank you for watching."
+    try (template): python video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
+    try (template): python video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
+  past_media_end: skipped: no media duration
+  speech_hole: skipped: no audio
+  music_hole: skipped: no audio
+```
+
+The first line names the file and counts the findings by severity. The findings then come grouped by check, each with its time range and one line of evidence, and under the group are the settings to try, in the order to try them. `try:` is a command you can run as printed. `try (template):` carries a quoted, labelled placeholder (here `'<your-video-file>'`, because a bare `.srt` has no video next to it); fill the placeholder in before you run it. The checks that could not run are listed at the end with their reason.
+
+A file with nothing to report looks like this:
+
+```bash
+python video_subtitles.py fixtures/check/good.srt --check --language en
+```
+
+```text
+fixtures/check/good.srt: 0 finding(s) (0 error, 0 warn, 0 info)
+  past_media_end: skipped: no media duration
+  speech_hole: skipped: no audio
+  music_hole: skipped: no audio
+```
+
+### The try-again loop: check, change settings, run, check
+
+1. **Check** one episode. Run `--check` on the files you have and read the findings and the `try:` lines under each.
+2. **Change one setting.** Take the first suggestion, or the one that matches what you see. A suggestion is built from the flags you gave `--check`, plus the setting it suggests, and it always carries `--overwrite`, without which a run refuses subtitle files that already exist. Fill in the placeholders of a `try (template):` command first.
+3. **Run** that command. It writes new subtitle files, replacing the old ones.
+4. **Check again.** Run the same `--check` command on the new files. When the finding is gone, keep those settings for the rest of the show. When it is still there, go back to step 2 and try the next suggestion.
+
+The suggestions come from a fixed table in code, not from a model, and they are what the owner found works for these problems: a loop gets sampling settings (`--beam-size 1 --temperature 0.2`) and another model, or Parakeet for Italian, which Whisper loops on; holes get `--fill-gaps`, a lower `--min-hole` or no VAD; language drift gets `--language`; a translation problem gets another `--llm-model` or `--llm-url`; a timing problem gets the line limits. A suggestion is a starting point, not a promise: check again after every run.
+
+### Exit codes and `--json`
+
+The exit code is **0** when checking completes with no `error` or `warn` finding (a report with only `info` findings counts as clean), **1** when it completes with at least one, and **2** for a usage error or a path that is missing, unreadable, unsupported or a directory.
+
+`--json` prints the same report as one JSON object with a stable schema, for scripts. [docs/check-report.md](docs/check-report.md) has the text layout, the JSON schema (version 1, field by field) and the exit-code table.
 
 ---
 
