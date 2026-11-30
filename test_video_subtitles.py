@@ -2121,8 +2121,8 @@ class TestTwoPassMain(unittest.TestCase):
     def fake_result(self, video_path, **kwargs):
         return video_subtitles.TranscriptionResult(video_path, "it", 1.0, 4.0, self.source_cues)
 
-    def run_main(self, extra, transcribe=None, llm=None, llm_ok=True):
-        argv = [str(self.video), "--translate-to", "en", "--llm-url", "http://llm", "--llm-model", "m", *extra]
+    def run_main(self, extra, transcribe=None, llm=None, llm_ok=True, path=None):
+        argv = [str(path or self.video), "--translate-to", "en", "--llm-url", "http://llm", "--llm-model", "m", *extra]
         self.stdout = io.StringIO()
         with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
                 mock.patch.object(video_subtitles, "check_llm_api", return_value=llm_ok), \
@@ -2245,6 +2245,64 @@ class TestTwoPassMain(unittest.TestCase):
         code, _, fake_llm, _ = self.run_main([])
         self.assertEqual(code, 0)
         fake_llm.assert_called()
+
+    def test_loop_gate_lists_every_long_run_worst_first(self):
+        # EST-9567: several loops in one episode must all be named, not only the worst
+        self.source_cues = make_cues(["Prima."] * 10 + ["Ponte."] + ["Seconda."] * 12)
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            code, _, fake_llm, _ = self.run_main([])
+        self.assertEqual(code, 1)
+        fake_llm.assert_not_called()
+        message = "\n".join(logs.output)
+        # Exact listed lines: cue range, length, timecodes, text (make_cues: step 2.0, 1.5 s cues)
+        self.assertIn("  cues 12-23 (12 cues, 00:00:22,000 --> 00:00:45,500): 'Seconda.'", message)
+        self.assertIn("  cues 1-10 (10 cues, 00:00:00,000 --> 00:00:19,500): 'Prima.'", message)
+        # Worst first: the 12-run is listed before the 10-run
+        self.assertLess(message.index("cues 12-23"), message.index("cues 1-10"))
+        # Every run is listed, so there is no rest count (guards `if rest > 0`)
+        self.assertNotIn("more loop runs", message)
+        # No short runs here, so no short-run warning at all (guards `if short`)
+        self.assertFalse(any("Short repeated-cue runs" in m for m in logs.output))
+
+    def test_loop_gate_errors_on_long_run_and_warns_on_short_ones(self):
+        # EST-9567: the 12-run stops the file; the 5-run and 3-run get one warning summary line
+        self.source_cues = make_cues(
+            ["Lunga."] * 12 + ["Ponte."] + ["Corta."] * 5 + ["Ponte due."] + ["Breve."] * 3
+        )
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            code, _, fake_llm, _ = self.run_main([])
+        self.assertEqual(code, 1)
+        fake_llm.assert_not_called()
+        errors = [m for m in logs.output if m.startswith("ERROR")]
+        self.assertTrue(any("cues 1-12" in m for m in errors))
+        self.assertFalse(any("cues 14-18" in m or "cues 20-22" in m for m in errors))
+        short_warnings = [m for m in logs.output if m.startswith("WARNING") and "cues 14-18" in m]
+        self.assertEqual(len(short_warnings), 1, "One summary line for all short runs")
+        self.assertIn("cues 20-22", short_warnings[0])
+        self.assertIn("Corta.", short_warnings[0])
+        self.assertIn("Breve.", short_warnings[0])
+
+    def test_loop_gate_caps_the_list_at_20_and_truncates_text(self):
+        texts = ["X" * 80] * 10 + ["Ponte 0."]
+        for k in range(1, 25):
+            texts += [f"Ripetizione numero {k}."] * 10 + [f"Ponte {k}."]
+        self.source_cues = make_cues(texts)
+        with self.assertLogs("video_subtitles", level="ERROR") as logs:
+            code, _, _, _ = self.run_main([])
+        self.assertEqual(code, 1)
+        message = "\n".join(logs.output)
+        self.assertEqual(message.count(" --> "), 20, "At most 20 runs listed")
+        self.assertIn("and 5 more loop runs", message)
+        self.assertIn("X" * 60, message)
+        self.assertNotIn("X" * 61, message)
+
+    def test_loop_gate_exit_code_is_one_in_file_and_directory_mode(self):
+        self.source_cues = make_cues(["Non sono stato io."] * video_subtitles.LOOP_GATE_MIN_RUN)
+        for target in (self.video, self.temp_dir):
+            with self.subTest(target=target):
+                code, _, fake_llm, _ = self.run_main([], path=target)
+                self.assertEqual(code, 1)
+                fake_llm.assert_not_called()
 
     def test_same_language_writes_one_file_without_llm(self):
         def english(video_path, **kwargs):

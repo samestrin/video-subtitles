@@ -214,7 +214,7 @@ Each video gets `<name>.it.srt` and `<name>.en.srt`. How it works:
 - Cues go to the LLM in batches of 40, with the 5 cues before each batch as context.
 - Code checks each reply: every cue ID must come back, in order, with text. A bad reply is sent again, then split in half.
 - A translation that is too long is shortened once. If it is still too long, it uses extra lines, so no words are dropped.
-- If the source subtitles repeat the same cue 10 or more times in a row (a Whisper loop), the file stops before translation.
+- If the source subtitles repeat the same cue 10 or more times in a row (a Whisper loop), the file stops before translation. The error lists every such run — cue range, timecodes and the repeated text, worst first, up to 20 runs plus a count of the rest — and shorter runs (3–9 identical cues) are logged as one warning line.
 - If more than 10% of the source cues are in another language, the file stops before translation. See [Language check](#language-check).
 - When `--language` is set and `<name>.<source>.srt` already exists, it is reused, so a re-run after an LLM failure skips Whisper.
 

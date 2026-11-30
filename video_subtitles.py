@@ -1692,6 +1692,29 @@ def detect_repeated_cue_runs(
     return runs
 
 
+def loop_gate_error(loops: List[Tuple[int, int, str]], cues: List[SubtitleCue], source_lang: str) -> str:
+    """
+    The loop gate's stop message, naming EVERY run of LOOP_GATE_MIN_RUN or more identical
+    cues (EST-9567): cue range, timecodes and the repeated text, worst first, capped at
+    LOOP_GATE_MAX_LISTED with a count of the rest. One loop per rescue run made the gate
+    trip again on every re-run of an episode with several loops.
+    """
+    ordered = sorted(loops, key=lambda r: r[1] - r[0], reverse=True)
+    lines = [
+        f"  cues {start + 1}-{end + 1} ({end - start + 1} cues, "
+        f"{format_timestamp(cues[start].start)} --> {format_timestamp(cues[end].end)}): '{text[:60]}'"
+        for start, end, text in ordered[:LOOP_GATE_MAX_LISTED]
+    ]
+    rest = len(ordered) - LOOP_GATE_MAX_LISTED
+    if rest > 0:
+        lines.append(f"  ... and {rest} more loop runs")
+    return (
+        f"The {source_lang} subtitles loop: {len(loops)} runs of {LOOP_GATE_MIN_RUN} or more "
+        "identical cues.\n" + "\n".join(lines) + "\n"
+        "Translation stopped, so the loops are not translated. Check the source file."
+    )
+
+
 def transcribe_video_file(
     video_path: Path,
     model: Optional[WhisperModel] = None,
@@ -2357,6 +2380,8 @@ TRANSLATION_RETRIES = 2
 # A run this long of identical source cues is a Whisper loop, not dialogue, so translation stops.
 # Real dialogue repeats too (Petra S01e01 has the same line 5 times in one scene).
 LOOP_GATE_MIN_RUN = 10
+# The gate error lists at most this many loop runs, worst first, then counts the rest
+LOOP_GATE_MAX_LISTED = 20
 
 _TIMECODE_RE = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{3})")
 
@@ -4422,13 +4447,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             logger.info(f"Source language is already '{target_lang}'. No translation needed.")
             return
 
-        loops = detect_repeated_cue_runs(source_cues, min_run=LOOP_GATE_MIN_RUN)
+        runs = detect_repeated_cue_runs(source_cues, min_run=CHECK_LOOP_MIN_RUN)
+        loops = [r for r in runs if r[1] - r[0] + 1 >= LOOP_GATE_MIN_RUN]
         if loops:
-            start, end, text = max(loops, key=lambda r: r[1] - r[0])
-            raise RuntimeError(
-                f"The {source_lang} subtitles loop: cues {start + 1}-{end + 1} repeat '{text[:60]}'. "
-                "Translation stopped, so the loop is not translated. Check the source file."
-            )
+            # Short runs (3-9 cues) do not stop the file, but when it stops they help find the loops
+            short = [r for r in runs if r[1] - r[0] + 1 < LOOP_GATE_MIN_RUN]
+            if short:
+                summary = "; ".join(
+                    f"cues {start + 1}-{end + 1} ({end - start + 1}x '{text[:40]}')"
+                    for start, end, text in short
+                )
+                logger.warning(
+                    f"Short repeated-cue runs ({CHECK_LOOP_MIN_RUN}-{LOOP_GATE_MIN_RUN - 1} cues, "
+                    f"possible loops): {summary}"
+                )
+            raise RuntimeError(loop_gate_error(loops, source_cues, source_lang))
 
         if not args.skip_lang_check:
             expected = source_lang_arg or source_lang
