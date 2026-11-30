@@ -24,6 +24,7 @@ ERROR_MESSAGES = {
     "missing_preset": "Name the provider of your key in X-Model-Preset.",
     "unknown_preset": "Unknown model preset. GET /v1/presets lists the presets.",
     "demo_unavailable": "Demo codes are not available on this server.",
+    "too_many_jobs": "Too many jobs are running right now. Please try again shortly.",
     "unsupported_language": "Unknown language in translate_to. Use a language code such as en, es or fr.",
 }
 

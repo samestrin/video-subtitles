@@ -51,6 +51,7 @@ export const SERVICE_ERRORS = new Set([
   'translation_failed',
   'demo_unavailable',
   'stt_timeout',
+  'too_many_jobs',
 ]);
 
 const MAX_MESSAGE = 300;

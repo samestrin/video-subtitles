@@ -42,6 +42,7 @@ from service.limits import (
     save_upload,
 )
 from service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse, Translation
+from service.settings import max_concurrent_jobs
 from service.translate import TranslationResult, target_language, translate
 from video_subtitles import (
     InferenceError,
@@ -60,6 +61,8 @@ STT_TIMEOUT = 120.0  # seconds for the speech-to-text call
 STT_FAILED_MESSAGE = ERROR_MESSAGES["stt_failed"]
 STT_TIMEOUT_MESSAGE = ERROR_MESSAGES["stt_timeout"]
 TRANSLATION_FAILED_MESSAGE = ERROR_MESSAGES["translation_failed"]
+TOO_MANY_JOBS_MESSAGE = ERROR_MESSAGES["too_many_jobs"]
+RETRY_AFTER_SECONDS = 1  # seconds a 429 from the concurrency cap asks the client to wait
 
 # The multipart body, declared for the OpenAPI document only: service/limits.py
 # parses it by hand, so FastAPI has no signature to publish.
@@ -84,6 +87,33 @@ REQUEST_BODY = {
 }
 
 log = logging.getLogger("video_subtitles.service")
+
+# How many subtitle jobs are running right now. Read and written only in the
+# event loop, with no `await` between the check and the increment, so no lock
+# is needed: the blocking pipeline work runs in a worker thread, not here.
+_running_jobs = 0
+
+
+def _try_acquire_job_slot() -> bool:
+    """Take one of the `max_concurrent_jobs` slots; False when they are all busy."""
+    global _running_jobs
+    if _running_jobs >= max_concurrent_jobs():
+        return False
+    _running_jobs += 1
+    return True
+
+
+def _release_job_slot() -> None:
+    global _running_jobs
+    _running_jobs -= 1
+
+
+def too_many_jobs_response() -> JSONResponse:
+    return JSONResponse(
+        {"error": "too_many_jobs", "message": TOO_MANY_JOBS_MESSAGE},
+        status_code=429,
+        headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+    )
 
 
 def generic_error_response() -> JSONResponse:
@@ -281,11 +311,14 @@ async def presets() -> Dict[str, List[Dict[str, str]]]:
     "/v1/subtitles",
     response_model=SubtitlesResponse,
     openapi_extra={"requestBody": REQUEST_BODY},
-    responses={code: {"model": ErrorResponse} for code in (400, 401, 413, 422, 500, 502, 503, 504)},
+    responses={code: {"model": ErrorResponse} for code in (400, 401, 413, 422, 429, 500, 502, 503, 504)},
 )
 async def subtitles(request: Request, creds: Credentials = Depends(require_credentials)) -> JSONResponse:
-    job_dir = Path(tempfile.mkdtemp(prefix="vs-job-", dir=os.environ.get(TMPDIR_ENV) or None))
+    if not _try_acquire_job_slot():
+        return too_many_jobs_response()
+    job_dir = None
     try:
+        job_dir = Path(tempfile.mkdtemp(prefix="vs-job-", dir=os.environ.get(TMPDIR_ENV) or None))
         upload = await save_upload(request, job_dir)
         duration = await run_in_threadpool(probe_duration, upload.path)
         if duration > creds.duration_cap:
@@ -293,4 +326,6 @@ async def subtitles(request: Request, creds: Credentials = Depends(require_crede
         result = await run_in_threadpool(_process, job_dir, upload, duration, creds)
         return JSONResponse(result)
     finally:
-        shutil.rmtree(job_dir, ignore_errors=True)
+        if job_dir is not None:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        _release_job_slot()

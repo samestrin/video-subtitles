@@ -23,7 +23,10 @@ Send the audio track of one video or audio file as a multipart body. The route a
 JSON: the cues in the source language, the same cues as SRT and VTT, and the same three
 for the translated language when `translate_to` is set. Length is capped by the
 credential — 180 s for a demo code, 900 s for a visitor key — and the audio body at
-25,000,000 bytes (25 MB). Both caps are checked before any model call.
+25,000,000 bytes (25 MB). Both caps are checked before any model call. At most
+`MAX_CONCURRENT_JOBS` jobs (a positive integer, default 2) run at once; a request
+that arrives when they are all running is refused with `429` and a `Retry-After`
+header, before any model call.
 
 ### Request headers
 
@@ -128,6 +131,7 @@ Every non-200 answer is this object.
 | 422 | `audio_too_long` | The audio is over the duration cap: 180 s with a demo code, 900 s with a visitor key. |
 | 422 | `audio_unreadable` | ffprobe could not read a duration from the upload. |
 | 422 | `missing_audio` | The multipart body has no `audio` file part. |
+| 429 | `too_many_jobs` | `MAX_CONCURRENT_JOBS` jobs are already running. The response carries a `Retry-After` header; retry later. |
 | 500 | `internal_error` | Anything unexpected. The fixed wording only; the exception text is logged as a fixed line with its type name, never its message. |
 | 502 | `stt_failed` | Speech-to-text failed (rejected key, used-up demo code, provider rate limit, provider 5xx). The provider's error text is dropped. |
 | 502 | `translation_failed` | The wording the error mapper keeps for a translation failure that escapes the route. In practice a failed translation never answers 502: it answers `200` with the source subtitles and `translation_error` set to `translation_failed` or `translation_timeout`. |
