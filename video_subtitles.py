@@ -813,6 +813,18 @@ def fill_transcript_gaps(
             wav_path, start, min(duration, gap_end + pad) - start, model=model, api_url=api_url,
             remote_model=remote_model, language=language, api_key=api_key, timeout=timeout,
         ))
+    # Known Whisper hallucinations (thanks for watching, subtitle credits) over music and silence
+    clean = []
+    for seg in added:
+        pattern = find_hallucination(seg["text"], language)
+        if pattern:
+            logger.info(
+                f"Dropped a Whisper hallucination at {format_timestamp(_safe_float(seg.get('start'), 0.0))}: "
+                f"'{seg['text'].strip()}' (matches /{pattern}/)."
+            )
+        else:
+            clean.append(seg)
+    added = clean
     # Three or more identical lines in a row is Whisper repeating itself over noise
     norm = [re.sub(r"\W+", "", s["text"]).lower() for s in added]
     kept = [
@@ -948,6 +960,14 @@ MUSIC_THRESHOLD = 0.4
 MUSIC_BRIDGE_SECONDS = 2.0
 # Spans shorter than this are stings and jingles, not songs
 MUSIC_MIN_SPAN = 5.0
+# Singing: seconds whose 'Singing' score alone reaches this, joined across breaks of up to
+# SINGING_BRIDGE_SECONDS, kept at SINGING_MIN_SPAN seconds or more. Lower than MUSIC_THRESHOLD:
+# YAMNet splits a voice's score between 'Singing' and 'Speech', and a sung line is short.
+SINGING_THRESHOLD = 0.3
+SINGING_BRIDGE_SECONDS = 1.0
+SINGING_MIN_SPAN = 1.0
+# A cue is lyrics when singing covers at least this share of it
+SINGING_COVER_SHARE = 0.5
 # Uncaptioned stretches inside a song at least this long are transcribed again (--min-music-gap)
 MUSIC_GAP_SECONDS = 3.0
 # A song with no words gets one cue, this long at most, at its start
@@ -971,6 +991,13 @@ class YamnetTagger:
 
         scores = self.session.run(None, {self.input_name: np.asarray(audio, dtype=np.float32)})[0]
         return scores[:, [YAMNET_MUSIC, YAMNET_SINGING]].max(axis=1)
+
+    def singing(self, audio: Any) -> Any:
+        """Like __call__, but only the 'Singing' score: music with no voice does not count."""
+        import numpy as np
+
+        scores = self.session.run(None, {self.input_name: np.asarray(audio, dtype=np.float32)})[0]
+        return scores[:, YAMNET_SINGING]
 
 
 class MusicTaggerNotDownloaded(RuntimeError):
@@ -1024,16 +1051,10 @@ def find_music_spans(
     return [(a, b) for a, b in spans if b - a >= min_span]
 
 
-def detect_music_spans(wav_path: Path, tagger: Any = None) -> List[Tuple[float, float]]:
-    """
-    Finds where music plays in a 16kHz WAV. tagger(samples) returns one music score per
-    MUSIC_FRAME_HOP frame (YAMNet by default); a second's score is the mean of the frames
-    centred in it. Returns (start, end) spans in seconds (see find_music_spans).
-    """
+def _second_scores(wav_path: Path, tagger: Any) -> Tuple[List[float], float]:
+    """Runs tagger(samples) over a 16kHz WAV: one score per second (the mean of the frames centred in it) and the duration."""
     import numpy as np
 
-    if tagger is None:
-        tagger = load_music_tagger()
     sampling_rate = 16000
     audio = _read_wav_16k(wav_path)
     duration = len(audio) / sampling_rate
@@ -1051,7 +1072,34 @@ def detect_music_spans(wav_path: Path, tagger: Any = None) -> List[Tuple[float, 
         np.add.at(totals, index, frames)
         np.add.at(counts, index, 1)
     scores = np.divide(totals, counts, out=np.zeros(seconds), where=counts > 0)
-    return [(a, min(b, duration)) for a, b in find_music_spans(scores.tolist())]
+    return scores.tolist(), duration
+
+
+def detect_music_spans(wav_path: Path, tagger: Any = None) -> List[Tuple[float, float]]:
+    """
+    Finds where music plays in a 16kHz WAV. tagger(samples) returns one music score per
+    MUSIC_FRAME_HOP frame (YAMNet by default); a second's score is the mean of the frames
+    centred in it. Returns (start, end) spans in seconds (see find_music_spans).
+    """
+    if tagger is None:
+        tagger = load_music_tagger()
+    scores, duration = _second_scores(wav_path, tagger)
+    return [(a, min(b, duration)) for a, b in find_music_spans(scores)]
+
+
+def detect_singing_spans(wav_path: Path, tagger: Any = None) -> List[Tuple[float, float]]:
+    """
+    Finds where a voice sings in a 16kHz WAV, by YAMNet's 'Singing' score alone (not 'Music'),
+    so dialogue over a music bed is not a span. tagger.singing(samples) has the same shape as
+    detect_music_spans' tagger. Returns (start, end) spans in seconds.
+    """
+    if tagger is None:
+        tagger = load_music_tagger()
+    scores, duration = _second_scores(wav_path, tagger.singing)
+    return [
+        (a, min(b, duration))
+        for a, b in find_music_spans(scores, SINGING_THRESHOLD, SINGING_MIN_SPAN, SINGING_BRIDGE_SECONDS)
+    ]
 
 
 def find_music_spans_or_warn(wav_path: Path) -> Optional[List[Tuple[float, float]]]:
@@ -1063,6 +1111,105 @@ def find_music_spans_or_warn(wav_path: Path) -> Optional[List[Tuple[float, float
         return None
     logger.info(f"Found {len(spans)} stretch(es) of music, {sum(b - a for a, b in spans):.0f} s in all.")
     return spans
+
+
+def find_singing_spans_or_warn(wav_path: Path) -> Optional[List[Tuple[float, float]]]:
+    """detect_singing_spans, or None with a warning when the tagger cannot run (the cue kind then decides what is lyrics)."""
+    try:
+        return detect_singing_spans(wav_path)
+    except Exception as e:
+        logger.warning(f"Singing detection failed, marking lyrics without it: {e}")
+        return None
+
+
+# ----------------------------------------------------------------------
+# Whisper hallucinations (EST-9576)
+# ----------------------------------------------------------------------
+
+# Phrases Whisper makes up over music and silence: YouTube outros and subtitle credits from its
+# training data. Matched against the whole cue text, so real dialogue that only starts the same
+# way ("Grazie.", "Thanks for coming.") stays. Text is lowercased and stripped of marks and
+# punctuation first. Applied only to cues that hole repair or --fill-gaps adds.
+_HALLUCINATIONS: Dict[str, Tuple[str, ...]] = {
+    "en": (
+        r"thanks? (?:you )?(?:so much )?for watching(?: (?:this|the) video| everyone| everybody)?",
+        r"thank you (?:all )?(?:so much )?for watching(?: (?:this|the) video| everyone| everybody)?",
+        r"thanks? (?:to )?(?:everyone|everybody) for watching(?: (?:this|the) video)?",
+        r"(?:please )?(?:like,? )?(?:and )?subscribe(?: to (?:my|the|our) channel)?",
+        r"don'?t forget to (?:like and )?subscribe(?: to (?:my|the|our) channel)?",
+        r"(?:subtitles?|captions?|subtitled|translated|transcribed|captioned) (?:by|created by|made by) .{1,60}",
+        r"(?:subtitles?|captions?) (?:provided )?(?:by|from) the .{1,60}",
+        r"(?:www\.)?amara\.org(?: community)?",
+        r"subtitles? (?:by )?(?:the )?amara\.org community",
+        r"see you (?:in the )?next video",
+    ),
+    "it": (
+        r"grazie (?:a tutti )?per (?:aver guardato|la visione|l'?ascolto|aver visto)(?: (?:il|questo) video| di questo video)?",
+        r"grazie (?:mille )?(?:a tutti )?per la visione(?: del video)?",
+        r"grazie a tutti per (?:aver guardato|aver visto) (?:il|questo) video",
+        r"iscriviti al (?:canale|mio canale)",
+        r"(?:iscrivetevi|iscriviti) al canale",
+        r"(?:autore dei )?sottotitoli(?: e revisione)? (?:a cura di|di|creati da|realizzati da) .{1,60}",
+        r"sottotitoli (?:e revisione )?a cura di .{1,60}",
+    ),
+    "es": (
+        r"gracias (?:a todos )?por (?:ver|mirar) (?:el|este) video",
+        r"gracias por (?:ver|mirar) (?:el|este) v[ií]deo",
+        r"gracias (?:a todos )?por vernos",
+        r"suscr[ií]bete (?:al|a mi|a nuestro) canal",
+        r"no olvides suscribirte(?: al canal)?",
+        r"subt[ií]tulos (?:realizados |hechos |creados )?(?:por|de) .{1,60}",
+        r"subt[ií]tulos de la comunidad de amara\.org",
+        r"(?:nos vemos|hasta) (?:en el |la )?pr[oó]ximo v[ií]deo",
+    ),
+    "fr": (
+        r"merci (?:à tous )?d'avoir regardé(?: cette| la| cet)?(?: vidéo| video)?",
+        r"merci d'avoir regardé (?:cette|la) vidéo",
+        r"merci pour votre (?:attention|écoute)",
+        r"abonne(?:z)?[- ]vous (?:à la|à ma|à notre) chaîne",
+        r"n'oubliez pas de vous abonner(?: à la chaîne)?",
+        r"sous-titres?(?: réalisés?| faits?| créés?)? (?:par|de la) .{1,60}",
+        r"sous-titrage (?:st'? ?501|société radio-canada|fr\w*)",
+        r"sous-titres? par la communauté d'amara\.org",
+    ),
+    "de": (
+        r"vielen dank f(?:ü|ue)r(?:s)?(?: das)?(?: eure| ihre)? (?:zuschauen|aufmerksamkeit|zusehen)",
+        r"danke f(?:ü|ue)rs? (?:zuschauen|zusehen|das zuschauen)",
+        r"danke(?: schön)?,? dass (?:ihr|sie) (?:zugeschaut|eingeschaltet|dabei) (?:habt|haben|wart|waren)",
+        r"abonniert (?:den|meinen|unseren) kanal",
+        r"vergesst nicht,? (?:den kanal )?zu abonnieren",
+        r"untertitel(?:ung)? (?:von|der|im auftrag des|erstellt von) .{1,60}",
+        r"untertitel der amara\.org-community",
+    ),
+}
+_HALLUCINATION_RES: Dict[str, List[Any]] = {
+    lang: [re.compile(p) for p in patterns] for lang, patterns in _HALLUCINATIONS.items()
+}
+
+
+def _hallucination_key(text: str) -> str:
+    text = strip_lyrics(text).casefold().replace("’", "'")
+    text = re.sub(r"[!?¡¿,;:\"«»“”()\[\]]", " ", text)
+    text = re.sub(r"\.+(?=\s|$)", " ", text)
+    return " ".join(text.split())
+
+
+def find_hallucination(text: str, language: Optional[str] = None) -> Optional[str]:
+    """
+    The pattern of the known Whisper hallucination that text is as a whole, else None.
+    language (a code like 'it' or 'pt-BR') picks its list, plus English (Whisper falls back to
+    it); with no known language every list applies.
+    """
+    key = _hallucination_key(text)
+    if not key:
+        return None
+    base = (language or "").split("-")[0].split("_")[0].lower()
+    langs = ["en", base] if base in _HALLUCINATION_RES else (["en"] if base else list(_HALLUCINATION_RES))
+    for lang in dict.fromkeys(langs):
+        for pattern in _HALLUCINATION_RES[lang]:
+            if pattern.fullmatch(key):
+                return pattern.pattern
+    return None
 
 
 # ----------------------------------------------------------------------
@@ -1246,6 +1393,32 @@ def _instrumental_cues(
     return added
 
 
+def _covered_share(start: float, end: float, spans: Sequence[Tuple[float, float]]) -> float:
+    """The share of start-end that the spans cover (spans must not overlap)."""
+    if end <= start:
+        return 0.0
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in spans) / (end - start)
+
+
+def _cue_is_lyrics(
+    cue: SubtitleCue,
+    hole: CaptionHole,
+    speech_regions: Optional[Sequence[Tuple[float, float]]],
+    singing_spans: Optional[Sequence[Tuple[float, float]]],
+) -> bool:
+    """
+    Text found in a gap or in music is lyrics only on evidence: YAMNet's 'Singing' score covers
+    at least SINGING_COVER_SHARE of the cue, or the voice detector found no speech under it.
+    Anything else is dialogue over a music bed. With neither detector's output, the kind of hole
+    decides (hole.lyrics), as before.
+    """
+    if singing_spans is None and speech_regions is None:
+        return hole.lyrics
+    if singing_spans and _covered_share(cue.start, cue.end, singing_spans) >= SINGING_COVER_SHARE:
+        return True
+    return speech_regions is not None and _covered_share(cue.start, cue.end, speech_regions) == 0.0
+
+
 def _hole_cues(
     hole: CaptionHole,
     segments: Sequence[dict],
@@ -1254,20 +1427,30 @@ def _hole_cues(
     language: Optional[str],
     max_line_len: int,
     max_lines: int,
+    speech_regions: Optional[Sequence[Tuple[float, float]]] = None,
+    singing_spans: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> List[SubtitleCue]:
     """
-    Turns the segments heard in a hole into cues that fit between its neighbours. Drops text
-    that repeats a neighbour (heard again in the padding), runs of 3+ identical cues (a loop),
-    and, for dialogue, cues the language check puts in another language. Lyrics are kept in
-    any language and marked.
+    Turns the segments heard in a hole into cues that fit between its neighbours. Drops known
+    Whisper hallucinations (find_hallucination, logged), text that repeats a neighbour (heard
+    again in the padding), runs of 3+ identical cues (a loop), and, for dialogue, cues the
+    language check puts in another language. Lyrics are kept in any language and marked.
+    Which cues are lyrics: see _cue_is_lyrics.
     """
     low = prev_cue.end + CUE_GAP if prev_cue else 0.0
     high = next_cue.start - CUE_GAP if next_cue else float("inf")
     neighbours = {_cue_source_text(c).lower() for c in (prev_cue, next_cue) if c is not None}
     # Room for the note marks: '♪ ' and ' ♪' on a one-line cue
-    width = max_line_len - 4 if hole.lyrics else max_line_len
+    width = max_line_len - 4 if hole.lyrics or singing_spans else max_line_len
     found: List[SubtitleCue] = []
     for seg in segments:
+        pattern = find_hallucination(str(seg.get("text") or ""), language)
+        if pattern:
+            logger.info(
+                f"Dropped a Whisper hallucination at {format_timestamp(_safe_float(seg.get('start'), 0.0))}: "
+                f"'{str(seg.get('text') or '').strip()}' (matches /{pattern}/)."
+            )
+            continue
         for new in chunk_segment_text_into_cues(
             _safe_float(seg.get("start"), 0.0), _safe_float(seg.get("end"), 0.0), str(seg.get("text") or ""),
             max_line_len=width, max_lines=max_lines,
@@ -1282,11 +1465,14 @@ def _hole_cues(
             found.append(new)
     looped = {i for begin, end, _ in detect_repeated_cue_runs(found) for i in range(begin, end + 1)}
     found = [c for i, c in enumerate(found) if i not in looped]
-    if hole.lyrics:
-        for new in found:
+    kept = []
+    for new in found:
+        if _cue_is_lyrics(new, hole, speech_regions, singing_spans):
             new.lines = mark_lyrics(new.lines)
-        return found
-    return [c for c in found if not detect_language_drift([c], language).off_language]
+        elif detect_language_drift([new], language).off_language:
+            continue
+        kept.append(new)
+    return kept
 
 
 def repair_caption_holes(
@@ -1301,6 +1487,7 @@ def repair_caption_holes(
     max_lines: int = 2,
     music_spans: Optional[Sequence[Tuple[float, float]]] = None,
     min_music_gap: float = MUSIC_GAP_SECONDS,
+    singing_spans: Optional[Sequence[Tuple[float, float]]] = None,
 ) -> Tuple[List[SubtitleCue], List[CaptionHole]]:
     """
     Finds and repairs caption holes. A cue that ended early is lengthened to the end of the
@@ -1309,7 +1496,9 @@ def repair_caption_holes(
     segment dicts on the full-file clock; long gaps and gaps in music go in windows of
     LONG_GAP_WINDOW seconds. With music_spans (detect_music_spans), stretches of min_music_gap
     seconds or more inside music are holes too (find_music_holes), and music that still has no
-    words gets one instrumental cue per span. Returns the cues (sorted, renumbered; the input cue
+    words gets one instrumental cue per span. Text from a long gap or a song is marked as lyrics
+    only where singing_spans (detect_singing_spans) cover the cue or speech_regions find no
+    speech under it; with neither, the kind of hole decides. Returns the cues (sorted, renumbered; the input cue
     objects are kept, so callers can tell old cues from new) and the holes with their status.
     """
     ordered = sorted(cues, key=lambda c: c.start)
@@ -1356,7 +1545,9 @@ def repair_caption_holes(
         placed = sorted(ordered + added, key=lambda c: c.start)
         prev_cue = next((c for c in reversed(placed) if c.start < hole.start), None)
         next_cue = next((c for c in placed if c.start >= hole.end), None)
-        hole.cues = _hole_cues(hole, segments, prev_cue, next_cue, language, max_line_len, max_lines)
+        hole.cues = _hole_cues(
+            hole, segments, prev_cue, next_cue, language, max_line_len, max_lines, speech_regions, singing_spans
+        )
         hole.status = "repaired" if hole.cues else "empty"
         added.extend(hole.cues)
 
@@ -2120,10 +2311,11 @@ def build_cues(
                 language=slice_lang, api_key=api_key, timeout=api_timeout,
             )
             music_spans = find_music_spans_or_warn(wav_path)
+            singing_spans = find_singing_spans_or_warn(wav_path) if music_spans is not None else None
             all_cues, holes = repair_caption_holes(
                 all_cues, duration, speech_regions, transcribe_slice, language=slice_lang,
                 min_hole=min_hole, min_gap=min_gap, max_line_len=max_line_len, max_lines=max_lines,
-                music_spans=music_spans, min_music_gap=min_music_gap,
+                music_spans=music_spans, min_music_gap=min_music_gap, singing_spans=singing_spans,
             )
             log_holes(holes, source_name)
         except Exception as e:
@@ -4542,11 +4734,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 remote_model=args.fill_gaps_model if args.fill_gaps_url else model_size,
                 language=language, api_key=args.api_key, timeout=args.api_timeout,
             )
+            music_spans = find_music_spans_or_warn(wav_path)
             repaired, holes = repair_caption_holes(
                 cues, _wav_duration(wav_path), regions, transcribe_slice, language=language,
                 min_hole=args.min_hole, min_gap=args.min_gap,
                 max_line_len=args.max_line_len, max_lines=args.max_lines,
-                music_spans=find_music_spans_or_warn(wav_path), min_music_gap=args.min_music_gap,
+                music_spans=music_spans, min_music_gap=args.min_music_gap,
+                singing_spans=find_singing_spans_or_warn(wav_path) if music_spans is not None else None,
             )
         log_holes(holes, video_path.name)
         return repaired, holes

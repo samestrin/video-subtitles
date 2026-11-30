@@ -606,6 +606,15 @@ class TestRepairMain(unittest.TestCase):
         self.assertIn("Estamos de nuevo aquí.", src)
         self.assertIn("00:00:04", run.logs)
 
+    def test_repair_only_passes_singing_spans_to_hole_repair(self):
+        self.write_pair()
+        with mock.patch.object(video_subtitles, "find_music_spans_or_warn", return_value=[(0.0, 40.0)]), \
+                mock.patch.object(video_subtitles, "find_singing_spans_or_warn", return_value=[(4.0, 7.0)]), \
+                mock.patch.object(video_subtitles, "repair_caption_holes",
+                                  wraps=video_subtitles.repair_caption_holes) as repair_spy:
+            self.run_main(["--language", "es", "--repair-only"])
+        self.assertEqual(repair_spy.call_args.kwargs["singing_spans"], [(4.0, 7.0)])
+
     def test_repair_only_carries_an_extended_end_to_the_target(self):
         self.write_pair()
         run = self.run_main(["--language", "es", "--repair-only"], regions=[(0.5, 6.0)])
