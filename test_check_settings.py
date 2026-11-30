@@ -1,0 +1,399 @@
+"""
+test_check_settings.py - Settings to try (epic 07 T4): the fixed, code-owned table from finding
+type to suggested settings, and the retry commands built from the flags supplied with --check.
+
+Every finding type the engine emits must have at least one suggestion; every command without a
+template must parse with build_parser(); every template must be quoted and labelled. No model
+decides any of this and nothing touches the network.
+"""
+
+from pathlib import Path
+import re
+import shlex
+import unittest
+
+import video_subtitles
+from video_subtitles import (
+    HOLE_MIN_SECONDS,
+    SETTINGS_BY_CHECK,
+    TEMPLATE_LLM_MODEL,
+    TEMPLATE_LLM_URL,
+    TEMPLATE_PARAKEET_URL,
+    TEMPLATE_VIDEO,
+    TEMPLATE_WHISPER_URL,
+    build_parser,
+    check_suggestions,
+    check_subtitle_cues,
+    check_translation_pair,
+    parse_subtitle_file,
+    retry_command,
+    suggestions_for,
+    supplied_options,
+)
+
+from test_subtitle_check import (
+    AUDIO_EXPECTED,
+    CHECK_FIXTURES,
+    EXPECTED,
+    no_network,
+)
+
+PAIRS = CHECK_FIXTURES / "translation"
+
+# Every finding type the engine emits (the completeness test below derives the same set from
+# the check_finding/span_finding call sites, so a new type with no suggestion fails the suite).
+ALL_CHECKS = {
+    "repeated_cues", "overlap", "long_cue", "reading_speed", "empty_cue", "past_media_end",
+    "speech_hole", "music_hole", "language_drift",
+    "missing_cue", "merged_cues", "split_cue", "extra_cue", "misaligned",
+    "untranslated", "wrong_language", "length_ratio", "filler", "over_line_limits",
+}
+
+MEDIA = Path("clip.mp4")
+
+
+def command_args(*flags):
+    """args and the supplied dests for a --check run on clip.mp4 with the given flags."""
+    argv = ["clip.mp4", "--check", *flags]
+    return build_parser().parse_args(argv), supplied_options(argv)
+
+
+def emitted_check_types():
+    """The finding types in the engine, read from its check_finding/span_finding call sites."""
+    source = Path(video_subtitles.__file__).read_text(encoding="utf-8")
+    calls = re.findall(r'(?:check_finding|span_finding)\(\s*(?:"([a-z_]+)"|([A-Z_]+))', source)
+    return {literal or getattr(video_subtitles, constant) for literal, constant in calls}
+
+
+def placeholders(command):
+    return re.findall(r"<[^<>]+>", command)
+
+
+class TestTable(unittest.TestCase):
+    def test_every_finding_type_has_at_least_one_suggestion(self):
+        for check in sorted(emitted_check_types()):
+            with self.subTest(check=check):
+                self.assertTrue(suggestions_for(check), f"no suggestion for {check}")
+                self.assertTrue(suggestions_for(check, language="es", target="en"))
+
+    def test_table_covers_exactly_the_checks_the_engine_emits(self):
+        self.assertEqual(emitted_check_types(), ALL_CHECKS)
+        self.assertEqual(set(SETTINGS_BY_CHECK), ALL_CHECKS)
+
+    def test_unknown_check_has_no_suggestion(self):
+        self.assertEqual(suggestions_for("not_a_check"), [])
+
+    def test_no_network_or_model_call(self):
+        args, supplied = command_args("--language", "es")
+        with no_network():
+            for check in ALL_CHECKS:
+                for settings in suggestions_for(check, language="es", target="en"):
+                    retry_command(settings, args, supplied, MEDIA)
+
+    def test_suggestions_are_deterministic(self):
+        for check in ALL_CHECKS:
+            self.assertEqual(
+                suggestions_for(check, language="it", target="en", min_hole=2.0),
+                suggestions_for(check, language="it", target="en", min_hole=2.0),
+            )
+
+
+class TestLoops(unittest.TestCase):
+    def test_italian_first_suggestion_is_parakeet_with_language(self):
+        first = suggestions_for("repeated_cues", language="it")[0]
+        self.assertEqual(first["api_url"], TEMPLATE_PARAKEET_URL)
+        self.assertEqual(first["language"], "it")
+        args, supplied = command_args()
+        record = retry_command(first, args, supplied, MEDIA)
+        self.assertTrue(record["template"])
+        self.assertIn(f"'{TEMPLATE_PARAKEET_URL}'", record["command"])
+        self.assertIn("--language it", record["command"])
+
+    def test_spanish_first_suggestion_is_sampling_then_a_whisper_model(self):
+        suggestions = suggestions_for("repeated_cues", language="es")
+        self.assertEqual(suggestions[0], {"beam_size": 1, "temperature": 0.2})
+        self.assertEqual(suggestions[1].get("model"), "large-v3")
+        self.assertNotIn("api_url", suggestions[1])
+
+    def test_unknown_language_takes_whisper_and_a_labelled_language_template(self):
+        suggestions = suggestions_for("repeated_cues")
+        self.assertEqual(suggestions[0], {"beam_size": 1, "temperature": 0.2})
+        self.assertEqual(suggestions[1].get("model"), "large-v3")
+
+    def test_parakeet_suggestion_stays_a_labelled_template_even_with_a_supplied_api_url(self):
+        # The supplied endpoint made the file that looped; the suggestion is a different engine,
+        # so its URL stays a labelled template rather than the endpoint already tried.
+        args, supplied = command_args("--api-url", "http://gpu:8000")
+        first = suggestions_for("repeated_cues", language="it")[0]
+        record = retry_command(first, args, supplied, MEDIA)
+        self.assertTrue(record["template"])
+        self.assertIn(f"'{TEMPLATE_PARAKEET_URL}'", record["command"])
+        self.assertNotIn("http://gpu:8000", record["command"])
+
+
+class TestHoles(unittest.TestCase):
+    def test_hole_suggestions_in_order(self):
+        for check in ("speech_hole", "music_hole"):
+            suggestions = suggestions_for(check, min_hole=2.0)
+            self.assertEqual(suggestions[0], {"fill_gaps": True})
+            self.assertTrue(suggestions[1]["fill_gaps"])
+            self.assertEqual(suggestions[1]["fill_gaps_url"], TEMPLATE_WHISPER_URL)
+            self.assertEqual(suggestions[1]["fill_gaps_model"], "large-v3")
+            self.assertLess(suggestions[2]["min_hole"], 2.0)
+            self.assertGreater(suggestions[2]["min_hole"], 0)
+            self.assertEqual(suggestions[3], {"no_vad": True})
+
+    def test_known_fill_gaps_endpoint_is_used_instead_of_a_template(self):
+        suggestions = suggestions_for("speech_hole", fill_gaps_url="http://whisper:8000")
+        self.assertEqual(suggestions[1]["fill_gaps_url"], "http://whisper:8000")
+        args, supplied = command_args()
+        self.assertFalse(retry_command(suggestions[1], args, supplied, MEDIA)["template"])
+
+    def test_lower_min_hole_defaults_from_the_engine_default(self):
+        suggestions = suggestions_for("speech_hole")
+        self.assertLess(suggestions[2]["min_hole"], HOLE_MIN_SECONDS)
+
+    def test_min_hole_never_goes_to_zero(self):
+        suggestions = suggestions_for("speech_hole", min_hole=0.1)
+        self.assertGreater(suggestions[2]["min_hole"], 0)
+
+
+class TestLanguageAndTranslation(unittest.TestCase):
+    def test_language_drift_suggests_the_files_language(self):
+        self.assertEqual(suggestions_for("language_drift", language="es"), [{"language": "es"}])
+
+    def test_language_drift_without_a_language_carries_a_template(self):
+        settings = suggestions_for("language_drift")[0]
+        args, supplied = command_args()
+        record = retry_command(settings, args, supplied, MEDIA)
+        self.assertTrue(record["template"])
+        self.assertIn("'<language-code>'", record["command"])
+
+    def test_translation_problems_suggest_another_llm_model_or_url(self):
+        for check in ("untranslated", "wrong_language", "length_ratio", "filler",
+                      "missing_cue", "merged_cues", "split_cue", "extra_cue", "misaligned"):
+            with self.subTest(check=check):
+                suggestions = suggestions_for(check, target="en")
+                self.assertEqual(suggestions[0]["llm_model"], TEMPLATE_LLM_MODEL)
+                self.assertEqual(suggestions[0]["translate_to"], "en")
+                self.assertEqual(suggestions[1]["llm_url"], TEMPLATE_LLM_URL)
+                self.assertEqual(suggestions[1]["llm_model"], TEMPLATE_LLM_MODEL)
+
+    def test_unknown_target_language_carries_a_quoted_template(self):
+        settings = suggestions_for("untranslated")[0]
+        args, supplied = command_args()
+        record = retry_command(settings, args, supplied, MEDIA)
+        self.assertTrue(record["template"])
+        self.assertIn("'<target-language>'", record["command"])
+
+    def test_timing_problems_suggest_line_limits(self):
+        for check in ("overlap", "long_cue", "reading_speed", "empty_cue", "past_media_end", "over_line_limits"):
+            with self.subTest(check=check):
+                suggestions = suggestions_for(check)
+                self.assertIn("max_line_len", suggestions[0])
+                self.assertIn("max_lines", suggestions[1])
+
+
+class TestRetryCommand(unittest.TestCase):
+    def test_built_from_supplied_flags_minus_check_against_json(self):
+        args, supplied = command_args(
+            "--against", "clip.en.srt", "--json", "--language", "es",
+            "--min-hole", "2.0", "--llm-url", "http://litellm:4000", "--max-line-len", "40",
+        )
+        record = retry_command({"beam_size": 1, "temperature": 0.2}, args, supplied, MEDIA)
+        command = record["command"]
+        self.assertNotIn("--check", command)
+        self.assertNotIn("--against", command)
+        self.assertNotIn("--json", command)
+        self.assertIn("--language es", command)
+        self.assertIn("--min-hole 2.0", command)
+        self.assertIn("--llm-url http://litellm:4000", command)
+        self.assertIn("--max-line-len 40", command)
+        self.assertIn("--beam-size 1", command)
+        self.assertIn("--temperature 0.2", command)
+        self.assertFalse(record["template"])
+
+    def test_every_command_includes_overwrite(self):
+        args, supplied = command_args()
+        for check in ALL_CHECKS:
+            for settings in suggestions_for(check, language="es", target="en"):
+                record = retry_command(settings, args, supplied, MEDIA)
+                self.assertIn("--overwrite", record["command"])
+                parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
+                self.assertTrue(parsed.overwrite)
+
+    def test_suggested_setting_overrides_the_supplied_value_once(self):
+        args, supplied = command_args("--min-hole", "2.0")
+        record = retry_command({"min_hole": 1.0}, args, supplied, MEDIA)
+        self.assertEqual(record["command"].count("--min-hole"), 1)
+        self.assertIn("--min-hole 1.0", record["command"])
+        self.assertNotIn("--min-hole 2.0", record["command"])
+
+    def test_bare_subtitle_file_carries_a_quoted_video_template(self):
+        args, supplied = command_args()
+        record = retry_command({"no_vad": True}, args, supplied, None)
+        self.assertTrue(record["template"])
+        self.assertIn(f"'{TEMPLATE_VIDEO}'", record["command"])
+
+    def test_media_path_with_spaces_is_quoted_and_parses(self):
+        args, supplied = command_args()
+        media = Path("my clips/holiday film.mp4")
+        record = retry_command({"no_vad": True}, args, supplied, media)
+        self.assertIn("'my clips/holiday film.mp4'", record["command"])
+        parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
+        self.assertEqual(parsed.input, media)
+
+    def test_supplied_store_true_flags_are_kept(self):
+        args, supplied = command_args("--fill-gaps", "--verbose")
+        record = retry_command({"no_vad": True}, args, supplied, MEDIA)
+        self.assertIn("--fill-gaps", record["command"])
+        self.assertIn("--verbose", record["command"])
+        self.assertNotIn("--fill-gaps True", record["command"])
+
+    def test_every_non_template_command_parses_with_build_parser(self):
+        arg_sets = [
+            command_args(),
+            command_args("--language", "it"),
+            command_args("--language", "es", "--translate-to", "en",
+                         "--llm-url", "http://litellm:4000", "--llm-model", "gpt-4o-mini"),
+            command_args("--api-url", "http://gpu:8000", "--fill-gaps-url", "http://whisper:8000",
+                         "--min-hole", "2.5", "--output-format", "both"),
+        ]
+        for args, supplied in arg_sets:
+            for check in ALL_CHECKS:
+                for settings in suggestions_for(check, language="es", target="en", min_hole=2.5,
+                                                fill_gaps_url="http://whisper:8000"):
+                    record = retry_command(settings, args, supplied, MEDIA)
+                    if record["template"]:
+                        continue
+                    with self.subTest(check=check, command=record["command"]):
+                        self.assertEqual(placeholders(record["command"]), [])
+                        parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
+                        self.assertTrue(parsed.overwrite)
+                        self.assertFalse(parsed.check)
+                        self.assertIsNone(parsed.against)
+                        self.assertFalse(parsed.json)
+
+    def test_template_commands_parse_once_filled_in(self):
+        samples = {
+            TEMPLATE_VIDEO: "clip.mp4", TEMPLATE_PARAKEET_URL: "http://parakeet:8000",
+            TEMPLATE_WHISPER_URL: "http://whisper:8000", TEMPLATE_LLM_URL: "http://litellm:4000",
+            TEMPLATE_LLM_MODEL: "another-model", "<language-code>": "es", "<target-language>": "en",
+        }
+        args, supplied = command_args("--language", "es")
+        for check in ALL_CHECKS:
+            for settings in suggestions_for(check, language="es", target="en"):
+                record = retry_command(settings, args, supplied, None)
+                filled = re.sub(r"'<([^<>]+>)'", lambda m: shlex.quote(samples["<" + m.group(1)]),
+                                record["command"])
+                with self.subTest(check=check, command=filled):
+                    self.assertEqual(placeholders(filled), [])
+                    parsed = build_parser().parse_args(shlex.split(filled)[2:])
+                    self.assertTrue(parsed.overwrite)
+
+    def test_every_template_is_quoted_and_labelled(self):
+        arg_sets = [command_args(), command_args("--language", "it", "--translate-to", "en")]
+        for args, supplied in arg_sets:
+            for check in ALL_CHECKS:
+                for settings in suggestions_for(check):
+                    for media in (None, MEDIA):
+                        record = retry_command(settings, args, supplied, media)
+                        command = record["command"]
+                        with self.subTest(check=check, command=command):
+                            self.assertEqual(record["template"], bool(placeholders(command)))
+                            # Every placeholder is inside single quotes and labelled
+                            self.assertEqual(re.sub(r"'<[^<>]+>'", "", command).find("<"), -1)
+                            for label in placeholders(command):
+                                self.assertIn(f"'{label}'", command)
+                                self.assertRegex(label, r"^<[a-z][a-z-]+>$")
+
+
+class TestReportSuggestions(unittest.TestCase):
+    def reports(self):
+        reports = []
+        for name in EXPECTED:
+            reports.append(check_subtitle_cues(parse_subtitle_file(CHECK_FIXTURES / name)))
+        for name, (audio, language, _) in AUDIO_EXPECTED.items():
+            path = CHECK_FIXTURES / name
+            reports.append(check_subtitle_cues(
+                parse_subtitle_file(path), audio.duration if audio else None, path=path,
+                audio=audio, language=language or "es",
+            ))
+        reports.append(check_subtitle_cues(
+            parse_subtitle_file(CHECK_FIXTURES / "past_media_end.srt"), media_duration=10.0
+        ))
+        source = parse_subtitle_file(PAIRS / "source.es.srt")
+        for path in sorted(PAIRS.glob("*.en.srt")):
+            reports.append(check_translation_pair(source, parse_subtitle_file(path), "es", "en"))
+        return reports
+
+    def test_every_fixture_finding_gets_a_command(self):
+        args, supplied = command_args("--language", "es", "--translate-to", "en")
+        seen = set()
+        with no_network():
+            for report in self.reports():
+                suggestions = check_suggestions(report, args, supplied, MEDIA, language="es", target="en")
+                self.assertEqual(set(suggestions), {f["id"] for f in report.findings})
+                for finding in report.findings:
+                    seen.add(finding["check"])
+                    commands = suggestions[finding["id"]]
+                    self.assertTrue(commands, finding)
+                    for record in commands:
+                        self.assertEqual(set(record), {"command", "template"})
+                        self.assertIn("--overwrite", record["command"])
+        self.assertEqual(seen, ALL_CHECKS)
+
+    def test_commands_are_deduplicated(self):
+        args, supplied = command_args("--fill-gaps-url", "http://whisper:8000",
+                                      "--fill-gaps-model", "large-v3")
+        report = check_subtitle_cues(
+            parse_subtitle_file(CHECK_FIXTURES / "speech_hole.srt"),
+            audio=AUDIO_EXPECTED["speech_hole.srt"][0], media_duration=17.0,
+        )
+        suggestions = check_suggestions(report, args, supplied, MEDIA)
+        for commands in suggestions.values():
+            texts = [record["command"] for record in commands]
+            self.assertEqual(len(texts), len(set(texts)))
+
+    def test_supplied_min_hole_and_language_are_used_without_explicit_arguments(self):
+        args, supplied = command_args("--min-hole", "3.0", "--language", "es")
+        report = check_subtitle_cues(
+            parse_subtitle_file(CHECK_FIXTURES / "speech_hole.srt"),
+            audio=AUDIO_EXPECTED["speech_hole.srt"][0], media_duration=17.0,
+        )
+        commands = check_suggestions(report, args, supplied, MEDIA)[report.findings[0]["id"]]
+        self.assertIn("--min-hole 1.5", commands[2]["command"])
+        drift = check_subtitle_cues(
+            parse_subtitle_file(CHECK_FIXTURES / "language_drift.es.srt"), language="es"
+        )
+        commands = check_suggestions(drift, args, supplied, MEDIA)[drift.findings[0]["id"]]
+        self.assertIn("--language es", commands[0]["command"])
+        self.assertFalse(commands[0]["template"])
+
+    def test_a_real_path_shaped_like_a_placeholder_is_not_a_template(self):
+        args, supplied = command_args()
+        record = retry_command({"no_vad": True}, args, supplied, Path("<weird>"))
+        self.assertFalse(record["template"])
+
+    def test_known_endpoint_and_target_come_from_the_supplied_flags(self):
+        args, supplied = command_args("--api-url", "http://gpu:8000", "--translate-to", "en")
+        report = check_translation_pair(
+            parse_subtitle_file(PAIRS / "source.es.srt"),
+            parse_subtitle_file(PAIRS / "untranslated.en.srt"), "es", "en",
+        )
+        suggestions = check_suggestions(report, args, supplied, MEDIA)
+        commands = suggestions[report.findings[0]["id"]]
+        self.assertIn("--translate-to en", commands[0]["command"])
+        self.assertNotIn("'<target-language>'", commands[0]["command"])
+        hole_report = check_subtitle_cues(
+            parse_subtitle_file(CHECK_FIXTURES / "speech_hole.srt"),
+            audio=AUDIO_EXPECTED["speech_hole.srt"][0], media_duration=17.0,
+        )
+        hole_commands = check_suggestions(hole_report, args, supplied, MEDIA)
+        variant = hole_commands[hole_report.findings[0]["id"]][1]
+        self.assertIn("--fill-gaps-url http://gpu:8000", variant["command"])
+        self.assertFalse(variant["template"])
+
+
+if __name__ == "__main__":
+    unittest.main()

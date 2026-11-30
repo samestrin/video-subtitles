@@ -14,6 +14,7 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -3763,6 +3764,198 @@ def supplied_options(argv: Optional[Sequence[str]]) -> set:
             action.default = unset
     namespace = probe.parse_args(argv)
     return {dest for dest, value in vars(namespace).items() if value is not unset}
+
+
+# --- Settings to try: a fixed, code-owned table from finding type to suggestions ---
+#
+# No model decides these. The engine table is what the owner found works (2026-11-27):
+# Spanish -> Whisper; Italian -> Parakeet, because Whisper loops on Italian. Where no endpoint
+# or media path is known, a command carries a quoted, labelled template and is reported as a
+# template, not as runnable.
+
+TEMPLATE_VIDEO = "<your-video-file>"
+TEMPLATE_PARAKEET_URL = "<your-parakeet-url>"
+TEMPLATE_WHISPER_URL = "<your-whisper-url>"
+TEMPLATE_LLM_URL = "<another-llm-url>"
+TEMPLATE_LLM_MODEL = "<another-llm-model>"
+TEMPLATE_LANGUAGE = "<language-code>"
+TEMPLATE_TARGET_LANGUAGE = "<target-language>"
+
+_TEMPLATES = frozenset({
+    TEMPLATE_VIDEO, TEMPLATE_PARAKEET_URL, TEMPLATE_WHISPER_URL, TEMPLATE_LLM_URL,
+    TEMPLATE_LLM_MODEL, TEMPLATE_LANGUAGE, TEMPLATE_TARGET_LANGUAGE,
+})
+
+CHECK_ENGINE_BY_LANGUAGE = {"es": "whisper", "it": "parakeet"}
+CHECK_DEFAULT_ENGINE = "whisper"
+
+
+def _loop_settings(language, target, min_hole, fill_gaps_url):
+    """
+    Loops: sampling decoding, and a different engine, in the language's order. For Italian
+    Parakeet comes first: a Whisper decoding tweak cannot fix a language Whisper loops on.
+    Parakeet reports no detected language, so its retry forces --language.
+    """
+    sampling = {"beam_size": 1, "temperature": 0.2}
+    engine = CHECK_ENGINE_BY_LANGUAGE.get(language or "", CHECK_DEFAULT_ENGINE)
+    if engine == "parakeet":
+        return [{"api_url": TEMPLATE_PARAKEET_URL, "language": language or TEMPLATE_LANGUAGE}, sampling]
+    return [sampling, {"model": "large-v3"}]
+
+
+def _hole_settings(language, target, min_hole, fill_gaps_url):
+    """Holes: fill them, with a Whisper server when one is known, a lower --min-hole, no VAD."""
+    return [
+        {"fill_gaps": True},
+        {"fill_gaps": True, "fill_gaps_url": fill_gaps_url or TEMPLATE_WHISPER_URL,
+         "fill_gaps_model": "large-v3"},
+        {"min_hole": max(0.1, round(min_hole / 2, 2))},
+        {"no_vad": True},
+    ]
+
+
+def _drift_settings(language, target, min_hole, fill_gaps_url):
+    """Language drift: force the file's language instead of detecting it."""
+    return [{"language": language or TEMPLATE_LANGUAGE}]
+
+
+def _llm_settings(language, target, min_hole, fill_gaps_url):
+    """
+    Translation problems: another model, or another chat server. Which other models a server
+    offers cannot be known here, so the names are labelled templates.
+    """
+    to = {"translate_to": target or TEMPLATE_TARGET_LANGUAGE}
+    return [
+        {"llm_model": TEMPLATE_LLM_MODEL, **to},
+        {"llm_url": TEMPLATE_LLM_URL, "llm_model": TEMPLATE_LLM_MODEL, **to},
+    ]
+
+
+def _fixed_settings(*settings):
+    """A suggestion builder for finding types whose settings never depend on the run."""
+    def build(language, target, min_hole, fill_gaps_url):
+        return [dict(s) for s in settings]
+    return build
+
+
+# Every finding type the engine emits, to its suggestions in the order to try them.
+SETTINGS_BY_CHECK = {
+    "repeated_cues": _loop_settings,
+    "speech_hole": _hole_settings,
+    "music_hole": _hole_settings,
+    "language_drift": _drift_settings,
+    "untranslated": _llm_settings,
+    "wrong_language": _llm_settings,
+    "length_ratio": _llm_settings,
+    "filler": _llm_settings,
+    "missing_cue": _llm_settings,
+    "merged_cues": _llm_settings,
+    "split_cue": _llm_settings,
+    "extra_cue": _llm_settings,
+    "misaligned": _llm_settings,
+    "overlap": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+    "long_cue": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+    "reading_speed": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+    "empty_cue": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+    "past_media_end": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+    "over_line_limits": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+}
+
+
+def suggestions_for(
+    check: str,
+    language: Optional[str] = None,
+    target: Optional[str] = None,
+    min_hole: float = HOLE_MIN_SECONDS,
+    fill_gaps_url: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    The ordered suggested settings for one finding type: each a dict of parser dests to values,
+    from the fixed table above. language is the file's language, target the translation's,
+    min_hole the run's --min-hole, fill_gaps_url a known Whisper endpoint for --fill-gaps.
+    An unknown check has no suggestion.
+    """
+    builder = SETTINGS_BY_CHECK.get(check)
+    return builder(language, target, min_hole, fill_gaps_url) if builder else []
+
+
+def _is_template(value: str) -> bool:
+    """Only the labelled placeholders above are templates, never a real path that looks like one."""
+    return value in _TEMPLATES
+
+
+def retry_command(
+    settings: Dict[str, Any],
+    args: argparse.Namespace,
+    supplied: set,
+    media: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    One suggested command line: the flags supplied with --check (minus --check, --against and
+    --json), the suggested settings on top (a setting replaces the supplied value of the same
+    flag), and always --overwrite, without which a run refuses files that exist. media is the
+    video to run on; without one the command carries a quoted, labelled template. Returns
+    {"command": str, "template": bool}; a template command is not runnable as printed.
+    """
+    parser = build_parser()
+    actions = {a.dest: a for a in parser._actions if a.option_strings}
+    flags: Dict[str, Tuple[str, Optional[str]]] = {}
+    for dest in sorted(supplied - {"check", "against", "json", "input"}):
+        action = actions[dest]
+        value = getattr(args, dest)
+        flag = max(action.option_strings, key=len)
+        if action.nargs == 0:
+            if value:
+                flags[dest] = (flag, None)
+        else:
+            flags[dest] = (flag, str(value))
+    for dest, value in settings.items():
+        flag = max(actions[dest].option_strings, key=len)
+        flags[dest] = (flag, None if value is True else str(value))
+    flags["overwrite"] = ("--overwrite", None)
+    positional = str(media) if media is not None else TEMPLATE_VIDEO
+    parts = ["python", parser.prog, shlex.quote(positional)]
+    template = _is_template(positional)
+    for dest in sorted(flags, key=lambda d: flags[d][0]):
+        flag, value = flags[dest]
+        parts.append(flag)
+        if value is not None:
+            parts.append(shlex.quote(value))
+            template = template or _is_template(value)
+    return {"command": " ".join(parts), "template": template}
+
+
+def check_suggestions(
+    report: CheckReport,
+    args: argparse.Namespace,
+    supplied: set,
+    media: Optional[Path] = None,
+    language: Optional[str] = None,
+    target: Optional[str] = None,
+    min_hole: Optional[float] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    The suggested commands for every finding of one report, keyed by finding id, in the table's
+    order and without duplicates. Known values come from the run: the file's language (else
+    --language), the translation's target (else --translate-to), --min-hole, and a Whisper
+    endpoint for --fill-gaps (--fill-gaps-url, else --api-url).
+    """
+    fill_gaps_url = getattr(args, "fill_gaps_url", None) or getattr(args, "api_url", None)
+    language = language or normalize_language_code(getattr(args, "language", None))
+    target = target or getattr(args, "translate_to", None)
+    if min_hole is None:
+        min_hole = getattr(args, "min_hole", HOLE_MIN_SECONDS)
+    suggestions: Dict[str, List[Dict[str, Any]]] = {}
+    for finding in report.findings:
+        commands: List[Dict[str, Any]] = []
+        seen = set()
+        for settings in suggestions_for(finding["check"], language, target, min_hole, fill_gaps_url):
+            record = retry_command(settings, args, supplied, media)
+            if record["command"] not in seen:
+                seen.add(record["command"])
+                commands.append(record)
+        suggestions[finding["id"]] = commands
+    return suggestions
 
 
 def run_check(
