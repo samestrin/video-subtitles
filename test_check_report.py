@@ -250,6 +250,35 @@ class TestJsonSchema(ReportCase):
         self.assertEqual(first, second)
 
 
+class TestSecretsStayOut(ReportCase):
+    """A key supplied with --check never reaches the report; the commands carry a placeholder."""
+
+    ARGV = ["loop.srt", "--check", "--api-key", "SUPERSECRET123", "--llm-api-key", "OTHERKEY456"]
+
+    def test_text_report_never_prints_the_keys(self):
+        self.copy(CHECK_FIXTURES / "loop.srt")
+        code, out, err = self.run_check(self.ARGV)
+        self.assertEqual(code, 1)
+        self.assertIn("try (template):", out)
+        for secret in ("SUPERSECRET123", "OTHERKEY456"):
+            self.assertNotIn(secret, out + err)
+        self.assertIn("--api-key '<your-api-key>'", out)
+        self.assertIn("--llm-api-key '<your-llm-api-key>'", out)
+
+    def test_json_report_never_prints_the_keys(self):
+        self.copy(CHECK_FIXTURES / "loop.srt")
+        code, out, err = self.run_check([*self.ARGV, "--json"])
+        self.assertEqual(code, 1)
+        for secret in ("SUPERSECRET123", "OTHERKEY456"):
+            self.assertNotIn(secret, out + err)
+        (file_report,) = json.loads(out)["files"]
+        commands = [r for records in file_report["suggestions"].values() for r in records]
+        self.assertTrue(commands)
+        for record in commands:
+            self.assertIn("--api-key '<your-api-key>'", record["command"])
+            self.assertTrue(record["template"])
+
+
 class TestExitCodes(ReportCase):
     def test_clean_is_0(self):
         self.copy(CHECK_FIXTURES / "good.srt")

@@ -301,6 +301,25 @@ class TestRetryCommand(unittest.TestCase):
         parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
         self.assertEqual(parsed.input, media)
 
+    def test_supplied_keys_become_labelled_templates(self):
+        args, supplied = command_args("--api-key", "SUPERSECRET123", "--llm-api-key", "OTHERKEY456")
+        for settings in ({"no_vad": True}, {"llm_model": "gpt-4o"}, {}):
+            record = retry_command(settings, args, supplied, MEDIA)
+            with self.subTest(command=record["command"]):
+                self.assertNotIn("SUPERSECRET123", record["command"])
+                self.assertNotIn("OTHERKEY456", record["command"])
+                self.assertIn("--api-key '<your-api-key>'", record["command"])
+                self.assertIn("--llm-api-key '<your-llm-api-key>'", record["command"])
+                self.assertTrue(record["template"])
+
+    def test_keys_from_the_environment_are_not_added(self):
+        args, supplied = command_args()
+        args.api_key, args.llm_api_key = "ENVKEY1", "ENVKEY2"
+        record = retry_command({"no_vad": True}, args, supplied, MEDIA)
+        self.assertNotIn("--api-key", record["command"])
+        self.assertNotIn("ENVKEY", record["command"])
+        self.assertFalse(record["template"])
+
     def test_supplied_store_true_flags_are_kept(self):
         args, supplied = command_args("--fill-gaps", "--verbose")
         record = retry_command({"no_vad": True}, args, supplied, MEDIA)
@@ -337,8 +356,9 @@ class TestRetryCommand(unittest.TestCase):
             TEMPLATE_VIDEO: "clip.mp4", TEMPLATE_PARAKEET_URL: "http://parakeet:8000",
             TEMPLATE_WHISPER_URL: "http://whisper:8000", TEMPLATE_LLM_URL: "http://litellm:4000",
             TEMPLATE_LLM_MODEL: "another-model", "<language-code>": "es", "<target-language>": "en",
+            "<your-api-key>": "sk-1", "<your-llm-api-key>": "sk-2",
         }
-        args, supplied = command_args("--language", "es")
+        args, supplied = command_args("--language", "es", "--api-key", "SECRET1", "--llm-api-key", "SECRET2")
         for check in ALL_CHECKS:
             for settings in suggestions_for(check, language="es", target="en"):
                 record = retry_command(settings, args, supplied, None)
@@ -350,7 +370,8 @@ class TestRetryCommand(unittest.TestCase):
                     self.assertTrue(parsed.overwrite)
 
     def test_every_template_is_quoted_and_labelled(self):
-        arg_sets = [command_args(), command_args("--language", "it", "--translate-to", "en")]
+        arg_sets = [command_args(), command_args("--language", "it", "--translate-to", "en"),
+                    command_args("--api-key", "SECRET1", "--llm-api-key", "SECRET2")]
         for args, supplied in arg_sets:
             for check in ALL_CHECKS:
                 for settings in suggestions_for(check):

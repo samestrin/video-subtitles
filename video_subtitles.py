@@ -3977,10 +3977,16 @@ TEMPLATE_LLM_URL = "<another-llm-url>"
 TEMPLATE_LLM_MODEL = "<another-llm-model>"
 TEMPLATE_LANGUAGE = "<language-code>"
 TEMPLATE_TARGET_LANGUAGE = "<target-language>"
+TEMPLATE_API_KEY = "<your-api-key>"
+TEMPLATE_LLM_API_KEY = "<your-llm-api-key>"
+
+# A key supplied with --check is never printed: its retry flag carries a labelled template
+SECRET_TEMPLATES = {"api_key": TEMPLATE_API_KEY, "llm_api_key": TEMPLATE_LLM_API_KEY}
 
 _TEMPLATES = frozenset({
     TEMPLATE_VIDEO, TEMPLATE_PARAKEET_URL, TEMPLATE_WHISPER_URL, TEMPLATE_LLM_URL,
     TEMPLATE_LLM_MODEL, TEMPLATE_LANGUAGE, TEMPLATE_TARGET_LANGUAGE,
+    TEMPLATE_API_KEY, TEMPLATE_LLM_API_KEY,
 })
 
 CHECK_ENGINE_BY_LANGUAGE = {"es": "whisper", "it": "parakeet"}
@@ -4094,7 +4100,8 @@ def retry_command(
     """
     One suggested command line: the flags supplied with --check (minus --check, --against and
     --json), the suggested settings on top (a setting replaces the supplied value of the same
-    flag), and always --overwrite, without which a run refuses files that exist. media is the
+    flag), and always --overwrite, without which a run refuses files that exist. A supplied key
+    is never copied: its flag carries a labelled template instead. media is the
     video to run on; without one the command carries a quoted, labelled template. Returns
     {"command": str, "template": bool}; a template command is not runnable as printed.
     """
@@ -4108,6 +4115,8 @@ def retry_command(
         if action.nargs == 0:
             if value:
                 flags[dest] = (flag, None)
+        elif dest in SECRET_TEMPLATES:
+            flags[dest] = (flag, SECRET_TEMPLATES[dest])
         else:
             flags[dest] = (flag, str(value))
     for dest, value in settings.items():
@@ -4330,7 +4339,7 @@ def run_check(
 class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     """Shows defaults in --help, except for secrets read from the environment."""
 
-    SECRET_DESTS = {"api_key", "llm_api_key"}
+    SECRET_DESTS = set(SECRET_TEMPLATES)
 
     def _get_help_string(self, action: argparse.Action) -> str:
         if action.dest in self.SECRET_DESTS:

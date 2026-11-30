@@ -32,6 +32,11 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
   built from the flags you supplied with `--check` plus the suggested settings, always with
   `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as
   `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it.
+  A key you gave with `--api-key` or `--llm-api-key` is never printed: the command carries
+  `--api-key '<your-api-key>'` or `--llm-api-key '<your-llm-api-key>'` instead and is a
+  template. A key read from `VIDEO_SUBTITLES_API_KEY` or `VIDEO_SUBTITLES_LLM_API_KEY` is not
+  added to the commands; the suggested run reads it from the environment again. The same holds
+  for `suggestions[].command` in `--json`.
   Language drift in a translated file gets the translation's settings (another `--llm-model` or
   `--llm-url`), never `--language` with the target language.
 - Checks that could not run say `skipped: <why>` instead of failing.
@@ -92,7 +97,7 @@ breaking change bumps `version`. This page documents version 1.
 | `findings[].evidence` | string | One readable line saying what is wrong. |
 | `files[].skipped` | object | Check name to the reason it could not run (`skipped: ...`). |
 | `files[].suggestions` | object | Finding id to its suggested commands, in the order to try them. Every finding id has an entry (possibly an empty array). |
-| `suggestions[][].command` | string | The full command line, shell-quoted. |
+| `suggestions[][].command` | string | The full command line, shell-quoted. A key given with `--check` is a placeholder here, never its value. |
 | `suggestions[][].template` | boolean | `true` when the command carries a labelled placeholder and is not runnable as printed. |
 
 ## Exit codes
