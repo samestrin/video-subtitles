@@ -23,13 +23,17 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 ```
 
 - The first line is the summary: the file name and the finding counts by severity. A pair report
-  names its source: `filler.en.srt (translation of source.es.srt): ...`.
+  names its source: `filler.en.srt (translation of source.es.srt): ...`. A cue of the translation
+  that the pair report flags as `untranslated` or `wrong_language` is not also reported as
+  `language_drift` in the translation's own block.
 - Findings are grouped by check (`overlap (1):` is the check and its finding count). Each finding
   line carries its severity, check, time range and evidence.
 - Under each group, the settings to try, in the order to try them. `try:` is a runnable command
   built from the flags you supplied with `--check` plus the suggested settings, always with
   `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as
   `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it.
+  Language drift in a translated file gets the translation's settings (another `--llm-model` or
+  `--llm-url`), never `--language` with the target language.
 - Checks that could not run say `skipped: <why>` instead of failing.
 
 ## `--json` schema (version 1)

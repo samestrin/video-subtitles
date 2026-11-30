@@ -4065,14 +4065,18 @@ def suggestions_for(
     target: Optional[str] = None,
     min_hole: float = HOLE_MIN_SECONDS,
     fill_gaps_url: Optional[str] = None,
+    translated: bool = False,
 ) -> List[Dict[str, Any]]:
     """
     The ordered suggested settings for one finding type: each a dict of parser dests to values,
     from the fixed table above. language is the file's language, target the translation's,
     min_hole the run's --min-hole, fill_gaps_url a known Whisper endpoint for --fill-gaps.
-    An unknown check has no suggestion.
+    translated marks a translated file: its drift came from the translation, so it gets the
+    translation's settings, never --language <target>. An unknown check has no suggestion.
     """
     builder = SETTINGS_BY_CHECK.get(check)
+    if translated and check == LANGUAGE_DRIFT_CHECK:
+        builder = _llm_settings
     return builder(language, target, min_hole, fill_gaps_url) if builder else []
 
 
@@ -4130,12 +4134,14 @@ def check_suggestions(
     language: Optional[str] = None,
     target: Optional[str] = None,
     min_hole: Optional[float] = None,
+    translated: bool = False,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """
     The suggested commands for every finding of one report, keyed by finding id, in the table's
     order and without duplicates. Known values come from the run: the file's language (else
     --language), the translation's target (else --translate-to), --min-hole, and a Whisper
-    endpoint for --fill-gaps (--fill-gaps-url, else --api-url).
+    endpoint for --fill-gaps (--fill-gaps-url, else --api-url). translated marks the report of
+    a translated file (see suggestions_for).
     """
     fill_gaps_url = getattr(args, "fill_gaps_url", None) or getattr(args, "api_url", None)
     language = language or normalize_language_code(getattr(args, "language", None))
@@ -4146,13 +4152,47 @@ def check_suggestions(
     for finding in report.findings:
         commands: List[Dict[str, Any]] = []
         seen = set()
-        for settings in suggestions_for(finding["check"], language, target, min_hole, fill_gaps_url):
+        for settings in suggestions_for(finding["check"], language, target, min_hole, fill_gaps_url, translated):
             record = retry_command(settings, args, supplied, media)
             if record["command"] not in seen:
                 seen.add(record["command"])
                 commands.append(record)
         suggestions[finding["id"]] = commands
     return suggestions
+
+
+# The pair checks that already report a translated cue in the wrong language
+PAIR_LANGUAGE_CHECKS = ("untranslated", "wrong_language")
+
+
+def drop_drift_reported_by_pair(
+    report: CheckReport, pair: CheckReport, cues_by_index: Dict[int, SubtitleCue]
+) -> None:
+    """
+    Removes from a translated file's own report the language_drift cues its pair report already
+    flags as untranslated or wrong_language, so one cue is reported once. A drift finding left
+    with no cue is dropped; one with cues left keeps its evidence, with the moved cues named.
+    cues_by_index maps the translated file's cue numbers to its cues. Edits report in place.
+    """
+    reported = {index for f in pair.findings if f["check"] in PAIR_LANGUAGE_CHECKS for index in f["cues"]}
+    if not reported:
+        return
+    findings = []
+    for finding in report.findings:
+        if finding["check"] != LANGUAGE_DRIFT_CHECK or not reported & set(finding["cues"]):
+            findings.append(finding)
+            continue
+        moved = [index for index in finding["cues"] if index in reported]
+        left = [cues_by_index[index] for index in finding["cues"] if index not in reported]
+        if left:
+            names = ", ".join(str(index) for index in moved)
+            noun = "cue" if len(moved) == 1 else "cues"
+            verb = "is" if len(moved) == 1 else "are"
+            findings.append(check_finding(
+                LANGUAGE_DRIFT_CHECK, finding["severity"], left,
+                f"{finding['evidence']} ({noun} {names} {verb} in the translation report)",
+            ))
+    report.findings = findings
 
 
 def check_report_lines(report: CheckReport, suggestions: Dict[str, List[Dict[str, Any]]]) -> List[str]:
@@ -4234,15 +4274,20 @@ def run_check(
         duration, media_skip = check_media_duration(video, audio)
     else:
         audio, (duration, media_skip) = None, (None, NO_MEDIA_DURATION)
-    # Each report keeps the languages its suggestions are built from
-    reports: List[Tuple[CheckReport, Optional[str], Optional[str]]] = []
+    pairs = translation_pairs(own_files, video, args.against, source, target)
+    translations = {translated_path for _, translated_path, _ in pairs}
+    # Each report keeps the languages its suggestions are built from, and whether it is a translation's
+    reports: List[Tuple[CheckReport, Optional[str], Optional[str], bool]] = []
+    own_reports: Dict[Path, CheckReport] = {}
     for path, cues, translated in loaded:
         language = check_file_language(path, source, target, translated)
-        reports.append((check_subtitle_cues(
+        report = check_subtitle_cues(
             cues, duration, media_skip or NO_MEDIA_DURATION, path, audio, language, args.min_hole,
-        ), language, target))
+        )
+        own_reports.setdefault(path, report)
+        reports.append((report, language, target, translated or path in translations))
     cues_of = {path: cues for path, cues, _ in loaded}
-    for source_path, translated_path, reason in translation_pairs(own_files, video, args.against, source, target):
+    for source_path, translated_path, reason in pairs:
         pair_source = source or (file_language_tag(source_path) if source_path is not None else None)
         pair_target = target or file_language_tag(translated_path)
         if reason is not None:
@@ -4252,24 +4297,27 @@ def run_check(
                 cues_of[source_path], cues_of[translated_path], pair_source, pair_target,
                 args.max_line_len, args.max_lines, translated_path, source_path,
             )
-        reports.append((report, pair_source, pair_target))
+            drop_drift_reported_by_pair(
+                own_reports[translated_path], report, {cue.index: cue for cue in cues_of[translated_path]}
+            )
+        reports.append((report, pair_source, pair_target, False))
 
     suggestions = [
-        check_suggestions(report, args, supplied, video, language, pair_target, args.min_hole)
-        for report, language, pair_target in reports
+        check_suggestions(report, args, supplied, video, language, pair_target, args.min_hole, translated)
+        for report, language, pair_target, translated in reports
     ]
     summary = {
-        severity: sum(f["severity"] == severity for report, _, _ in reports for f in report.findings)
+        severity: sum(f["severity"] == severity for report, *_ in reports for f in report.findings)
         for severity in CHECK_SEVERITIES
     }
     if args.json:
-        files = [dict(report.to_dict(), suggestions=s) for (report, _, _), s in zip(reports, suggestions)]
+        files = [dict(report.to_dict(), suggestions=s) for (report, *_), s in zip(reports, suggestions)]
         print(json.dumps(
             {"version": CHECK_JSON_VERSION, "summary": summary, "files": files},
             ensure_ascii=False, indent=2,
         ))
     else:
-        for (report, _, _), s in zip(reports, suggestions):
+        for (report, *_), s in zip(reports, suggestions):
             for line in check_report_lines(report, s):
                 print(line)
     return 1 if summary["error"] or summary["warn"] else 0

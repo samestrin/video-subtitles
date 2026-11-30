@@ -71,6 +71,23 @@ PAIR_REPORT = (
     "    try (template): python video_subtitles.py '<your-video-file>' --llm-model '<another-llm-model>' --llm-url '<another-llm-url>' --overwrite --translate-to en\n"
 )
 
+# The translated file's own drift finding for cue 6 is left to the pair's wrong_language finding
+WRONG_LANGUAGE_PAIR_REPORT = (
+    "source.es.srt: 0 finding(s) (0 error, 0 warn, 0 info)\n"
+    "  past_media_end: skipped: no media duration\n"
+    "  speech_hole: skipped: no audio\n"
+    "  music_hole: skipped: no audio\n"
+    "wrong_language.en.srt: 0 finding(s) (0 error, 0 warn, 0 info)\n"
+    "  past_media_end: skipped: no media duration\n"
+    "  speech_hole: skipped: no audio\n"
+    "  music_hole: skipped: no audio\n"
+    "wrong_language.en.srt (translation of source.es.srt): 1 finding(s) (1 error, 0 warn, 0 info)\n"
+    "  wrong_language (1):\n"
+    '    [error] wrong_language 00:00:17,500 --> 00:00:20,500: cue 6 is not in English: "Mi ha detto che non voleva tornare mai più."\n'
+    "    try (template): python video_subtitles.py '<your-video-file>' --language es --llm-model '<another-llm-model>' --overwrite --translate-to en\n"
+    "    try (template): python video_subtitles.py '<your-video-file>' --language es --llm-model '<another-llm-model>' --llm-url '<another-llm-url>' --overwrite --translate-to en\n"
+)
+
 VIDEO_OVERLAP_REPORT = (
     "clip.srt: 1 finding(s) (0 error, 1 warn, 0 info)\n"
     "  overlap (1):\n"
@@ -125,6 +142,35 @@ class TestTextReportSnapshots(ReportCase):
         self.copy(PAIRS / "filler.en.srt")
         code, out, err = self.run_check(["source.es.srt", "--check", "--against", "filler.en.srt"])
         self.assertEqual((code, out, err), (1, PAIR_REPORT, ""))
+
+    def test_translated_file_drift_is_not_reported_twice(self):
+        self.copy(PAIRS / "source.es.srt")
+        self.copy(PAIRS / "wrong_language.en.srt")
+        code, out, err = self.run_check([
+            "source.es.srt", "--check", "--against", "wrong_language.en.srt", "--language", "es", "--translate-to", "en",
+        ])
+        self.assertEqual((code, out, err), (1, WRONG_LANGUAGE_PAIR_REPORT, ""))
+
+    def test_translated_file_drift_never_suggests_the_target_as_language(self):
+        # No source file next to the video: the pair is skipped, so the translated file keeps its
+        # drift finding, and the retry is the translation's, not a transcription in English
+        self.copy(PAIRS / "wrong_language.en.srt", "clip.en.srt")
+        (self.dir / "clip.mp4").write_bytes(b"dummy")
+        audio = CheckAudio(skipped={"speech_hole": "skipped: no audio", "music_hole": "skipped: no audio"})
+        with mock.patch.object(video_subtitles, "read_check_audio", return_value=audio), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=40.0):
+            code, out, err = self.run_check(["clip.mp4", "--check", "--json", "--language", "es", "--translate-to", "en"])
+        self.assertEqual(code, 0, err)
+        own = json.loads(out)["files"][0]
+        self.assertEqual(own["path"], "clip.en.srt")
+        (finding,) = own["findings"]
+        self.assertEqual(finding["check"], "language_drift")
+        commands = [record["command"] for record in own["suggestions"][finding["id"]]]
+        self.assertEqual(commands, [
+            "python video_subtitles.py clip.mp4 --language es --llm-model '<another-llm-model>' --overwrite --translate-to en",
+            "python video_subtitles.py clip.mp4 --language es --llm-model '<another-llm-model>' "
+            "--llm-url '<another-llm-url>' --overwrite --translate-to en",
+        ])
 
     def test_video_run_suggests_runnable_commands(self):
         self.copy(CHECK_FIXTURES / "overlap.srt", "clip.srt")

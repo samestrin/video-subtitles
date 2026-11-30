@@ -410,7 +410,7 @@ fixtures/check/good.srt: 0 finding(s) (0 error, 0 warn, 0 info)
 3. **Run** that command. It writes new subtitle files, replacing the old ones.
 4. **Check again.** Run the same `--check` command on the new files. When the finding is gone, keep those settings for the rest of the show. When it is still there, go back to step 2 and try the next suggestion.
 
-The suggestions come from a fixed table in code, not from a model, and they are what the owner found works for these problems: a loop gets sampling settings (`--beam-size 1 --temperature 0.2`) and another model, or Parakeet for Italian, which Whisper loops on; holes get `--fill-gaps`, a lower `--min-hole` or no VAD; language drift gets `--language`; a translation problem gets another `--llm-model` or `--llm-url`; a timing problem gets the line limits. A suggestion is a starting point, not a promise: check again after every run.
+The suggestions come from a fixed table in code, not from a model, and they are what the owner found works for these problems: a loop gets sampling settings (`--beam-size 1 --temperature 0.2`) and another model, or Parakeet for Italian, which Whisper loops on; holes get `--fill-gaps`, a lower `--min-hole` or no VAD; language drift gets `--language` (in a translated file, the translation's settings instead: a cue the pair report already flags as untranslated or in the wrong language is reported there only); a translation problem gets another `--llm-model` or `--llm-url`; a timing problem gets the line limits. A suggestion is a starting point, not a promise: check again after every run.
 
 ### Exit codes and `--json`
 

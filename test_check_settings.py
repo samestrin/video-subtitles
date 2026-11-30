@@ -21,10 +21,14 @@ from video_subtitles import (
     TEMPLATE_PARAKEET_URL,
     TEMPLATE_VIDEO,
     TEMPLATE_WHISPER_URL,
+    CheckReport,
+    SubtitleCue,
     build_parser,
+    check_finding,
     check_suggestions,
     check_subtitle_cues,
     check_translation_pair,
+    drop_drift_reported_by_pair,
     parse_subtitle_file,
     retry_command,
     suggestions_for,
@@ -169,6 +173,11 @@ class TestLanguageAndTranslation(unittest.TestCase):
         self.assertTrue(record["template"])
         self.assertIn("'<language-code>'", record["command"])
 
+    def test_language_drift_in_a_translation_suggests_another_llm_never_the_target(self):
+        suggestions = suggestions_for("language_drift", language="en", target="en", translated=True)
+        self.assertEqual(suggestions, suggestions_for("wrong_language", language="en", target="en"))
+        self.assertFalse(any("language" in settings for settings in suggestions))
+
     def test_translation_problems_suggest_another_llm_model_or_url(self):
         for check in ("untranslated", "wrong_language", "length_ratio", "filler",
                       "missing_cue", "merged_cues", "split_cue", "extra_cue", "misaligned"):
@@ -192,6 +201,55 @@ class TestLanguageAndTranslation(unittest.TestCase):
                 suggestions = suggestions_for(check)
                 self.assertIn("max_line_len", suggestions[0])
                 self.assertIn("max_lines", suggestions[1])
+
+
+def _cue(index):
+    return SubtitleCue(index, float(index), index + 0.5, [f"line {index}"])
+
+
+class TestPairDriftDeduplication(unittest.TestCase):
+    """A translated file's language_drift cues that the pair already reports are not reported twice."""
+
+    def drift(self, *indexes):
+        return check_finding("language_drift", "error", [_cue(i) for i in indexes], "evidence")
+
+    def test_drift_fully_covered_by_pair_findings_is_dropped(self):
+        own = CheckReport(Path("t.en.srt"), [self.drift(6)], {})
+        pair = CheckReport(Path("t.en.srt"), [check_finding("wrong_language", "error", [_cue(6)], "x")], {},
+                           source=Path("s.es.srt"))
+        drop_drift_reported_by_pair(own, pair, {i: _cue(i) for i in range(1, 10)})
+        self.assertEqual(own.findings, [])
+
+    def test_untranslated_cues_count_as_reported(self):
+        own = CheckReport(Path("t.en.srt"), [self.drift(2, 6)], {})
+        pair = CheckReport(Path("t.en.srt"), [
+            check_finding("untranslated", "error", [_cue(2)], "x"),
+            check_finding("wrong_language", "error", [_cue(6)], "x"),
+        ], {}, source=Path("s.es.srt"))
+        drop_drift_reported_by_pair(own, pair, {i: _cue(i) for i in range(1, 10)})
+        self.assertEqual(own.findings, [])
+
+    def test_drift_cues_the_pair_does_not_report_are_kept(self):
+        other = check_finding("overlap", "warn", [_cue(1)], "o")
+        own = CheckReport(Path("t.en.srt"), [other, self.drift(4, 6, 8)], {})
+        pair = CheckReport(Path("t.en.srt"), [
+            check_finding("wrong_language", "error", [_cue(6)], "x"),
+            check_finding("extra_cue", "warn", [_cue(8)], "x"),
+        ], {}, source=Path("s.es.srt"))
+        drop_drift_reported_by_pair(own, pair, {i: _cue(i) for i in range(1, 10)})
+        self.assertEqual(own.findings[0], other)
+        drift = own.findings[1]
+        self.assertEqual(drift["cues"], [4, 8])
+        self.assertEqual(drift["id"], "language_drift:4")
+        self.assertEqual((drift["start"], drift["end"]), (4.0, 8.5))
+        self.assertIn("cue 6 is in the translation report", drift["evidence"])
+
+    def test_no_pair_findings_leaves_the_report_alone(self):
+        own = CheckReport(Path("t.en.srt"), [self.drift(6)], {})
+        before = list(own.findings)
+        drop_drift_reported_by_pair(own, CheckReport(Path("t.en.srt"), [], {}, source=Path("s.es.srt")),
+                                    {i: _cue(i) for i in range(1, 10)})
+        self.assertEqual(own.findings, before)
 
 
 class TestRetryCommand(unittest.TestCase):
@@ -369,6 +427,15 @@ class TestReportSuggestions(unittest.TestCase):
         commands = check_suggestions(drift, args, supplied, MEDIA)[drift.findings[0]["id"]]
         self.assertIn("--language es", commands[0]["command"])
         self.assertFalse(commands[0]["template"])
+
+    def test_translated_flag_switches_drift_suggestions(self):
+        args, supplied = command_args("--language", "es", "--translate-to", "en")
+        drift = check_subtitle_cues(parse_subtitle_file(PAIRS / "wrong_language.en.srt"), language="en")
+        (finding,) = drift.findings
+        commands = check_suggestions(drift, args, supplied, MEDIA, language="en", target="en", translated=True)
+        for record in commands[finding["id"]]:
+            self.assertNotIn("--language en", record["command"])
+            self.assertIn("--llm-model", record["command"])
 
     def test_a_real_path_shaped_like_a_placeholder_is_not_a_template(self):
         args, supplied = command_args()
