@@ -6,6 +6,7 @@ generate accurate SRT/VTT subtitle files using local Whisper inference (faster-w
 
 import argparse
 import contextlib
+import dataclasses
 import functools
 import json
 import logging
@@ -22,6 +23,7 @@ import tempfile
 import textwrap
 import time
 from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
+from urllib.parse import urlsplit
 
 # Third-party dependencies
 try:
@@ -1643,6 +1645,233 @@ def normalize_language_code(language: Optional[str]) -> Optional[str]:
         if name == lang:
             return code
     return language
+
+
+# ---------------------------------------------------------------------------
+# Engine selection by language (epic 08). A JSON or YAML file maps each
+# language to an ordered list of engines: the first is used and the rest are
+# fallbacks. This section only loads and validates the file and reports the
+# resolved choice (`--show-engines`); `main` and `transcribe_video_file` choose
+# the engine. Keys may only be named as an env var reference (`api_key_env`),
+# never written into the file.
+# ---------------------------------------------------------------------------
+
+# Where the file is looked up, in order: --engines-file PATH, then this env var,
+# then the default location, then the built-in behaviour below.
+ENGINES_CONFIG_ENV = "VIDEO_SUBTITLES_ENGINES"
+ENGINES_CONFIG_DIR = Path.home() / ".config" / "video-subtitles"
+
+# A string value that looks like an API key: an sk-/gsk_ prefix, or at least 32
+# characters of the base64/base64url alphabet with optional `=` padding.
+_ENGINES_KEY_SHAPE = re.compile(r"^[A-Za-z0-9+/_-]{32,}={0,2}$")
+_ENGINES_KEY_PREFIXES = ("sk-", "gsk_")
+
+
+class EnginesError(Exception):
+    """An engines config that cannot be read or does not validate."""
+
+
+@dataclasses.dataclass(frozen=True)
+class EngineSpec:
+    """One named engine: a local faster-whisper model or a remote OpenAI-style API."""
+
+    name: str
+    type: str  # "local" or "api"
+    model: Optional[str] = None
+    url: Optional[str] = None
+    api_key_env: Optional[str] = None
+
+
+@dataclasses.dataclass(frozen=True)
+class EnginesConfig:
+    """The resolved config: named engines, per-language choices, and the fallback list."""
+
+    engines: Dict[str, EngineSpec]
+    languages: Dict[str, List[str]]
+    default: List[str]
+    source: str  # the file path, or "built-in defaults"
+
+
+# The behaviour with no file at all: one local faster-whisper engine used for every
+# language, so a user without a config file sees nothing change.
+BUILTIN_ENGINES_CONFIG = EnginesConfig(
+    engines={"whisper": EngineSpec(name="whisper", type="local")},
+    languages={},
+    default=["whisper"],
+    source="built-in defaults",
+)
+
+
+def _reject_key_in_url(value: str, engine_name: Optional[str] = None) -> None:
+    parts = urlsplit(value)
+    if parts.username is not None or parts.password is not None or parts.query:
+        subject = f"engine '{engine_name}' has a 'url' that" if engine_name is not None else "url"
+        raise EnginesError(
+            f"{subject} must not carry a user, password or query string "
+            "(an API key can ride in a URL)"
+        )
+
+
+def _reject_key_shaped_values(data: Any, engine_name: Optional[str] = None) -> None:
+    """Refuse a planted key anywhere in the file: keys may only be named via api_key_env."""
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if key == "engines" and isinstance(value, dict):
+                for name, spec in value.items():
+                    _reject_key_shaped_values(spec, str(name))
+                continue
+            if isinstance(value, str):
+                if key == "url":
+                    _reject_key_in_url(value, engine_name)
+                elif value.startswith(_ENGINES_KEY_PREFIXES) or _ENGINES_KEY_SHAPE.match(value):
+                    raise EnginesError(
+                        f"the value at '{key}' looks like an API key; keys are named by an "
+                        "env var in 'api_key_env', never written into the file"
+                    )
+            _reject_key_shaped_values(value, engine_name)
+    elif isinstance(data, list):
+        for item in data:
+            _reject_key_shaped_values(item, engine_name)
+
+
+def _parse_engines_text(text: str, path: Path) -> Any:
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        parser_name = "JSON"
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError as e:
+            raise EnginesError(f"cannot read engines file '{path}': invalid {parser_name} ({e})")
+    if suffix in (".yaml", ".yml"):
+        parser_name = "YAML"
+        try:
+            import yaml
+
+            return yaml.safe_load(text)
+        except Exception as e:
+            raise EnginesError(f"cannot read engines file '{path}': invalid {parser_name} ({e})")
+    raise EnginesError(
+        f"cannot read engines file '{path}': the extension must be .yaml, .yml or .json "
+        f"(got '{path.suffix or '<none>'}')"
+    )
+
+
+def _parse_engine_spec(name: str, spec: Any) -> EngineSpec:
+    if not isinstance(spec, dict):
+        raise EnginesError(f"engine '{name}' must be a mapping with a 'type'")
+    engine_type = spec.get("type")
+    if engine_type not in ("local", "api"):
+        raise EnginesError(
+            f"engine '{name}' has an unknown engine type {engine_type!r} (expected 'local' or 'api')"
+        )
+    model = spec.get("model")
+    url = spec.get("url")
+    api_key_env = spec.get("api_key_env")
+    for field, value in (("model", model), ("url", url), ("api_key_env", api_key_env)):
+        if value is not None and not isinstance(value, str):
+            article = "an" if field == "api_key_env" else "a"
+            raise EnginesError(f"engine '{name}' has {article} '{field}' value that is not a string")
+    if api_key_env is not None and not api_key_env.strip():
+        raise EnginesError(f"engine '{name}' has a blank 'api_key_env'")
+    if engine_type == "api" and not url:
+        raise EnginesError(f"api engine '{name}' has no 'url'")
+    return EngineSpec(
+        name=name,
+        type=engine_type,
+        model=model,
+        url=url,
+        api_key_env=api_key_env,
+    )
+
+
+def parse_engines_config(data: Any, source: str) -> EnginesConfig:
+    """Validate a parsed engines config (dict) and return a resolved EnginesConfig."""
+    _reject_key_shaped_values(data)
+    if not isinstance(data, dict):
+        raise EnginesError(
+            f"engines config '{source}' must be a mapping with 'engines', 'languages' and 'default' keys"
+        )
+
+    raw_engines = data.get("engines")
+    if not isinstance(raw_engines, dict):
+        raise EnginesError(f"engines config '{source}' has no 'engines' mapping")
+    raw_languages = data.get("languages", {})
+    if not isinstance(raw_languages, dict):
+        raise EnginesError(f"engines config '{source}' has a 'languages' value that is not a mapping")
+    raw_default = data.get("default", [])
+    if not isinstance(raw_default, list):
+        raise EnginesError(f"engines config '{source}' has a 'default' value that is not a list")
+
+    engines: Dict[str, EngineSpec] = {}
+    for name, spec in raw_engines.items():
+        engines[name] = _parse_engine_spec(name, spec)
+
+    languages: Dict[str, List[str]] = {}
+    for code, engine_names in raw_languages.items():
+        normalized = normalize_language_code(str(code)) or str(code)
+        if not isinstance(engine_names, list) or not all(isinstance(n, str) for n in engine_names):
+            raise EnginesError(f"languages['{code}'] must be a list of engine names")
+        for n in engine_names:
+            if n not in engines:
+                raise EnginesError(f"unknown engine '{n}' in languages['{code}']")
+        if normalized in languages:
+            raise EnginesError(
+                f"languages['{code}'] normalizes to '{normalized}', which is already configured"
+            )
+        languages[normalized] = list(engine_names)
+
+    if not all(isinstance(n, str) for n in raw_default):
+        raise EnginesError("'default' must be a list of engine names")
+    default = list(raw_default)
+    for n in default:
+        if n not in engines:
+            raise EnginesError(f"unknown engine '{n}' in 'default'")
+
+    # An api engine that is chosen (referenced by a language or the default list) needs
+    # its API key env var set, so `api_key_env` unchecked would fail at runtime instead.
+    chosen = set(default)
+    for names in languages.values():
+        chosen.update(names)
+    for name in chosen:
+        spec = engines[name]
+        if spec.type == "api" and spec.api_key_env and spec.api_key_env not in os.environ:
+            raise EnginesError(
+                f"api engine '{name}' needs its API key env var '{spec.api_key_env}' to be set"
+            )
+
+    return EnginesConfig(engines=engines, languages=languages, default=default, source=source)
+
+
+def load_engines_file(path: Path) -> EnginesConfig:
+    """Read and validate one engines file, choosing the parser by its extension."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as e:
+        raise EnginesError(f"cannot read engines file '{path}': {e}")
+    return parse_engines_config(_parse_engines_text(text, path), str(path))
+
+
+def resolve_engines_config(explicit_path: Optional[str] = None) -> EnginesConfig:
+    """Find the engines file in precedence order, or return the built-in defaults."""
+    if explicit_path is not None:
+        return load_engines_file(Path(explicit_path))
+    env_path = os.environ.get(ENGINES_CONFIG_ENV)
+    if env_path:
+        return load_engines_file(Path(env_path))
+    for name in ("engines.yaml", "engines.json"):
+        candidate = ENGINES_CONFIG_DIR / name
+        if candidate.is_file():
+            return load_engines_file(candidate)
+    return BUILTIN_ENGINES_CONFIG
+
+
+def describe_engines(config: EnginesConfig) -> str:
+    """The `--show-engines` report: the resolved choice per language and where it came from."""
+    lines = [f"engines ({config.source})"]
+    for code in sorted(config.languages):
+        lines.append(f"  {code}: {', '.join(config.languages[code])}")
+    lines.append(f"  default: {', '.join(config.default)}")
+    return "\n".join(lines)
 
 
 def detect_device_and_compute_type(
@@ -4359,9 +4588,26 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "input",
+        nargs="?",
         type=Path,
         help="Path to a video file or directory of videos (batch mode). "
-             "With --check: one video (its subtitle files are found by name) or one .srt/.vtt file.",
+             "With --check: one video (its subtitle files are found by name) or one .srt/.vtt file. "
+             "Optional with --show-engines, which needs no video.",
+    )
+    parser.add_argument(
+        "--engines-file",
+        type=Path,
+        default=None,
+        help="Path to an engines YAML or JSON file that picks the transcription engine per language "
+             "(see README 'Choose the engine per language'). Looked up in order: this path, "
+             f"${ENGINES_CONFIG_ENV}, then ~/.config/video-subtitles/engines.yaml|json, then built-in defaults.",
+    )
+    parser.add_argument(
+        "--show-engines",
+        action="store_true",
+        default=False,
+        help="Print the resolved transcription engine per language and where it came from, then exit. "
+             "Needs no video, so INPUT may be omitted.",
     )
     parser.add_argument(
         "--check",
@@ -4632,6 +4878,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.verbose:
         logger.setLevel(logging.DEBUG)
+
+    if args.show_engines:
+        try:
+            config = resolve_engines_config(str(args.engines_file) if args.engines_file else None)
+        except EnginesError as e:
+            print(f"{parser.prog}: error: {e}", file=sys.stderr)
+            return EXIT_USAGE
+        print(describe_engines(config))
+        return 0
+    if args.input is None:
+        parser.error("the following arguments are required: input")
 
     for name, value in (
         ("--max-line-len", args.max_line_len),

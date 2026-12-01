@@ -102,7 +102,8 @@ uvicorn service.main:app
 ## CLI Usage
 
 ```text
-usage: video_subtitles.py [-h] [--check] [--against TRANSLATED] [--json]
+usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
+                          [--check] [--against TRANSLATED] [--json]
                           [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
@@ -125,14 +126,16 @@ usage: video_subtitles.py [-h] [--check] [--against TRANSLATED] [--json]
                           [--skip-hole-repair] [--min-hole MIN_HOLE]
                           [--min-gap MIN_GAP] [--min-music-gap MIN_MUSIC_GAP]
                           [--repair-only] [--verbose]
-                          input
+                          [input]
 ```
 
 ### Options
 
 | Argument | Description | Default |
 |---|---|---|
-| `input` | Path to video file or directory of videos (batch mode) | *(Required)* |
+| `input` | Path to video file or directory of videos (batch mode) | *(Required except with `--show-engines`)* |
+| `--engines-file` | Path to an engines YAML or JSON file to load and validate. The file maps language codes to ordered engine names; `--show-engines` reports the resolved configuration. Looked up in order: this path, `$VIDEO_SUBTITLES_ENGINES`, then `~/.config/video-subtitles/engines.yaml\|json`, then the built-in defaults. | `None` |
+| `--show-engines` | Print the resolved transcription engine per language and where it came from, then exit. Needs no video, so `input` may be omitted. | `False` |
 | `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](#check-your-subtitles). | `False` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
 | `--json` | With `--check`: print the report as JSON instead of text (stable schema, version 1; see [docs/check-report.md](docs/check-report.md)). | `False` |
