@@ -97,6 +97,15 @@ uvicorn service.main:app
 
 `POST /v1/subtitles` is the route; `docs/api.md` has the headers, the multipart fields, the response fields and the error table, and it is checked against the service's OpenAPI document by the tests. Interactive docs are served at `/docs`.
 
+### Run the web page and API in one container
+
+```bash
+docker build --tag video-subtitles .
+docker run --rm --publish 8000:8000 video-subtitles
+```
+
+Open <http://127.0.0.1:8000>. The image includes FFmpeg and the browser's vendored assets, and serves `web/index.html` at `/` on the same port as the API. `GET /healthz` remains available for container health checks.
+
 ---
 
 ## CLI Usage

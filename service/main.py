@@ -29,6 +29,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.staticfiles import StaticFiles
 
 from service.credentials import Credentials, demo_code_error, public_presets, require_credentials
 from service.errors import ERROR_MESSAGES
@@ -332,3 +333,8 @@ async def subtitles(request: Request, creds: Credentials = Depends(require_crede
         if job_dir is not None:
             shutil.rmtree(job_dir, ignore_errors=True)
         _release_job_slot()
+
+
+web_root = Path(__file__).resolve().parent.parent / "web"
+if web_root.is_dir():
+    app.mount("/", StaticFiles(directory=web_root, html=True), name="web")

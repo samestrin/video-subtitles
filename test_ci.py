@@ -228,6 +228,39 @@ class TestWebJob(unittest.TestCase):
         self.assertTrue(any("playwright test" in r or "npm run test:e2e" in r for r in self.runs))
 
 
+class TestImageJob(unittest.TestCase):
+    """The image job builds the real Dockerfile and probes its health route."""
+
+    def assert_builds_and_checks_health(self, job):
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("docker build", runs)
+        self.assertIn("docker run", runs)
+        self.assertRegex(runs, r"curl[^\n]*(?:--fail|-f)[^\n]*/healthz")
+        self.assertIn("--retry-all-errors", runs)
+
+    def test_image_job_builds_and_checks_healthz(self):
+        job = load_workflow()["jobs"].get("image")
+        if job is None:
+            self.fail("ci.yml has no `image` job")
+        self.assert_builds_and_checks_health(job)
+
+    def test_check_rejects_a_missing_health_probe(self):
+        job = {"steps": [{"run": "docker build -t video-subtitles:test .\ndocker run -d video-subtitles:test"}]}
+        with self.assertRaises(AssertionError):
+            self.assert_builds_and_checks_health(job)
+
+    def test_check_rejects_probe_that_misses_connection_reset_retries(self):
+        # The first PR image job failed with curl (56) "Connection reset by peer";
+        # --retry-connrefused alone does not retry that startup race.
+        job = {"steps": [{"run": (
+            "docker build -t video-subtitles:test .\n"
+            "docker run -d video-subtitles:test\n"
+            "curl --fail --retry 30 --retry-connrefused http://127.0.0.1:8000/healthz"
+        )}]}
+        with self.assertRaises(AssertionError):
+            self.assert_builds_and_checks_health(job)
+
+
 class TestReleaseWorkflow(unittest.TestCase):
     """release.yml matches the epic's T6 criterion."""
 

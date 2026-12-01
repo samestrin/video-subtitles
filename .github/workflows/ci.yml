@@ -73,6 +73,23 @@ jobs:
       - name: Playwright (Chromium and Firefox)
         run: npm run test:e2e
 
+  image:
+    runs-on: [self-hosted, gauntlet]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build image
+        run: docker build --tag video-subtitles:ci .
+      - name: Run image and check healthz
+        run: |
+          set -eu
+          container=$(docker run --detach --publish 127.0.0.1::8000 video-subtitles:ci)
+          trap 'docker rm --force "$container" >/dev/null 2>&1 || true' EXIT
+          port=$(docker inspect --format '{{(index (index .NetworkSettings.Ports "8000/tcp") 0).HostPort}}' "$container")
+          if ! curl --fail --silent --show-error --retry 30 --retry-all-errors --retry-delay 1 "http://127.0.0.1:${port}/healthz"; then
+            docker logs "$container"
+            exit 1
+          fi
+
   actionlint:
     runs-on: [self-hosted, gauntlet]
     steps:
