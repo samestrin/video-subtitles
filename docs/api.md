@@ -54,8 +54,9 @@ The body is `multipart/form-data`; the text fields are optional.
 ### Response fields
 
 `200` answers this object. The translated fields are null when `translate_to` is not
-set, and also when translation failed: translation is best effort, so a failed
-translation still answers `200` with the source subtitles and `translation_error` set.
+set, and also when ordinary translation failed: translation is best effort, so such a
+failure still answers `200` with the source subtitles and `translation_error` set. A
+spent, expired or invalid demo code instead answers `401` `demo_code_used_up`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -127,13 +128,14 @@ Every non-200 answer is this object.
 | 400 | `unknown_preset` | `X-Model-Preset` is not an id from `GET /v1/presets` (or is the `demo` preset, which takes a demo code, not a key). |
 | 400 | `unsupported_language` | `translate_to` is not a language code the tool knows. |
 | 401 | `missing_credentials` | Neither a demo code nor a key was sent. |
+| 401 | `demo_code_used_up` | The demo gateway positively identified the code as expired, out of budget or invalid. The message is exactly `This demo code is used up or expired`. Other gateway failures keep their normal error code, and no upstream text is returned. |
 | 413 | `audio_too_large` | The body or the audio part is over 25 MB. |
 | 422 | `audio_too_long` | The audio is over the duration cap: 180 s with a demo code, 900 s with a visitor key. |
 | 422 | `audio_unreadable` | ffprobe could not read a duration from the upload. |
 | 422 | `missing_audio` | The multipart body has no `audio` file part. |
 | 429 | `too_many_jobs` | `MAX_CONCURRENT_JOBS` jobs are already running. The response carries a `Retry-After` header; retry later. |
 | 500 | `internal_error` | Anything unexpected. The fixed wording only; the exception text is logged as a fixed line with its type name, never its message. |
-| 502 | `stt_failed` | Speech-to-text failed (rejected key, used-up demo code, provider rate limit, provider 5xx). The provider's error text is dropped. |
+| 502 | `stt_failed` | Speech-to-text failed (rejected visitor key, provider rate limit, provider 5xx). The provider's error text is dropped. |
 | 502 | `translation_failed` | The wording the error mapper keeps for a translation failure that escapes the route. In practice a failed translation never answers 502: it answers `200` with the source subtitles and `translation_error` set to `translation_failed` or `translation_timeout`. |
 | 503 | `demo_unavailable` | A demo code was sent but `DEMO_GATEWAY_URL` is not set. Demo codes fail closed; they never fall back to a server-side key. |
 | 504 | `stt_timeout` | Speech-to-text did not answer within 120 s. |

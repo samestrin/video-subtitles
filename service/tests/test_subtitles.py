@@ -11,11 +11,13 @@ import logging
 import re
 import time
 import wave
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
+import service.credentials as credentials
 import service.main as main
 from service.tests.fake_stt import FakeSTT
 from video_subtitles import InferenceError, TranslationError
@@ -246,10 +248,16 @@ def test_stalled_stt_server_ends_in_a_plain_timeout(client, job_root, audio, mon
     assert list(job_root.iterdir()) == []
 
 
-@pytest.mark.parametrize("status", [400, 401, 429, 500])
-def test_upstream_error_body_never_reaches_the_client(client, job_root, audio, monkeypatch, caplog, status):
+@pytest.mark.parametrize("status, upstream", [
+    (400, "request rejected"),
+    (401, "authentication failed"),
+    (429, "rate limit reached"),
+    (500, "internal gateway failure"),
+])
+def test_upstream_error_body_never_reaches_the_client(
+        client, job_root, audio, monkeypatch, caplog, status, upstream):
     caplog.set_level(logging.DEBUG)
-    planted = f'{{"error": "UPSTREAM-BODY-PLANTED invalid key {KEY}"}}'
+    planted = f'{{"error": "UPSTREAM-BODY-PLANTED {upstream} {KEY}"}}'
     with FakeSTT(status=status, body=planted) as fake:
         use(monkeypatch, fake)
         r = post(client, audio)
@@ -258,6 +266,41 @@ def test_upstream_error_body_never_reaches_the_client(client, job_root, audio, m
     assert "UPSTREAM-BODY-PLANTED" not in r.text and KEY not in r.text
     assert "UPSTREAM-BODY-PLANTED" not in caplog.text and KEY not in caplog.text
     assert list(job_root.iterdir()) == []
+
+
+@pytest.mark.parametrize("status, body", [
+    (400, '{"error":{"message":"Budget has been exceeded! Current cost: 0.02, Max budget: 0.01",'
+          '"type":"budget_exceeded","code":400}}'),
+    (401, '{"error":{"message":"Authentication Error, Expired Key",'
+          '"type":"auth_error","code":401}}'),
+    (401, '{"error":{"message":"Authentication Error, Invalid Key",'
+          '"type":"auth_error","code":401}}'),
+])
+def test_used_up_or_expired_demo_code_has_a_fixed_error(
+        client, job_root, audio, monkeypatch, caplog, status, body):
+    caplog.set_level(logging.DEBUG)
+    with FakeSTT(status=status, body=body) as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio)
+    assert r.status_code == 401
+    assert r.json() == {
+        "error": "demo_code_used_up",
+        "message": "This demo code is used up or expired",
+    }
+    assert body not in r.text and KEY not in r.text
+    assert body not in caplog.text and KEY not in caplog.text
+    assert list(job_root.iterdir()) == []
+
+
+def test_visitor_key_401_with_a_key_error_body_stays_stt_failed(client, audio, monkeypatch):
+    body = '{"error":{"message":"Authentication Error, Expired Key","type":"auth_error","code":401}}'
+    with FakeSTT(status=401, body=body) as fake:
+        visitor_preset = replace(credentials.PRESETS["openai"], base_url=fake.url)
+        monkeypatch.setattr(credentials, "PRESETS", {**credentials.PRESETS, "openai": visitor_preset})
+        r = post(client, audio, headers={"X-Model-Key": "visitor-key", "X-Model-Preset": "openai"})
+    assert r.status_code == 502
+    assert r.json() == {"error": "stt_failed", "message": main.STT_FAILED_MESSAGE}
+    assert body not in r.text
 
 
 def test_unreachable_stt_server_is_stt_failed(client, audio, monkeypatch):
@@ -272,7 +315,9 @@ def test_unreachable_stt_server_is_stt_failed(client, audio, monkeypatch):
 
 @pytest.mark.parametrize("exc, status, code", [
     (InferenceError("gpu fell over SECRET"), 502, "stt_failed"),
+    (InferenceError("local Invalid Key state SECRET"), 502, "stt_failed"),
     (TranslationError("chat said SECRET"), 502, "translation_failed"),
+    (TranslationError("local Invalid Key state SECRET"), 502, "translation_failed"),
     (RuntimeError("upstream said SECRET"), 502, "stt_failed"),
 ])
 def test_pipeline_errors_map_to_plain_codes(client, job_root, audio, monkeypatch, caplog, exc, status, code):

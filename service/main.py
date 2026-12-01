@@ -30,7 +30,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
-from service.credentials import Credentials, public_presets, require_credentials
+from service.credentials import Credentials, demo_code_error, public_presets, require_credentials
 from service.errors import ERROR_MESSAGES
 from service.limits import (
     BODY_SIZE_CAP,
@@ -187,11 +187,14 @@ def _ms(seconds: float) -> int:
     return int(round(seconds * 1000))
 
 
-def pipeline_error(exc: RuntimeError) -> LimitError:
+def pipeline_error(exc: RuntimeError, creds: Credentials) -> LimitError:
     """A fixed code and wording for a failed model call; the upstream text is dropped.
 
     TranslationError and InferenceError are RuntimeErrors too, so they are matched first.
     """
+    used_up = demo_code_error(exc, creds)
+    if used_up is not None:
+        return used_up
     if isinstance(exc, TranslationError):
         return LimitError(502, "translation_failed", TRANSLATION_FAILED_MESSAGE)
     if isinstance(exc, InferenceError):
@@ -249,7 +252,7 @@ def run_job(job: Job) -> Dict[str, Any]:
     except RuntimeError as exc:
         # Type name only: the message can carry the upstream body or the URL.
         log.warning("model call failed: %s", type(exc).__name__)
-        raise pipeline_error(exc) from None
+        raise pipeline_error(exc, creds) from None
     translation = translate(result.cues, result.language, target, creds) if target else None
     translated = translation.cues if translation is not None else None
     stages = stage_list(job, result, translation)

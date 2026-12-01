@@ -8,9 +8,10 @@ cues keep the original cue times.
 
 Translation is best effort. A persistent TranslationError leaves the original
 subtitles standing: the route still answers 200, with `translation_error` set
-to a plain code and no translated fields. A chat call that times out ends the
-translation at once (no retry, no split), so a stalled provider costs one
-timeout, not one per retry.
+to a plain code and no translated fields. A spent, expired or invalid demo code
+instead raises the route's fixed demo-code error. A chat call that times out
+ends the translation at once (no retry, no split), so a stalled provider costs
+one timeout, not one per retry.
 
 translate_cues logs its warnings with the upstream reply in them, and repeated
 cue text; while it runs for the service, those records are dropped.
@@ -24,7 +25,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from service.credentials import Credentials
+from service.credentials import Credentials, demo_code_error
 from service.errors import ERROR_MESSAGES
 from service.limits import LimitError
 from video_subtitles import (
@@ -94,6 +95,9 @@ def translate(cues: List[SubtitleCue], source_lang: str, target_lang: str,
             retry_timeouts=False,
         )
     except TranslationError as exc:
+        used_up = demo_code_error(exc, creds)
+        if used_up is not None:
+            raise used_up from None
         error = "translation_timeout" if isinstance(exc, TranslationTimeout) else "translation_failed"
         # Type name only: the message can carry the upstream body or the URL.
         log.warning("translation failed: %s", type(exc).__name__)

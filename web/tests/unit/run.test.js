@@ -182,6 +182,11 @@ describe('serviceErrorMessage', () => {
     }
   });
 
+  it('shows the fixed wording for a used-up demo code', () => {
+    const message = 'This demo code is used up or expired';
+    expect(serviceErrorMessage(401, { error: 'demo_code_used_up', message })).toBe(message);
+  });
+
   it('never shows an upstream body: anything but the service error shape gets the fixed wording', () => {
     const upstream = 'upstream said: {"error":{"message":"Invalid API key sk-live-123"}}';
     for (const body of [

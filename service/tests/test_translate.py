@@ -169,7 +169,7 @@ def test_cue_that_keeps_failing_gives_the_original_only_response(client, job_roo
 @pytest.mark.parametrize("status", [400, 401, 429, 500])
 def test_provider_error_body_never_reaches_the_client(client, job_root, audio, monkeypatch, caplog, status):
     caplog.set_level(logging.DEBUG)
-    planted = f'{{"error": "{PLANTED} invalid key {KEY}"}}'
+    planted = f'{{"error": "{PLANTED} provider rejected request {KEY}"}}'
     with FakeChat(STT_REPLY, lambda cues, n: (status, planted)) as fake:
         use(monkeypatch, fake)
         r = post(client, audio, translate_to="en")
@@ -177,6 +177,22 @@ def test_provider_error_body_never_reaches_the_client(client, job_root, audio, m
     assert_original_only(r.json(), "translation_failed")
     assert PLANTED not in r.text and KEY not in r.text
     assert PLANTED not in caplog.text and KEY not in caplog.text
+    assert list(job_root.iterdir()) == []
+
+
+def test_used_up_demo_code_from_chat_has_the_fixed_error(client, job_root, audio, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    body = '{"error":{"message":"Budget has been exceeded!","type":"budget_exceeded","code":400}}'
+    with FakeChat(STT_REPLY, lambda cues, n: (400, body)) as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio, translate_to="en")
+    assert r.status_code == 401
+    assert r.json() == {
+        "error": "demo_code_used_up",
+        "message": "This demo code is used up or expired",
+    }
+    assert body not in r.text and KEY not in r.text
+    assert body not in caplog.text and KEY not in caplog.text
     assert list(job_root.iterdir()) == []
 
 

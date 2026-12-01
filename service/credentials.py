@@ -33,6 +33,21 @@ GATEWAY_ENV = "DEMO_GATEWAY_URL"
 DEMO_PRESET = "demo"
 DEMO_CODE = "demo_code"
 MODEL_KEY = "model_key"
+GATEWAY_ERROR_PREFIXES = (
+    "remote whisper api request failed [",
+    "chat api request failed [",
+)
+DEMO_CODE_ERROR_MARKERS = (
+    "budget has been exceeded",
+    "budget_exceeded",
+    "expired key",
+    "key has expired",
+    "invalid key",
+    "invalid api key",
+    "key is invalid",
+    "api key not found",
+    "token_not_found_in_db",
+)
 
 
 @dataclass(frozen=True)
@@ -141,6 +156,18 @@ def unknown_preset() -> LimitError:
 
 def demo_unavailable() -> LimitError:
     return LimitError(503, "demo_unavailable", ERROR_MESSAGES["demo_unavailable"])
+
+
+def demo_code_error(exc: RuntimeError, creds: Credentials) -> Optional[LimitError]:
+    """Recognise LiteLLM's spent/expired/invalid key answers, for demo codes only."""
+    if creds.kind != DEMO_CODE:
+        return None
+    upstream = str(exc).casefold()
+    if not any(prefix in upstream for prefix in GATEWAY_ERROR_PREFIXES):
+        return None
+    if any(marker in upstream for marker in DEMO_CODE_ERROR_MARKERS):
+        return LimitError(401, "demo_code_used_up", ERROR_MESSAGES["demo_code_used_up"])
+    return None
 
 
 def _gateway_url() -> str:

@@ -42,6 +42,7 @@ export const SERVICE_ERRORS = new Set([
   'unknown_preset',
   'unsupported_language',
   'missing_credentials',
+  'demo_code_used_up',
   'audio_too_large',
   'audio_too_long',
   'audio_unreadable',

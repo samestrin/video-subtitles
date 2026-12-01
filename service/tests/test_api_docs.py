@@ -221,3 +221,10 @@ def test_the_tables_are_read_from_the_real_document():
     text = doc_text()
     assert names_in_first_column(text, "Request headers") == ["X-Demo-Code", "X-Model-Key", "X-Model-Preset"]
     assert [code for _, code in documented_errors(text)].count("stt_timeout") == 1
+
+
+def test_used_up_demo_code_wording_is_documented():
+    rows = table(doc_text(), "Errors")
+    row = next(row for row in rows if len(row) > 1 and row[1] == "`demo_code_used_up`")
+    assert row[0] == "401"
+    assert "This demo code is used up or expired" in row[2]
