@@ -106,6 +106,8 @@ docker run --rm --publish 8000:8000 video-subtitles
 
 Open <http://127.0.0.1:8000>. The image includes FFmpeg and the browser's vendored assets, and serves `web/index.html` at `/` on the same port as the API. `GET /healthz` remains available for container health checks.
 
+Each `v*` release tag also publishes `ghcr.io/samestrin/video-subtitles:X.Y.Z` without the leading `v`: for example, `v1.2.3` publishes `ghcr.io/samestrin/video-subtitles:1.2.3`.
+
 ---
 
 ## Hosting the demo

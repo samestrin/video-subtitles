@@ -6,6 +6,7 @@ Reads pyproject.toml (coverage fail_under, ruff select) and
 install/test/lint steps, and the comment about self-skipping tests).
 """
 
+import copy
 import re
 import unittest
 from pathlib import Path
@@ -26,6 +27,7 @@ RUFF_SELECT = ["E4", "E7", "E9", "F"]  # owner decision 2026-11-24
 
 # A third-party action pinned to a full commit SHA or a major version.
 PINNED_ACTION = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@(?:[0-9a-f]{40}|v\d+)$")
+FULL_SHA_ACTION = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}$")
 
 
 def load_pyproject():
@@ -330,6 +332,133 @@ class TestReleaseWorkflow(unittest.TestCase):
         runs = "\n".join(run_texts(self.workflow))
         self.assertIn("gh release create", runs)
         self.assertIn("dist/", runs, "the release must attach the built dist files")
+
+
+class TestPublishImageJob(unittest.TestCase):
+    """release.yml publishes the demo image with a stripped tag (epic 04 T5)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = load_release_workflow()
+        cls.job = cls.workflow["jobs"].get("publish-image")
+        if cls.job is None:
+            raise AssertionError("release.yml has no `publish-image` job")
+
+    def assert_publish_actions_pinned(self, job):
+        uses = [step["uses"] for step in job["steps"] if "uses" in step]
+        self.assertTrue(uses, "publish-image uses no actions")
+        for ref in uses:
+            self.assertRegex(ref, FULL_SHA_ACTION)
+
+    def assert_packages_write_only_on_publish_job(self, workflow):
+        self.assertNotEqual(workflow.get("permissions", {}).get("packages"), "write")
+        write_jobs = [
+            name
+            for name, job in workflow["jobs"].items()
+            if job.get("permissions", {}).get("packages") == "write"
+        ]
+        self.assertEqual(write_jobs, ["publish-image"])
+
+    def assert_builds_and_pushes_stripped_tag(self, job):
+        version_steps = [step for step in job["steps"] if step.get("id") == "version"]
+        self.assertEqual(len(version_steps), 1)
+        version_run = version_steps[0].get("run", "")
+        self.assertIn('version="${GITHUB_REF_NAME#v}"', version_run)
+        self.assertIn('echo "version=${version}" >> "$GITHUB_OUTPUT"', version_run)
+
+        build_steps = [
+            step
+            for step in job["steps"]
+            if step.get("uses", "").startswith("docker/build-push-action@")
+        ]
+        self.assertEqual(len(build_steps), 1)
+        build = build_steps[0]["with"]
+        self.assertEqual(build["context"], ".")
+        self.assertEqual(build["file"], "Dockerfile")
+        self.assertIs(build["push"], True)
+        self.assertEqual(
+            build["tags"],
+            "ghcr.io/samestrin/video-subtitles:${{ steps.version.outputs.version }}",
+        )
+
+    def assert_buildx_setup_before_login(self, job):
+        steps = job["steps"]
+        setup_indexes = [
+            index
+            for index, step in enumerate(steps)
+            if step.get("uses", "").startswith("docker/setup-buildx-action@")
+        ]
+        self.assertEqual(len(setup_indexes), 1, "publish-image must set up buildx exactly once")
+        login_index = next(
+            index
+            for index, step in enumerate(steps)
+            if step.get("uses", "").startswith("docker/login-action@")
+        )
+        self.assertLess(setup_indexes[0], login_index)
+
+    def test_publish_job_permissions(self):
+        self.assertEqual(self.job.get("permissions"), {"contents": "read", "packages": "write"})
+        self.assert_packages_write_only_on_publish_job(self.workflow)
+
+    def test_publish_job_actions_are_full_sha(self):
+        self.assert_publish_actions_pinned(self.job)
+
+    def test_publish_job_sets_up_buildx_before_login(self):
+        self.assert_buildx_setup_before_login(self.job)
+
+    def test_check_rejects_missing_buildx_setup(self):
+        job = copy.deepcopy(self.job)
+        job["steps"] = [
+            step
+            for step in job["steps"]
+            if not step.get("uses", "").startswith("docker/setup-buildx-action@")
+        ]
+        with self.assertRaises(AssertionError):
+            self.assert_buildx_setup_before_login(job)
+
+    def test_publish_job_builds_and_pushes_stripped_tag(self):
+        self.assert_builds_and_pushes_stripped_tag(self.job)
+
+    def test_publish_job_logs_into_ghcr(self):
+        login_steps = [
+            step
+            for step in self.job["steps"]
+            if step.get("uses", "").startswith("docker/login-action@")
+        ]
+        self.assertEqual(len(login_steps), 1)
+        self.assertEqual(
+            login_steps[0]["with"],
+            {
+                "registry": "ghcr.io",
+                "username": "${{ github.actor }}",
+                "password": "${{ secrets.GITHUB_TOKEN }}",
+            },
+        )
+
+    def test_check_rejects_unpinned_action(self):
+        job = copy.deepcopy(self.job)
+        action = next(step for step in job["steps"] if "uses" in step)
+        action["uses"] = re.sub(r"@[^@]+$", "@v1", action["uses"])
+        with self.assertRaises(AssertionError):
+            self.assert_publish_actions_pinned(job)
+
+    def test_check_rejects_packages_write_outside_publish_job(self):
+        workflow = copy.deepcopy(self.workflow)
+        build = workflow["jobs"]["build"]
+        build.setdefault("permissions", {})["packages"] = "write"
+        with self.assertRaises(AssertionError):
+            self.assert_packages_write_only_on_publish_job(workflow)
+
+    def test_check_rejects_tag_that_keeps_v(self):
+        job = copy.deepcopy(self.job)
+        version = next(step for step in job["steps"] if step.get("id") == "version")
+        original = version["run"]
+        version["run"] = original.replace(
+            'version="${GITHUB_REF_NAME#v}"', 'version="$GITHUB_REF_NAME"'
+        )
+        self.assertNotEqual(version["run"], original)
+        with self.assertRaises(AssertionError):
+            self.assert_builds_and_pushes_stripped_tag(job)
 
 
 if __name__ == "__main__":
