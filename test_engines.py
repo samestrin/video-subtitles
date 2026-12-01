@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -379,7 +380,8 @@ class TestEngineRouting(unittest.TestCase):
         self.addCleanup(self.env.stop)
 
     def run_main(
-        self, argv, detected="it", load_side_effect=None, build_side_effect=None, health_result=True
+        self, argv, detected="it", load_side_effect=None, build_side_effect=None, health_result=True,
+        after_build=None,
     ):
         import numpy as np
 
@@ -426,6 +428,8 @@ class TestEngineRouting(unittest.TestCase):
                 ) as self.build, \
                 self.assertLogs("video_subtitles", level="INFO") as logs:
             code = main(argv)
+            if after_build is not None:
+                after_build()
         self.logs = "\n".join(logs.output)
         return code
 
@@ -706,6 +710,286 @@ class TestEngineRouting(unittest.TestCase):
         self.assertIs(calls[1]["model"], cpu_model)
         self.assertIsNone(calls[1]["api_url"])
         gpu_model.detect_language.assert_called_once()
+
+
+    def test_fallback_engines_are_passed_without_loading_them(self):
+        def load_fallback():
+            fallbacks = self.build.call_args.kwargs["fallback_engines"]
+            self.assertEqual(len(fallbacks), 1)
+            self.load.assert_not_called()
+            self.health.assert_called_once()
+
+            fallback = fallbacks[0]()
+            self.assertEqual(fallback.spec.name, "whisper")
+            self.load.assert_called_once_with(
+                model_size="large-v3", device=None, compute_type=None
+            )
+
+        code = self.run_main([
+            str(self.video), "--engines-file", str(self.engines_file), "--language", "it",
+        ], after_build=load_fallback)
+        self.assertEqual(code, 0)
+
+    def test_no_engine_fallback_disables_the_fallback_list(self):
+        code = self.run_main([
+            str(self.video), "--engines-file", str(self.engines_file), "--language", "it",
+            "--no-engine-fallback",
+        ])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.build.call_args.kwargs["fallback_engines"], [])
+
+
+class TestEngineFallback(unittest.TestCase):
+    def setUp(self):
+        self.model = mock.Mock(name="looping_engine")
+        self.fallback = video_subtitles.LoadedEngine(
+            video_subtitles.EngineSpec(name="parakeet", type="local", model="parakeet-tdt"),
+            model=mock.Mock(name="fallback_engine"),
+        )
+
+    def run_build(self, initial, fallback_engines=None, slices=None):
+        info = SimpleNamespace(duration=12.0, language="it", language_probability=0.9)
+        self.model.transcribe.return_value = (iter(initial), info)
+        slices = slices if slices is not None else mock.Mock(return_value=[])
+        with mock.patch.object(video_subtitles, "detect_speech_regions", return_value=[]), \
+                mock.patch.object(video_subtitles, "make_slice_transcriber", return_value=slices) as maker:
+            result = video_subtitles.build_cues(
+                Path("unused.wav"), model=self.model, show_progress=False,
+                source_name="clip.mp4",
+                **({} if fallback_engines is None else {"fallback_engines": fallback_engines}),
+            )
+        return result, maker, slices
+
+    @staticmethod
+    def repeated_segments(count, text="loop"):
+        return [
+            SimpleNamespace(start=float(i), end=float(i + 1), text=f" {text}", words=None)
+            for i in range(count)
+        ]
+
+    def assert_fallback_not_called(self, result, maker, slices):
+        maker.assert_not_called()
+        slices.assert_not_called()
+        self.assertNotIn("engine_fallback", result.stages)
+
+    def test_loop_is_replaced_by_next_engine_and_reported(self):
+        slices = mock.Mock(return_value=[
+            {"start": 0.0, "end": 4.0, "text": " Primo", "words": None},
+            {"start": 5.0, "end": 9.0, "text": " Secondo", "words": None},
+        ])
+        with self.assertLogs(video_subtitles.logger, level="INFO") as logs:
+            result, maker, slices = self.run_build(
+                self.repeated_segments(10), [self.fallback], slices,
+            )
+
+        self.assertEqual([cue.text for cue in result.cues], ["Primo", "Secondo"])
+        self.assertEqual([cue.index for cue in result.cues], [1, 2])
+        slices.assert_called_once_with(0.0, 10.0)
+        self.assertIs(maker.call_args.kwargs["model"], self.fallback.model)
+        self.assertEqual(maker.call_args.kwargs["language"], "it")
+        stage = result.stages["engine_fallback"]
+        self.assertEqual(stage["spans"], 1)
+        self.assertEqual(stage["attempts"], 1)
+        self.assertEqual(stage["repaired"], 1)
+        self.assertEqual(stage["unresolved"], 0)
+        self.assertIsInstance(stage["seconds"], (int, float))
+        output = "\n".join(logs.output)
+        self.assertIn("clip.mp4", output)
+        self.assertIn("00:00:00,000 --> 00:00:10,000", output)
+        self.assertIn("parakeet", output)
+
+    def test_loop_on_every_engine_keeps_original_and_warns(self):
+        slices = mock.Mock(return_value=self.repeated_segments(10, "fallback loop"))
+        with self.assertLogs(video_subtitles.logger, level="WARNING") as logs:
+            result, _, slices = self.run_build(
+                self.repeated_segments(10), [self.fallback], slices,
+            )
+
+        self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)
+        slices.assert_called_once_with(0.0, 10.0)
+        self.assertEqual(result.stages["engine_fallback"]["repaired"], 0)
+        self.assertEqual(result.stages["engine_fallback"]["unresolved"], 1)
+        output = "\n".join(logs.output)
+        self.assertIn("00:00:00,000 --> 00:00:10,000", output)
+        self.assertIn("Keeping the original", output)
+
+    def test_empty_fallback_replies_keep_original_and_try_every_engine(self):
+        second_fallback = video_subtitles.LoadedEngine(
+            video_subtitles.EngineSpec(name="whisper", type="local"),
+            model=mock.Mock(name="empty_engine"),
+        )
+        slices = mock.Mock(return_value=[])
+        with self.assertLogs(video_subtitles.logger, level="WARNING") as logs:
+            result, _, slices = self.run_build(
+                self.repeated_segments(10), [self.fallback, second_fallback], slices,
+            )
+
+        self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)
+        self.assertEqual(slices.call_count, 2)
+        stage = result.stages["engine_fallback"]
+        self.assertEqual(stage["attempts"], 2)
+        self.assertEqual(stage["repaired"], 0)
+        self.assertEqual(stage["unresolved"], 1)
+        self.assertIn("Keeping the original", "\n".join(logs.output))
+
+    def test_hallucinated_fallback_reply_is_dropped_and_original_kept(self):
+        slices = mock.Mock(return_value=[
+            {"start": 0.0, "end": 4.0, "text": " Thanks for watching!", "words": None},
+        ])
+        with self.assertLogs(video_subtitles.logger, level="INFO") as logs:
+            result, _, _ = self.run_build(
+                self.repeated_segments(10), [self.fallback], slices,
+            )
+
+        self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)
+        stage = result.stages["engine_fallback"]
+        self.assertEqual(stage["repaired"], 0)
+        self.assertEqual(stage["unresolved"], 1)
+        output = "\n".join(logs.output)
+        self.assertIn("Dropped a Whisper hallucination at 00:00:00,000", output)
+        self.assertIn("Thanks for watching!", output)
+        self.assertIn("Keeping the original", output)
+        self.assertNotIn("Engine fallback repaired", output)
+
+    def test_fallback_candidates_are_clamped_to_the_loop_span(self):
+        slices = mock.Mock(return_value=[
+            {"start": -0.5, "end": 2.0, "text": " Primo", "words": None},
+            {"start": 9.8, "end": 9.9, "text": " Si", "words": None},
+        ])
+        result, _, _ = self.run_build(self.repeated_segments(10), [self.fallback], slices)
+
+        self.assertEqual([cue.text for cue in result.cues], ["Primo", "Si"])
+        self.assertEqual(result.cues[0].start, 0.0)
+        self.assertEqual(result.cues[-1].end, 10.0)
+
+    def test_fallback_candidate_that_clamps_to_zero_length_is_dropped(self):
+        slices = mock.Mock(return_value=[
+            {"start": 1.0, "end": 8.0, "text": " Recuperato", "words": None},
+            {"start": 10.0, "end": 10.0, "text": " Fuori", "words": None},
+        ])
+        result, _, _ = self.run_build(self.repeated_segments(10), [self.fallback], slices)
+
+        self.assertEqual([cue.text for cue in result.cues], ["Recuperato"])
+        self.assertTrue(all(cue.end > cue.start for cue in result.cues))
+
+    def test_fallback_candidates_are_duration_normalized(self):
+        short = mock.Mock(return_value=[
+            {"start": 1.0, "end": 1.2, "text": " Si", "words": None},
+        ])
+        short_result, _, _ = self.run_build(self.repeated_segments(10), [self.fallback], short)
+        self.assertAlmostEqual(short_result.cues[0].end, 2.0)
+
+        long = mock.Mock(return_value=[
+            {"start": 0.0, "end": 10.0, "text": " Primo", "words": None},
+        ])
+        long_result, _, _ = self.run_build(self.repeated_segments(10), [self.fallback], long)
+        self.assertAlmostEqual(long_result.cues[0].end, 1.5)
+
+    def test_fallback_uses_word_timings_and_clamps_segment_overlap(self):
+        slices = mock.Mock(return_value=[
+            {
+                "start": 0.0, "end": 1.0, "text": " Q&A time",
+                "words": [
+                    {"word": " Q", "start": 0.0, "end": 0.2, "probability": 0.9},
+                    {"word": "&A", "start": 0.2, "end": 0.4, "probability": 0.8},
+                    {"word": " ", "start": 0.4, "end": 0.4},
+                    {"word": " time", "start": 0.4, "end": 0.8, "probability": 0.9},
+                ],
+            },
+            {
+                "start": 0.5, "end": 0.6, "text": " Next",
+                "words": [{"word": " Next", "start": 0.5, "end": 0.6}],
+            },
+        ])
+        result, _, _ = self.run_build(self.repeated_segments(10), [self.fallback], slices)
+        self.assertEqual([cue.text for cue in result.cues], ["Q&A time", "Next"])
+        self.assertLessEqual(result.cues[0].end, result.cues[1].start)
+
+    def test_next_engine_is_tried_when_the_first_fallback_loops(self):
+        second_fallback = video_subtitles.LoadedEngine(
+            video_subtitles.EngineSpec(name="whisper", type="local"),
+            model=mock.Mock(name="working_engine"),
+        )
+        slices = mock.Mock(side_effect=[
+            self.repeated_segments(10, "fallback loop"),
+            [{"start": 1.0, "end": 8.0, "text": " Recuperato", "words": None}],
+        ])
+        result, _, slices = self.run_build(
+            self.repeated_segments(10), [self.fallback, second_fallback], slices,
+        )
+        self.assertEqual([cue.text for cue in result.cues], ["Recuperato"])
+        self.assertEqual(slices.call_count, 2)
+        self.assertEqual(result.stages["engine_fallback"]["attempts"], 2)
+        self.assertEqual(result.stages["engine_fallback"]["repaired"], 1)
+
+    def test_failed_fallback_does_not_prevent_the_next_engine(self):
+        broken = mock.Mock(side_effect=RuntimeError("load failed"))
+        slices = mock.Mock(return_value=[
+            {"start": 1.0, "end": 8.0, "text": " Recuperato", "words": None},
+        ])
+        with self.assertLogs(video_subtitles.logger, level="WARNING") as logs:
+            result, _, _ = self.run_build(
+                self.repeated_segments(10), [broken, self.fallback], slices,
+            )
+        self.assertEqual([cue.text for cue in result.cues], ["Recuperato"])
+        self.assertEqual(result.stages["engine_fallback"]["repaired"], 1)
+        self.assertIn("load failed", "\n".join(logs.output))
+
+    def test_each_looping_span_is_repaired_after_earlier_cue_counts_change(self):
+        initial = self.repeated_segments(10) + [
+            SimpleNamespace(start=10.0, end=11.0, text=" Middle", words=None),
+        ] + [
+            SimpleNamespace(start=11.0 + i, end=12.0 + i, text=" Second loop", words=None)
+            for i in range(10)
+        ]
+
+        def reply(start, end):
+            text = "Primo" if start == 0.0 else "Terzo"
+            first_start = start if start == 0.0 else start - 0.5
+            return [
+                {"start": first_start, "end": start + 2.0, "text": f" {text}", "words": None},
+                {"start": end - 2.0, "end": end, "text": " Fine", "words": None},
+            ]
+
+        slices = mock.Mock(side_effect=reply)
+        with self.assertLogs(video_subtitles.logger, level="INFO") as logs:
+            result, _, slices = self.run_build(initial, [self.fallback], slices)
+        self.assertEqual(
+            [cue.text for cue in result.cues],
+            ["Primo", "Fine", "Middle", "Terzo", "Fine"],
+        )
+        self.assertEqual([cue.index for cue in result.cues], [1, 2, 3, 4, 5])
+        self.assertEqual(result.cues[3].start, 11.0)
+        self.assertEqual(slices.call_args_list, [mock.call(0.0, 10.0), mock.call(11.0, 21.0)])
+        self.assertEqual(result.stages["engine_fallback"]["spans"], 2)
+        self.assertEqual(result.stages["engine_fallback"]["repaired"], 2)
+        self.assertEqual("\n".join(logs.output).count("Engine fallback repaired"), 2)
+
+    def test_five_cue_repeat_is_never_retranscribed(self):
+        result, maker, slices = self.run_build(self.repeated_segments(5), [self.fallback])
+        self.assertEqual([cue.text for cue in result.cues], ["loop"] * 5)
+        self.assertEqual(result.stages["repetition_guard"]["longest"], 5)
+        self.assert_fallback_not_called(result, maker, slices)
+
+    def test_spans_without_loops_are_never_retranscribed(self):
+        initial = [
+            SimpleNamespace(start=0.0, end=2.0, text=" Primo", words=None),
+            SimpleNamespace(start=3.0, end=5.0, text=" Secondo", words=None),
+        ]
+        result, maker, slices = self.run_build(initial, [self.fallback])
+        self.assertEqual([cue.text for cue in result.cues], ["Primo", "Secondo"])
+        self.assert_fallback_not_called(result, maker, slices)
+
+    def test_one_engine_list_makes_no_fallback_call(self):
+        result, maker, slices = self.run_build(self.repeated_segments(10), [])
+        self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)
+        self.assert_fallback_not_called(result, maker, slices)
+
+    def test_build_cues_without_fallback_argument_behaves_as_before(self):
+        result, maker, slices = self.run_build(self.repeated_segments(10))
+        self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)
+        self.assertEqual(result.stages["repetition_guard"]["longest"], 10)
+        self.assert_fallback_not_called(result, maker, slices)
 
 
 if __name__ == "__main__":

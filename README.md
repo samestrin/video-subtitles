@@ -112,6 +112,7 @@ Open <http://127.0.0.1:8000>. The image includes FFmpeg and the browser's vendor
 
 ```text
 usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
+                          [--no-engine-fallback]
                           [--check] [--against TRANSLATED] [--json]
                           [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
@@ -145,6 +146,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `input` | Path to video file or directory of videos (batch mode) | *(Required except with `--show-engines`)* |
 | `--engines-file` | Path to an engines YAML or JSON file. With no explicit `--model` or `--api-url`, each video uses the first engine for its `--language` or detected source language, falling back to `default` when the language is unknown or unlisted. Detection uses one 30-second local Whisper probe only when the default engine is local. Direct `--task translate` ignores the file; `--translate-to` still uses it. `--show-engines` reports the resolved configuration. Looked up in order: this path, `$VIDEO_SUBTITLES_ENGINES`, then `~/.config/video-subtitles/engines.yaml\|json`, then the built-in defaults. | `None` |
 | `--show-engines` | Print the resolved transcription engine per language and where it came from, then exit. Needs no video, so `input` may be omitted. | `False` |
+| `--no-engine-fallback` | Do not re-transcribe spans of 10 or more identical cues with the remaining engines in the language's list. By default, each looping span is retried in order until an engine returns cues without a 10-cue loop; the repaired span and repairing engine are logged. If none succeeds, the original cues stay and a warning is logged. | `False` (fallback on) |
 | `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](#check-your-subtitles). | `False` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
 | `--json` | With `--check`: print the report as JSON instead of text (stable schema, version 1; see [docs/check-report.md](docs/check-report.md)). | `False` |

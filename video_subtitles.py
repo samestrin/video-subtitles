@@ -2132,6 +2132,7 @@ class EngineRuntime:
         self.cache: Dict[str, LoadedEngine] = {}
         self.current: Optional[LoadedEngine] = None
         self.current_language: Optional[str] = None
+        self.current_fallback_names: List[str] = []
 
     def _load(self, name: str) -> LoadedEngine:
         if name in self.cache:
@@ -2162,6 +2163,7 @@ class EngineRuntime:
 
     def select(self, wav_path: Path, language: Optional[str]) -> Tuple[LoadedEngine, Optional[str]]:
         self.current = None
+        self.current_fallback_names = []
         source_language = normalize_language_code(language) if language else None
         self.current_language = source_language
         if source_language is None and self.config.default:
@@ -2189,6 +2191,7 @@ class EngineRuntime:
                 f"no engine configured for language {source_language!r} and the default list is empty"
             )
         engine_name = engine_names[0]
+        self.current_fallback_names = list(engine_names[1:])
         loaded = self._load(engine_name)
         logger.info(
             f"engine for {source_language or 'default'}: {engine_name} (from {self.config.source})"
@@ -2196,6 +2199,9 @@ class EngineRuntime:
         self.current = loaded
         self.current_language = source_language
         return loaded, source_language
+
+    def fallback_engines(self) -> List[Any]:
+        return [functools.partial(self._load, name) for name in self.current_fallback_names]
 
     def reload_current_on_cpu(self) -> LoadedEngine:
         if self.current is None or self.current.spec.type != "local":
@@ -2274,6 +2280,204 @@ def loop_gate_error(loops: List[Tuple[int, int, str]], cues: List[SubtitleCue], 
     )
 
 
+def _cues_from_segments(
+    raw_segments: Sequence[Any],
+    *,
+    word_timestamps: bool,
+    max_line_len: int,
+    max_lines: int,
+) -> List[SubtitleCue]:
+    all_cues: List[SubtitleCue] = []
+    cue_index = 1
+    for seg in raw_segments:
+        if isinstance(seg, dict):
+            seg_start = _safe_float(seg.get("start"), 0.0)
+            seg_end = max(seg_start, _safe_float(seg.get("end"), seg_start))
+            seg_text = str(seg.get("text", "")).strip()
+            seg_words = seg.get("words")
+        else:
+            seg_start = _safe_float(getattr(seg, "start", 0.0), 0.0)
+            seg_end = max(seg_start, _safe_float(getattr(seg, "end", seg_start), seg_start))
+            seg_text = str(getattr(seg, "text", "")).strip()
+            seg_words = getattr(seg, "words", None)
+
+        if word_timestamps and seg_words:
+            word_objs = []
+            marks_boundaries = any(
+                str((w.get("word") if isinstance(w, dict) else getattr(w, "word", "")) or "")[:1].isspace()
+                for w in seg_words
+            )
+            text_pos = 0
+            prev_text_end: Optional[int] = None
+            for w in seg_words:
+                w_text = w.get("word") if isinstance(w, dict) else getattr(w, "word", "")
+                w_start = _safe_float(
+                    w.get("start") if isinstance(w, dict) else getattr(w, "start", 0.0),
+                    0.0,
+                )
+                w_end = max(
+                    w_start,
+                    _safe_float(
+                        w.get("end") if isinstance(w, dict) else getattr(w, "end", w_start),
+                        w_start,
+                    ),
+                )
+                w_prob = _safe_float(
+                    w.get("probability", 1.0)
+                    if isinstance(w, dict)
+                    else getattr(w, "probability", 1.0),
+                    1.0,
+                )
+                if w_text and str(w_text).strip():
+                    piece = str(w_text).strip()
+                    found = seg_text.find(piece, text_pos) if seg_text else -1
+                    if found >= 0:
+                        continues_prev = found == prev_text_end
+                        text_pos = prev_text_end = found + len(piece)
+                    else:
+                        continues_prev = marks_boundaries and not str(w_text)[0].isspace()
+                        prev_text_end = None
+                    if word_objs and continues_prev:
+                        prev = word_objs[-1]
+                        word_objs[-1] = WordTiming(
+                            prev.word + str(w_text).strip(),
+                            prev.start,
+                            w_end,
+                            min(prev.probability, w_prob),
+                        )
+                        continue
+                    word_objs.append(WordTiming(str(w_text), w_start, w_end, w_prob))
+
+            if word_objs:
+                new_cues = chunk_words_into_cues(
+                    word_objs,
+                    start_index=cue_index,
+                    max_line_len=max_line_len,
+                    max_lines=max_lines,
+                )
+                all_cues.extend(new_cues)
+                cue_index = len(all_cues) + 1
+                continue
+
+        if seg_text:
+            new_cues = chunk_segment_text_into_cues(
+                start=seg_start,
+                end=seg_end,
+                text=seg_text,
+                start_index=cue_index,
+                max_line_len=max_line_len,
+                max_lines=max_lines,
+            )
+            all_cues.extend(new_cues)
+            cue_index = len(all_cues) + 1
+
+    for idx, cue in enumerate(all_cues, start=1):
+        cue.index = idx
+    for prev_cue, next_cue in zip(all_cues, all_cues[1:]):
+        if prev_cue.end > next_cue.start:
+            prev_cue.end = max(prev_cue.start, next_cue.start)
+    return all_cues
+
+
+def _repair_looping_spans(
+    cues: List[SubtitleCue],
+    wav_path: Path,
+    fallback_engines: Optional[Sequence[Any]],
+    *,
+    source_name: str,
+    language: Optional[str],
+    api_timeout: float,
+    max_line_len: int,
+    max_lines: int,
+) -> Tuple[List[SubtitleCue], Optional[Dict[str, Any]]]:
+    loops = detect_repeated_cue_runs(cues, min_run=LOOP_GATE_MIN_RUN)
+    if not loops or not fallback_engines:
+        return cues, None
+
+    clock = time.perf_counter()
+    result = list(cues)
+    attempts = repaired = unresolved = 0
+    offset = 0
+    for original_begin, original_end, _ in loops:
+        begin, end = original_begin + offset, original_end + offset
+        start, finish = result[begin].start, result[end].end
+        span = f"{format_timestamp(start)} --> {format_timestamp(finish)}"
+        replaced = False
+        for engine_or_loader in fallback_engines:
+            attempts += 1
+            engine_name = "next engine"
+            try:
+                engine = engine_or_loader() if callable(engine_or_loader) else engine_or_loader
+                engine_name = engine.spec.name
+                transcribe_slice = make_slice_transcriber(
+                    wav_path,
+                    model=engine.model,
+                    api_url=engine.api_url,
+                    remote_model=engine.model_size,
+                    language=language,
+                    api_key=engine.api_key,
+                    timeout=api_timeout,
+                )
+                segments = transcribe_slice(start, finish)
+                clean_segments = []
+                for seg in segments:
+                    text = str(seg.get("text") or "")
+                    pattern = find_hallucination(text, language)
+                    if pattern:
+                        logger.info(
+                            f"Dropped a Whisper hallucination at {format_timestamp(_safe_float(seg.get('start'), 0.0))}: "
+                            f"'{text.strip()}' (matches /{pattern}/)."
+                        )
+                    else:
+                        clean_segments.append(seg)
+                candidate = _cues_from_segments(
+                    clean_segments,
+                    word_timestamps=True,
+                    max_line_len=max_line_len,
+                    max_lines=max_lines,
+                )
+                cap_cue_durations(candidate)
+                extend_short_cues(candidate)
+                bounded = []
+                for cue in candidate:
+                    cue.start = max(start, cue.start)
+                    cue.end = min(finish, cue.end)
+                    if cue.end > cue.start:
+                        bounded.append(cue)
+                candidate = bounded
+            except Exception as e:
+                logger.warning(
+                    f"Engine fallback {engine_name} failed for '{source_name}' at {span}: {e}"
+                )
+                continue
+            if not candidate or detect_repeated_cue_runs(candidate, min_run=LOOP_GATE_MIN_RUN):
+                continue
+            result[begin:end + 1] = candidate
+            offset += len(candidate) - (end - begin + 1)
+            repaired += 1
+            replaced = True
+            logger.info(
+                f"Engine fallback repaired '{source_name}' at {span} with {engine_name}."
+            )
+            break
+        if not replaced:
+            unresolved += 1
+            logger.warning(
+                f"Engine fallback could not repair '{source_name}' at {span}; every engine still loops "
+                "or failed. Keeping the original cues."
+            )
+
+    for index, cue in enumerate(result, start=1):
+        cue.index = index
+    return result, {
+        "spans": len(loops),
+        "attempts": attempts,
+        "repaired": repaired,
+        "unresolved": unresolved,
+        "seconds": round(time.perf_counter() - clock, 3),
+    }
+
+
 def transcribe_video_file(
     video_path: Path,
     model: Optional[WhisperModel] = None,
@@ -2291,6 +2495,7 @@ def transcribe_video_file(
     api_timeout: float = 600.0,
     api_key: Optional[str] = None,
     engine_runtime: Optional[EngineRuntime] = None,
+    fallback_engines: Optional[Sequence[Any]] = None,
     fill_gaps: bool = False,
     fill_gaps_url: Optional[str] = None,
     fill_gaps_model: str = "large-v3",
@@ -2316,6 +2521,8 @@ def transcribe_video_file(
             api_url = engine.api_url
             remote_model = engine.model_size
             api_key = engine.api_key
+            if fallback_engines is None:
+                fallback_engines = engine_runtime.fallback_engines()
         result = build_cues(
             wav_path,
             model=model,
@@ -2332,6 +2539,7 @@ def transcribe_video_file(
             remote_model=remote_model,
             api_timeout=api_timeout,
             api_key=api_key,
+            fallback_engines=fallback_engines,
             fill_gaps=fill_gaps,
             fill_gaps_url=fill_gaps_url,
             fill_gaps_model=fill_gaps_model,
@@ -2371,6 +2579,7 @@ def build_cues(
     remote_model: str = "large-v3",
     api_timeout: float = 600.0,
     api_key: Optional[str] = None,
+    fallback_engines: Optional[Sequence[Any]] = None,
     fill_gaps: bool = False,
     fill_gaps_url: Optional[str] = None,
     fill_gaps_model: str = "large-v3",
@@ -2392,7 +2601,8 @@ def build_cues(
     source_name only labels log lines and the progress bar.
     repair_holes finds speech with no caption, long uncaptioned stretches and gaps inside music
     (detect_music_spans), and transcribes them again (repair_caption_holes), with the --fill-gaps
-    server when one is given.
+    server when one is given. fallback_engines contains LoadedEngine objects or zero-argument
+    loaders, which keep backup initialization lazy until a run of LOOP_GATE_MIN_RUN cues loops.
     """
     if model is None and not api_url:
         raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
@@ -2554,108 +2764,12 @@ def build_cues(
 
     # Build formatted SubtitleCues
     clock = time.perf_counter()
-    all_cues: List[SubtitleCue] = []
-    cue_index = 1
-
-    for seg in raw_segments:
-        # Normalize segment attributes across local Whisper objects and remote API dicts
-        if isinstance(seg, dict):
-            seg_start = _safe_float(seg.get("start"), 0.0)
-            seg_end = max(seg_start, _safe_float(seg.get("end"), seg_start))
-            seg_text = str(seg.get("text", "")).strip()
-            seg_words = seg.get("words")
-        else:
-            seg_start = _safe_float(getattr(seg, "start", 0.0), 0.0)
-            seg_end = max(seg_start, _safe_float(getattr(seg, "end", seg_start), seg_start))
-            seg_text = str(getattr(seg, "text", "")).strip()
-            seg_words = getattr(seg, "words", None)
-
-        if word_timestamps and seg_words:
-            word_objs = []
-            # Fallback when a word cannot be found in the segment text: Whisper tokens mark new
-            # words with a leading space; servers such as OpenAI return plain words without one
-            marks_boundaries = any(
-                str((w.get("word") if isinstance(w, dict) else getattr(w, "word", "")) or "")[:1].isspace()
-                for w in seg_words
-            )
-            text_pos = 0
-            prev_text_end: Optional[int] = None
-            for w in seg_words:
-                w_text = w.get("word") if isinstance(w, dict) else getattr(w, "word", "")
-                w_start = _safe_float(
-                    w.get("start") if isinstance(w, dict) else getattr(w, "start", 0.0),
-                    0.0,
-                )
-                w_end = max(
-                    w_start,
-                    _safe_float(
-                        w.get("end") if isinstance(w, dict) else getattr(w, "end", w_start),
-                        w_start,
-                    ),
-                )
-                w_prob = _safe_float(
-                    w.get("probability", 1.0)
-                    if isinstance(w, dict)
-                    else getattr(w, "probability", 1.0),
-                    1.0,
-                )
-                if w_text and str(w_text).strip():
-                    # A word that starts in the segment text exactly where the previous one
-                    # ended continues it (e.g. ' Q' + '&A', or CJK characters, which Whisper
-                    # emits without spaces); a space between them starts a new word
-                    piece = str(w_text).strip()
-                    found = seg_text.find(piece, text_pos) if seg_text else -1
-                    if found >= 0:
-                        continues_prev = found == prev_text_end
-                        text_pos = prev_text_end = found + len(piece)
-                    else:
-                        continues_prev = marks_boundaries and not str(w_text)[0].isspace()
-                        prev_text_end = None
-                    if word_objs and continues_prev:
-                        prev = word_objs[-1]
-                        word_objs[-1] = WordTiming(
-                            prev.word + str(w_text).strip(),
-                            prev.start,
-                            w_end,
-                            min(prev.probability, w_prob),
-                        )
-                        continue
-                    word_objs.append(
-                        WordTiming(str(w_text), w_start, w_end, w_prob)
-                    )
-
-            if word_objs:
-                new_cues = chunk_words_into_cues(
-                    word_objs,
-                    start_index=cue_index,
-                    max_line_len=max_line_len,
-                    max_lines=max_lines,
-                )
-                all_cues.extend(new_cues)
-                cue_index = len(all_cues) + 1
-                continue
-
-        if seg_text:
-            new_cues = chunk_segment_text_into_cues(
-                start=seg_start,
-                end=seg_end,
-                text=seg_text,
-                start_index=cue_index,
-                max_line_len=max_line_len,
-                max_lines=max_lines,
-            )
-            all_cues.extend(new_cues)
-            cue_index = len(all_cues) + 1
-
-    # Ensure contiguous 1-based indexing
-    for idx, cue in enumerate(all_cues, start=1):
-        cue.index = idx
-
-    # Segments are chunked independently, so clamp overlaps across segment boundaries
-    for prev_cue, next_cue in zip(all_cues, all_cues[1:]):
-        if prev_cue.end > next_cue.start:
-            prev_cue.end = max(prev_cue.start, next_cue.start)
-
+    all_cues = _cues_from_segments(
+        raw_segments,
+        word_timestamps=word_timestamps,
+        max_line_len=max_line_len,
+        max_lines=max_lines,
+    )
     cues_in = len(all_cues)
 
     # Whisper often stretches a segment's end over the silence that follows it
@@ -2700,6 +2814,20 @@ def build_cues(
             "cues_added": len(all_cues) - cues_before,
             "seconds": round(time.perf_counter() - clock, 3),
         }
+
+    slice_lang = language or (detected_lang if detected_lang != "und" else None)
+    all_cues, fallback_stage = _repair_looping_spans(
+        all_cues,
+        wav_path,
+        fallback_engines,
+        source_name=source_name,
+        language=slice_lang,
+        api_timeout=api_timeout,
+        max_line_len=max_line_len,
+        max_lines=max_lines,
+    )
+    if fallback_stage is not None:
+        stages["engine_fallback"] = fallback_stage
 
     # A run of identical cues means the model latched onto a phrase (common in
     # translate mode over silence) and repeated it; flag it for re-transcription
@@ -4755,6 +4883,12 @@ def build_parser() -> argparse.ArgumentParser:
              "Needs no video, so INPUT may be omitted.",
     )
     parser.add_argument(
+        "--no-engine-fallback",
+        action="store_true",
+        default=False,
+        help="Do not re-transcribe looping spans with the remaining engines in the language's list.",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
         default=False,
@@ -5228,6 +5362,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         if engine_runtime is not None:
             options["engine_runtime"] = engine_runtime
+            if args.no_engine_fallback:
+                options["fallback_engines"] = []
         try:
             return transcribe_video_file(model=model, **options)
         except Exception as e:
