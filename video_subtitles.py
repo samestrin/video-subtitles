@@ -2014,6 +2014,16 @@ def check_remote_api_health(api_url: str, timeout: float = 5.0, api_key: Optiona
         return False
 
 
+def _redact_api_key(text: Any, api_key: Optional[str]) -> str:
+    message = str(text)
+    return message.replace(api_key, "<redacted>") if api_key else message
+
+
+def _redacted_api_key_cause(error: Exception, api_key: Optional[str]) -> Exception:
+    message = _redact_api_key(error, api_key)
+    return error if message == str(error) else type(error)(message)
+
+
 def request_remote_inference(
     api_url: str,
     wav_path: Path,
@@ -2066,18 +2076,146 @@ def request_remote_inference(
             resp = httpx.post(endpoint, data=data, files=files, headers=headers, timeout=timeout)
     except httpx.TimeoutException as e:
         raise RuntimeError(
-            f"Remote Whisper API request timed out after {timeout}s: {e}"
-        ) from e
+            f"Remote Whisper API request timed out after {timeout}s: {_redact_api_key(e, api_key)}"
+        ) from _redacted_api_key_cause(e, api_key)
     except httpx.RequestError as e:
         raise RuntimeError(
-            f"Remote Whisper API network error connecting to {endpoint}: {e}"
-        ) from e
+            f"Remote Whisper API network error connecting to {endpoint}: {_redact_api_key(e, api_key)}"
+        ) from _redacted_api_key_cause(e, api_key)
 
     if resp.status_code != 200:
         raise RuntimeError(
-            f"Remote Whisper API request failed [{resp.status_code}]: {resp.text}"
+            f"Remote Whisper API request failed [{resp.status_code}]: "
+            f"{_redact_api_key(resp.text, api_key)}"
         )
     return resp.json()
+
+
+@dataclasses.dataclass
+class LoadedEngine:
+    """One initialized engine, cached by name for the rest of a CLI batch."""
+
+    spec: EngineSpec
+    model: Optional[WhisperModel] = None
+    device: Optional[str] = None
+    compute_type: Optional[str] = None
+
+    @property
+    def model_size(self) -> str:
+        return self.spec.model or ("medium" if self.spec.type == "local" else "large-v3")
+
+    @property
+    def api_url(self) -> Optional[str]:
+        return self.spec.url if self.spec.type == "api" else None
+
+    @property
+    def api_key(self) -> Optional[str]:
+        if self.spec.type == "api" and self.spec.api_key_env:
+            return os.environ.get(self.spec.api_key_env)
+        return None
+
+
+class EngineRuntime:
+    """Resolves each video's language and lazily initializes the selected engine."""
+
+    def __init__(
+        self,
+        config: EnginesConfig,
+        device: Optional[str] = None,
+        compute_type: Optional[str] = None,
+        api_timeout: float = 600.0,
+    ):
+        self.config = config
+        self.device = device
+        self.compute_type = compute_type
+        self.api_timeout = api_timeout
+        self.cache: Dict[str, LoadedEngine] = {}
+        self.current: Optional[LoadedEngine] = None
+        self.current_language: Optional[str] = None
+
+    def _load(self, name: str) -> LoadedEngine:
+        if name in self.cache:
+            return self.cache[name]
+        spec = self.config.engines[name]
+        if spec.type == "local":
+            model, device, compute_type = load_whisper_model(
+                model_size=spec.model or "medium",
+                device=self.device,
+                compute_type=self.compute_type,
+            )
+            loaded = LoadedEngine(spec=spec, model=model, device=device, compute_type=compute_type)
+        else:
+            api_key = os.environ.get(spec.api_key_env) if spec.api_key_env else None
+            logger.info(f"Connecting to remote Whisper server at '{spec.url}'...")
+            if not check_remote_api_health(spec.url, timeout=self.api_timeout, api_key=api_key):
+                raise RuntimeError(
+                    f"Failed to connect to remote Whisper server at '{spec.url}'. "
+                    "Please verify the host, port, and that faster-whisper-server is running."
+                )
+            loaded = LoadedEngine(spec=spec)
+            logger.info(
+                f"Successfully connected to remote Whisper server: {spec.url} "
+                f"(model: {loaded.model_size})"
+            )
+        self.cache[name] = loaded
+        return loaded
+
+    def select(self, wav_path: Path, language: Optional[str]) -> Tuple[LoadedEngine, Optional[str]]:
+        self.current = None
+        source_language = normalize_language_code(language) if language else None
+        self.current_language = source_language
+        if source_language is None and self.config.default:
+            default_spec = self.config.engines[self.config.default[0]]
+            if default_spec.type == "local":
+                default_engine = self._load(default_spec.name)
+                try:
+                    audio = _read_wav_16k(wav_path)[:30 * 16000]
+                    detected = default_engine.model.detect_language(
+                        audio=audio,
+                        language_detection_segments=1,
+                    )
+                    source_language = normalize_language_code(detected[0])
+                except Exception as e:
+                    logger.warning(f"Language probe failed: {e}")
+            if source_language is None:
+                logger.info("Source language is unknown; using the default engine list.")
+        elif source_language is None:
+            logger.info("Source language is unknown; using the default engine list.")
+
+        engine_names = self.config.languages.get(source_language) if source_language else None
+        engine_names = engine_names or self.config.default
+        if not engine_names:
+            raise EnginesError(
+                f"no engine configured for language {source_language!r} and the default list is empty"
+            )
+        engine_name = engine_names[0]
+        loaded = self._load(engine_name)
+        logger.info(
+            f"engine for {source_language or 'default'}: {engine_name} (from {self.config.source})"
+        )
+        self.current = loaded
+        self.current_language = source_language
+        return loaded, source_language
+
+    def reload_current_on_cpu(self) -> LoadedEngine:
+        if self.current is None or self.current.spec.type != "local":
+            raise RuntimeError("The current engine is not a local faster-whisper engine.")
+        self.current.model, self.current.device, self.current.compute_type = load_whisper_model(
+            model_size=self.current.model_size,
+            device="cpu",
+        )
+        return self.current
+
+    def redact_error(self, error: Exception) -> Exception:
+        message = str(error)
+        for spec in self.config.engines.values():
+            if spec.type == "api" and spec.api_key_env:
+                message = _redact_api_key(message, os.environ.get(spec.api_key_env))
+        if message == str(error):
+            return error
+        if isinstance(error, InferenceError):
+            return InferenceError(message)
+        return RuntimeError(message)
 
 
 # ----------------------------------------------------------------------
@@ -2152,6 +2290,7 @@ def transcribe_video_file(
     remote_model: str = "large-v3",
     api_timeout: float = 600.0,
     api_key: Optional[str] = None,
+    engine_runtime: Optional[EngineRuntime] = None,
     fill_gaps: bool = False,
     fill_gaps_url: Optional[str] = None,
     fill_gaps_model: str = "large-v3",
@@ -2164,13 +2303,19 @@ def transcribe_video_file(
     Extracts audio from video_path and performs Whisper transcription or translation,
     either locally via faster-whisper or remotely via an OpenAI-compatible speech-to-text API.
     """
-    if model is None and not api_url:
+    if engine_runtime is None and model is None and not api_url:
         raise ValueError("Either 'model' (local) or 'api_url' (remote) must be provided.")
 
     action_label = "Translation (to English)" if task == "translate" else "Transcription"
     logger.info(f"Processing audio track for '{video_path.name}' [{action_label}]...")
 
     with extract_audio_track(video_path, timeout=api_timeout) as wav_path:
+        if engine_runtime is not None:
+            engine, language = engine_runtime.select(wav_path, language)
+            model = engine.model
+            api_url = engine.api_url
+            remote_model = engine.model_size
+            api_key = engine.api_key
         result = build_cues(
             wav_path,
             model=model,
@@ -4928,6 +5073,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.llm_url or not args.llm_model:
             parser.error("--translate-to needs --llm-url and --llm-model (or VIDEO_SUBTITLES_LLM_URL / _MODEL).")
 
+    engine_runtime = None
+    if args.task == "translate":
+        logger.info("Ignoring the engines file for --task translate; using the command-line engine.")
+    elif args.model is None and not args.api_url:
+        try:
+            engines_config = resolve_engines_config(
+                str(args.engines_file) if args.engines_file else None
+            )
+        except EnginesError as e:
+            print(f"{parser.prog}: error: {e}", file=sys.stderr)
+            return EXIT_USAGE
+        if engines_config is not BUILTIN_ENGINES_CONFIG:
+            engine_runtime = EngineRuntime(
+                engines_config,
+                device=None if args.device == "auto" else args.device,
+                compute_type=args.compute_type,
+                api_timeout=args.api_timeout,
+            )
+
     # 1. System prerequisites check
     try:
         ensure_ffmpeg()
@@ -4997,7 +5161,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "Later files will overwrite earlier subtitles."
             )
 
-    # 3. Resolve model and initialize engine (Local vs Remote API)
+    # 3. Resolve the legacy engine; a config file initializes engines lazily per video
     if args.model is not None:
         model_size = args.model
     else:
@@ -5005,28 +5169,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     model = None
     active_device: Optional[str] = None
-    if args.api_url:
-        logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
-        if not check_remote_api_health(args.api_url, api_key=args.api_key):
-            logger.error(
-                f"Failed to connect to remote Whisper server at '{args.api_url}'. "
-                "Please verify the host, port, and that faster-whisper-server is running."
+    if engine_runtime is None:
+        if args.api_url:
+            logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
+            if not check_remote_api_health(args.api_url, api_key=args.api_key):
+                logger.error(
+                    f"Failed to connect to remote Whisper server at '{args.api_url}'. "
+                    "Please verify the host, port, and that faster-whisper-server is running."
+                )
+                return 1
+            logger.info(
+                f"Successfully connected to remote Whisper server: {args.api_url} (model: {model_size})"
             )
-            return 1
-        logger.info(
-            f"Successfully connected to remote Whisper server: {args.api_url} (model: {model_size})"
-        )
-    else:
-        # Load local Whisper model once for batch efficiency
-        try:
-            model, active_device, active_compute = load_whisper_model(
-                model_size=model_size,
-                device=None if args.device == "auto" else args.device,
-                compute_type=args.compute_type,
-            )
-        except Exception as e:
-            logger.error(f"Failed to load Whisper model: {e}")
-            return 1
+        else:
+            # Load local Whisper model once for batch efficiency
+            try:
+                model, active_device, active_compute = load_whisper_model(
+                    model_size=model_size,
+                    device=None if args.device == "auto" else args.device,
+                    compute_type=args.compute_type,
+                )
+            except Exception as e:
+                logger.error(f"Failed to load Whisper model: {e}")
+                return 1
 
     if target_lang and not check_llm_api(args.llm_url, api_key=args.llm_api_key):
         logger.error(
@@ -5061,14 +5226,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             min_gap=args.min_gap,
             min_music_gap=args.min_music_gap,
         )
+        if engine_runtime is not None:
+            options["engine_runtime"] = engine_runtime
         try:
             return transcribe_video_file(model=model, **options)
         except Exception as e:
+            current_engine = engine_runtime.current if engine_runtime is not None else None
+            current_device = current_engine.device if current_engine is not None else active_device
             # Missing CUDA libraries and GPU out-of-memory errors only surface once inference starts.
             # Only inference errors qualify: other messages can contain the video path, which may
             # itself contain "cuda" (e.g. barracuda.mp4)
             if (
-                active_device != "cuda"
+                current_device != "cuda"
                 or not isinstance(e, InferenceError)
                 or not re.search(r"cuda|cublas|cudnn", str(e), re.IGNORECASE)
             ):
@@ -5077,6 +5246,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"CUDA failed during transcription ({e}). Reloading the model on CPU for the rest "
                 "of this run. CPU inference is much slower."
             )
+            if current_engine is not None:
+                engine_runtime.reload_current_on_cpu()
+                retry_options = dict(
+                    options,
+                    api_url=None,
+                    api_key=None,
+                    language=engine_runtime.current_language,
+                    remote_model=current_engine.model_size,
+                )
+                retry_options.pop("engine_runtime")
+                return transcribe_video_file(model=current_engine.model, **retry_options)
             model, active_device, _ = load_whisper_model(model_size=model_size, device="cpu")
             return transcribe_video_file(model=model, **options)
 
@@ -5091,13 +5271,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         video_path: Path, cues: List[SubtitleCue], language: str
     ) -> Tuple[List[SubtitleCue], List[CaptionHole]]:
         """Repairs the holes in cues read from a file, with the video's audio and the main run's backend."""
-        slice_url = args.fill_gaps_url or args.api_url
         with extract_audio_track(video_path, timeout=args.api_timeout) as wav_path:
             regions = None if args.no_vad else detect_speech_regions(wav_path)
+            slice_model = model
+            slice_url = args.fill_gaps_url or args.api_url
+            slice_model_size = model_size
+            slice_api_key = args.api_key
+            if engine_runtime is not None:
+                engine, _ = engine_runtime.select(wav_path, language)
+                slice_model = engine.model
+                slice_url = args.fill_gaps_url or engine.api_url
+                slice_model_size = engine.model_size
+                slice_api_key = args.api_key if args.fill_gaps_url else engine.api_key
             transcribe_slice = make_slice_transcriber(
-                wav_path, model=None if slice_url else model, api_url=slice_url,
-                remote_model=args.fill_gaps_model if args.fill_gaps_url else model_size,
-                language=language, api_key=args.api_key, timeout=args.api_timeout,
+                wav_path, model=None if slice_url else slice_model, api_url=slice_url,
+                remote_model=args.fill_gaps_model if args.fill_gaps_url else slice_model_size,
+                language=language, api_key=slice_api_key, timeout=args.api_timeout,
             )
             music_spans = find_music_spans_or_warn(wav_path)
             repaired, holes = repair_caption_holes(
@@ -5343,7 +5532,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
             successful_count += 1
         except Exception as e:
-            logger.error(f"Error processing '{video_path.name}': {e}", exc_info=args.verbose)
+            safe_error = engine_runtime.redact_error(e) if engine_runtime is not None else e
+            logger.error(
+                f"Error processing '{video_path.name}': {safe_error}",
+                exc_info=args.verbose and safe_error is e,
+            )
 
     elapsed = time.time() - start_time
     logger.info(
