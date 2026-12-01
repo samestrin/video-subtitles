@@ -1,0 +1,31 @@
+# Transcription engines, picked by language. See the README section
+# "Choose the engine per language" for what each part does.
+#
+# Copy this file to ~/.config/video-subtitles/engines.yaml (or pass it with
+# --engines-file, or list it in $VIDEO_SUBTITLES_ENGINES) and adapt the table
+# to what works for your files. A .json file with the same keys works too.
+#
+# The keys:
+#   engines   the named engines you can use. type is "local" (faster-whisper in
+#             this process) or "api" (any OpenAI /v1/audio/transcriptions server).
+#   languages the table. Each language code maps to an ordered list of engine
+#             names: the first is used, the rest are fallbacks for looping spans.
+#   default   the list for languages with no entry and for an unknown language.
+
+engines:
+  whisper:
+    type: local          # faster-whisper in this process
+    model: large-v3
+  parakeet:
+    type: api            # any OpenAI-compatible speech-to-text server
+    url: http://localhost:8000/v1
+    model: parakeet-tdt
+    api_key_env: PARAKEET_API_KEY   # the NAME of an env var that holds the key; a key is never written in this file
+
+languages:
+  # The owner's table: Whisper works for Spanish, Parakeet for Italian
+  # (Whisper loops on Italian). First is used; the next ones are fallbacks.
+  es: [whisper, parakeet]
+  it: [parakeet, whisper]
+
+default: [whisper]

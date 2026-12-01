@@ -188,7 +188,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | Argument | Description | Default |
 |---|---|---|
 | `input` | Path to video file or directory of videos (batch mode) | *(Required except with `--show-engines`)* |
-| `--engines-file` | Path to an engines YAML or JSON file. With no explicit `--model` or `--api-url`, each video uses the first engine for its `--language` or detected source language, falling back to `default` when the language is unknown or unlisted. Detection uses one 30-second local Whisper probe only when the default engine is local. Direct `--task translate` ignores the file; `--translate-to` still uses it. `--show-engines` reports the resolved configuration. Looked up in order: this path, `$VIDEO_SUBTITLES_ENGINES`, then `~/.config/video-subtitles/engines.yaml\|json`, then the built-in defaults. | `None` |
+| `--engines-file` | Path to an engines YAML or JSON file. With no explicit `--model` or `--api-url`, each video uses the first engine for its `--language` or detected source language, falling back to `default` when the language is unknown or unlisted. Detection uses one 30-second local Whisper probe only when the default engine is local. Direct `--task translate` ignores the file; `--translate-to` still uses it. `--show-engines` reports the resolved configuration. Looked up in order: this path, `$VIDEO_SUBTITLES_ENGINES`, then `~/.config/video-subtitles/engines.yaml\|json`, then the built-in defaults. See [Choose the engine per language](#choose-the-engine-per-language). | `None` |
 | `--show-engines` | Print the resolved transcription engine per language and where it came from, then exit. Needs no video, so `input` may be omitted. | `False` |
 | `--no-engine-fallback` | Do not re-transcribe spans of 10 or more identical cues with the remaining engines in the language's list. By default, each looping span is retried in order until an engine returns cues without a 10-cue loop; the repaired span and repairing engine are logged. If none succeeds, the original cues stay and a warning is logged. | `False` (fallback on) |
 | `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](#check-your-subtitles). | `False` |
@@ -528,6 +528,88 @@ The missed-line numbers come from a comparison with the human-made subtitles in 
 | Translation | No (use `--translate-to`) | To English only (`--task translate`) |
 | Speed (speech-to-text step) | About 12 seconds for 40 minutes on an RTX 3090 | About 3 minutes for 47 minutes |
 | GPU memory | About 2-3 GB | About 3-4 GB for `large-v3` |
+
+---
+
+## Choose the engine per language
+
+No single engine is best in every language, and the engines fail differently per show ([see the table above](#results-from-real-shows)). An engines file records what works for your files: each language picks its own engine — Whisper for Spanish, Parakeet for Italian — with a per-language list of fallbacks for loops. The repository ships a commented example, `engines.example.yaml`, and this section explains it:
+
+```yaml
+# Transcription engines, picked by language. See the README section
+# "Choose the engine per language" for what each part does.
+#
+# Copy this file to ~/.config/video-subtitles/engines.yaml (or pass it with
+# --engines-file, or list it in $VIDEO_SUBTITLES_ENGINES) and adapt the table
+# to what works for your files. A .json file with the same keys works too.
+#
+# The keys:
+#   engines   the named engines you can use. type is "local" (faster-whisper in
+#             this process) or "api" (any OpenAI /v1/audio/transcriptions server).
+#   languages the table. Each language code maps to an ordered list of engine
+#             names: the first is used, the rest are fallbacks for looping spans.
+#   default   the list for languages with no entry and for an unknown language.
+
+engines:
+  whisper:
+    type: local          # faster-whisper in this process
+    model: large-v3
+  parakeet:
+    type: api            # any OpenAI-compatible speech-to-text server
+    url: http://localhost:8000/v1
+    model: parakeet-tdt
+    api_key_env: PARAKEET_API_KEY   # the NAME of an env var that holds the key; a key is never written in this file
+
+languages:
+  # The owner's table: Whisper works for Spanish, Parakeet for Italian
+  # (Whisper loops on Italian). First is used; the next ones are fallbacks.
+  es: [whisper, parakeet]
+  it: [parakeet, whisper]
+
+default: [whisper]
+```
+
+### The file and its precedence
+
+The engines table is `engines.yaml` or `engines.json` (the same schema). With no `--engines-file` you copy the example — or write your own file — to `~/.config/video-subtitles/engines.yaml`. It is found in this order:
+
+1. `--engines-file PATH`
+2. `$VIDEO_SUBTITLES_ENGINES`
+3. `~/.config/video-subtitles/engines.yaml|json`
+4. built-in defaults: one local Whisper engine for every language, so a user with no file sees no change.
+
+An explicit `--model` or `--api-url` on the command line always wins for that run, overriding the file. Direct `--task translate` ignores the file (Parakeet cannot translate; one log line says the file is ignored), while `--translate-to` is not affected and still uses it. Per video, the language is `--language` when given; otherwise, when the first `default` engine is local, one 30-second local Whisper probe on the extracted audio detects it (no full transcription, no network call). An unknown or unlisted language uses `default`, and the log says the source language is unknown.
+
+A file that cannot be read or does not validate stops the run with a plain message and exit code 2: an unknown engine name in `languages` or `default`, an unknown `type` (only `local` or `api`), a missing `url` on an `api` engine, an `api` engine whose `api_key_env` variable is not set, or two language keys that normalise to the same code (`Spanish` and `es`).
+
+### `--show-engines`
+
+`--show-engines` prints the resolved choice per language and where the config came from, then exits 0. It needs no video, so `input` may be omitted. With the example file (export the engine's key env var first, see below):
+
+```text
+$ python video_subtitles.py --show-engines --engines-file engines.example.yaml
+engines (engines.example.yaml)
+  es: whisper, parakeet
+  it: parakeet, whisper
+  default: whisper
+```
+
+With no file at all, `--show-engines` reports the built-in defaults instead.
+
+### Fallback on loops
+
+When transcription loops — 10 or more identical cues in a row — each looping span is re-transcribed as its own audio clip with the next engine in the language's list, in order, until one returns cues with no 10-cue loop; the version without the loop is kept. One INFO log line per repaired span names the file, the span's time range and the repairing engine, and the `stages['engine_fallback']` counter reports the span, attempt, repaired and unresolved counts. If every engine in the list still loops (or fails) on a span, the original cues stay and a warning names the span. `--no-engine-fallback` turns the fallback off; the existing 3-cue repetition warning is unchanged.
+
+### Keys: by env var only
+
+`api_key_env` names the environment variable that holds the API key — never the key itself, so a config file can be shared or committed. On load, any value that looks like a key is refused (exit code 2): a value starting `sk-` or `gsk_`, a 32-character-or-longer token, or a `url` with a user, password or query string. The named env var must be set before the engine is used (even for `--show-engines`), so with the example above:
+
+```bash
+export PARAKEET_API_KEY="<your key>"   # in your environment, never in the file
+python video_subtitles.py /path/to/italian_show/ --language it
+```
+
+Then `it` runs on Parakeet, and a span that loops on Parakeet falls back to Whisper.
 
 ---
 
