@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-04
+
 ### Added
 
 - Docs: `engines.example.yaml` ships at the repository root (epic 08 T4): a commented, full example of the per-language engine table (Spanish to Whisper, Italian to Parakeet, with each language's fallback list and the built-in default). The README gains a **Choose the engine per language** section that shows the file, its lookup precedence (`--engines-file`, `$VIDEO_SUBTITLES_ENGINES`, `~/.config/video-subtitles/engines.yaml\|json`, built-in defaults), the command-line override and `--task translate` exemption, language detection, `--show-engines` and its report, the loop fallback and `--no-engine-fallback`, and the keys-by-env-var-only rule. `test_docs_engines_example.py` loads the shipped example with the epic 08 loader and fails when the README example, or its `--show-engines` report, drifts from the file or the code.
@@ -118,6 +120,7 @@ First MVP release.
 - Progress bar for local transcription.
 - Unit test suite (94 tests, 97% line coverage) and an end-to-end verification script (`verify_video_subtitles.py`).
 
-[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/samestrin/video-subtitles/releases/tag/v0.1.0

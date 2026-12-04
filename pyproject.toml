@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-subtitles"
-version = "0.2.0"
+version = "0.3.0"
 description = "Extract audio from video files and generate accurate SRT/VTT subtitle files using local Whisper inference (faster-whisper)."
 readme = "README.md"
 license = "MIT"
