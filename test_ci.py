@@ -139,31 +139,30 @@ class TestCiWorkflow(unittest.TestCase):
             "no step installs ffmpeg",
         )
 
-    def test_installs_package_editable(self):
-        # `pip install -e .` or with extras, e.g. `pip install -e ".[service]"`.
-        editable = re.compile(r"pip install -e (\.|\"\.\[[a-z,]+\]\")(\s|$)")
+    def test_syncs_the_locked_environment(self):
+        # uv installs the project editable by default; --locked fails when uv.lock is stale.
         self.assertTrue(
-            any(editable.search(run) for run in run_texts(self.workflow)),
-            "no step runs `pip install -e .`",
+            any(re.search(r"\buv sync --locked\b", run) for run in run_texts(self.workflow)),
+            "no step runs `uv sync --locked`",
         )
 
     def test_installs_service_extra_and_covers_it(self):
         runs = run_texts(self.workflow)
-        self.assertTrue(any('pip install -e ".[service]"' in run for run in runs),
+        self.assertTrue(any("uv sync --locked" in run and "--extra service" in run for run in runs),
                         "CI must install the service extra so service/tests/ runs")
-        self.assertTrue(any("pytest" in run and "--cov=service" in run for run in runs),
+        self.assertTrue(any("uv run pytest" in run and "--cov=service" in run for run in runs),
                         "CI must measure coverage of service/")
 
     def test_pytest_with_coverage(self):
         self.assertTrue(
-            any("pytest" in run and "--cov" in run for run in run_texts(self.workflow)),
+            any("uv run pytest" in run and "--cov" in run for run in run_texts(self.workflow)),
             "no step runs pytest with coverage",
         )
 
     def test_ruff_check(self):
         self.assertTrue(
-            any("ruff check" in run for run in run_texts(self.workflow)),
-            "no step runs `ruff check`",
+            any("uv run ruff check" in run for run in run_texts(self.workflow)),
+            "no step runs `uv run ruff check`",
         )
 
     def test_comment_documents_self_skipping_tests(self):
@@ -189,11 +188,11 @@ class TestCiWorkflow(unittest.TestCase):
     def test_build_step_produces_sdist_and_wheel(self):
         runs = run_texts(self.workflow)
         self.assertTrue(
-            any("python -m build" in run for run in runs),
-            "no step runs `python -m build`",
+            any("uv build" in run for run in runs),
+            "no step runs `uv build`",
         )
         self.assertTrue(
-            any("python -m build" in run and ".tar.gz" in run and ".whl" in run for run in runs),
+            any("uv build" in run and ".tar.gz" in run and ".whl" in run for run in runs),
             "the build step does not verify both the sdist and the wheel exist",
         )
 
@@ -291,7 +290,7 @@ class TestReleaseWorkflow(unittest.TestCase):
         runs = "\n".join(step.get("run", "") for step in upload_job["steps"])
         self.assertIn("gh release", runs, "the write job must create the GitHub release")
         # The build happens in a different, read-only job.
-        self.assertNotIn("python -m build", runs)
+        self.assertNotIn("uv build", runs)
 
     def test_build_job_builds_sdist_and_wheel(self):
         runs = [
@@ -302,8 +301,8 @@ class TestReleaseWorkflow(unittest.TestCase):
             if "run" in step
         ]
         self.assertTrue(
-            any("python -m build" in run and "--sdist" not in run for run in runs),
-            "a read-only job must run `python -m build` (both sdist and wheel)",
+            any("uv build" in run and "--sdist" not in run and "--wheel" not in run for run in runs),
+            "a read-only job must run `uv build` (both sdist and wheel)",
         )
 
     def test_no_pypi_upload(self):
@@ -311,6 +310,7 @@ class TestReleaseWorkflow(unittest.TestCase):
             self.assertNotIn("pypi", step.get("uses", "").lower())
             run = step.get("run", "").lower()
             self.assertNotIn("twine", run)
+            self.assertNotIn("uv publish", run)
             self.assertNotIn("pypi", run)
 
     def test_every_action_is_pinned(self):

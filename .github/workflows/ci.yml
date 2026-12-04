@@ -14,6 +14,8 @@ permissions:
 #   container-embedding tests are not skipped.
 # - service/tests/ runs on both legs: the `service` extra installs FastAPI,
 #   and its size/duration tests need the ffmpeg and ffprobe installed below.
+# - uv installs everything from uv.lock (`uv sync --locked` fails if the lock
+#   is stale) and setup-uv puts the matrix Python on the runner.
 
 jobs:
   test:
@@ -27,21 +29,20 @@ jobs:
         python-version: ["3.9", "3.12"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.13.13"
           python-version: ${{ matrix.python-version }}
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install package and test dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[service]"
-          pip install pytest pytest-cov ruff pyyaml tomli build
+        # The project (editable), the service extra and the dev group, from uv.lock.
+        run: uv sync --locked --extra service
       - name: Ruff
-        run: ruff check .
+        run: uv run ruff check .
       - name: Tests with coverage
         # fail_under and precision come from [tool.coverage.report] in pyproject.toml.
-        run: pytest --cov=video_subtitles --cov=service --cov-report=term-missing
+        run: uv run pytest --cov=video_subtitles --cov=service --cov-report=term-missing
 
   web:
     # The web page's tests: Vitest for logic, Playwright on Chromium and Firefox
@@ -108,14 +109,13 @@ jobs:
     runs-on: [self-hosted, gauntlet]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: "0.13.13"
           python-version: "3.12"
       - name: Build sdist and wheel
         run: |
-          python -m pip install --upgrade pip
-          pip install build
-          python -m build
+          uv build
           ls -l dist
           # Both files must exist: ls exits non-zero if either glob misses.
           ls dist/*.tar.gz dist/*.whl

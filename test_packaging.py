@@ -1,9 +1,9 @@
 """
 test_packaging.py - Packaging tests for pyproject.toml (epic 01 T2).
 
-Run these after installing the project (`pip install .` or `pip install -e .`).
-The metadata tests read the installed distribution, so they check what pip
-actually resolved from pyproject.toml, not just the file text.
+Run these after installing the project (`uv sync`).
+The metadata tests read the installed distribution, so they check what the
+build backend actually produced from pyproject.toml, not just the file text.
 """
 
 import importlib.metadata
@@ -18,20 +18,22 @@ try:
     import tomllib
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
+try:
+    import tomli
+except ModuleNotFoundError:  # only the dev group installs it
+    tomli = None
 
 REPO_ROOT = Path(__file__).resolve().parent
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 DIST_NAME = "video-subtitles"
 
 
-def requirement_lines():
-    """Non-comment, non-empty lines of requirements.txt, in file order."""
-    lines = []
-    for line in (REPO_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            lines.append(line)
-    return lines
+def declared_dependencies():
+    """[project].dependencies from pyproject.toml, in file order."""
+    toml = tomllib or tomli
+    if toml is None:
+        raise AssertionError("tomli is missing on Python < 3.11; run `uv sync` first")
+    return toml.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["dependencies"]
 
 
 def installed_metadata():
@@ -40,12 +42,12 @@ def installed_metadata():
     except importlib.metadata.PackageNotFoundError:
         raise AssertionError(
             f"Distribution '{DIST_NAME}' is not installed. "
-            "Run `pip install .` (or `pip install -e .`) before these tests."
+            "Run `uv sync` before these tests."
         )
 
 
 class TestInstalledDistribution(unittest.TestCase):
-    """The package pip installs must carry the metadata the epic asks for."""
+    """The installed package must carry the metadata the epic asks for."""
 
     def test_version_is_0_3_0(self):
         self.assertEqual(installed_metadata()["Version"], "0.3.0")
@@ -59,15 +61,15 @@ class TestInstalledDistribution(unittest.TestCase):
         # the older table form lands in License. Either must say MIT.
         self.assertEqual(md.get("License-Expression") or md.get("License"), "MIT")
 
-    def test_dependencies_come_from_requirements_txt(self):
+    def test_dependencies_come_from_pyproject(self):
         requires = installed_metadata().get_all("Requires-Dist") or []
         # Optional extras (`service`) carry an `extra == ...` marker; the base
-        # install must still be exactly requirements.txt.
+        # install must still be exactly [project].dependencies.
         base = [r.strip() for r in requires if "extra ==" not in r]
         self.assertEqual(
             sorted(base),
-            sorted(requirement_lines()),
-            "Installed dependencies must be exactly requirements.txt, no second list",
+            sorted(declared_dependencies()),
+            "Installed dependencies must be exactly [project].dependencies, no second list",
         )
 
     def test_service_extra_declared(self):
@@ -98,7 +100,7 @@ class TestConsoleScript(unittest.TestCase):
             return str(candidate)
         found = shutil.which("video-subtitles")
         self.assertIsNotNone(
-            found, "video-subtitles script not found; pip install the project first"
+            found, "video-subtitles script not found; run `uv sync` first"
         )
         return found
 
@@ -182,7 +184,7 @@ class TestBuiltArtifactsCarryTheService(unittest.TestCase):
 
 @unittest.skipIf(tomllib is None, "tomllib needs Python 3.11+; metadata tests cover 3.9")
 class TestPyprojectShape(unittest.TestCase):
-    """pyproject.toml declares the single-module layout and dynamic deps."""
+    """pyproject.toml declares the single-module layout and static deps."""
 
     @classmethod
     def setUpClass(cls):
@@ -202,14 +204,13 @@ class TestPyprojectShape(unittest.TestCase):
             self.config["tool"]["setuptools"]["py-modules"], ["video_subtitles"]
         )
 
-    def test_dependencies_are_dynamic_from_requirements_file(self):
+    def test_dependencies_are_static(self):
+        # requirements.txt was folded in (EST-10761): no second dependency list.
         project = self.config["project"]
-        self.assertNotIn(
-            "dependencies", project, "no static dependencies list alongside the dynamic one"
-        )
-        self.assertIn("dependencies", project.get("dynamic", []))
-        dynamic = self.config["tool"]["setuptools"]["dynamic"]
-        self.assertEqual(dynamic["dependencies"], {"file": ["requirements.txt"]})
+        self.assertIn("dependencies", project)
+        self.assertNotIn("dependencies", project.get("dynamic", []))
+        self.assertNotIn("dynamic", self.config["tool"]["setuptools"])
+        self.assertFalse((REPO_ROOT / "requirements.txt").exists())
 
     def test_console_script_declared(self):
         self.assertEqual(

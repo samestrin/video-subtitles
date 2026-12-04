@@ -39,12 +39,10 @@ A standalone, production-ready Python CLI tool that extracts audio from video fi
 git clone https://github.com/samestrin/video-subtitles.git
 cd video-subtitles
 
-# Create virtual environment (Python 3.11 or 3.12 recommended)
-python3 -m venv .venv
+# Install the package and its locked dependencies into .venv
+# (needs uv: https://docs.astral.sh/uv/; Python 3.11 or 3.12 recommended)
+uv sync --python 3.12
 source .venv/bin/activate
-
-# Install the package and its dependencies
-pip install .
 
 # Optional: local settings (API key, test server URL)
 cp .env.example .env
@@ -91,8 +89,8 @@ The browser tests serve `web/` locally and answer `/v1/` requests from recorded 
 The repo also ships the HTTP service the web page uses: audio in, cues and SRT/VTT out for the original and a translated language. It stores nothing and takes the provider key or demo code from the request headers.
 
 ```bash
-pip install -e ".[service]"
-uvicorn service.main:app
+uv sync --extra service
+uv run uvicorn service.main:app
 ```
 
 `POST /v1/subtitles` is the route; `docs/api.md` has the headers, the multipart fields, the response fields and the error table, and it is checked against the service's OpenAPI document by the tests. Interactive docs are served at `/docs`.

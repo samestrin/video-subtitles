@@ -7,15 +7,21 @@ RUN npm ci
 
 FROM python:3.12-slim
 
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
+
 RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY requirements.txt pyproject.toml README.md LICENSE ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY video_subtitles.py ./
 COPY service ./service
-RUN pip install --no-cache-dir ".[service]"
+# The locked runtime and service dependencies only, installed (not editable) into
+# /app/.venv with the image's own Python.
+ENV UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
+RUN uv sync --locked --no-dev --no-editable --no-cache --extra service
+ENV PATH="/app/.venv/bin:$PATH"
 
 COPY web/index.html web/THIRD_PARTY.md ./web/
 COPY web/src ./web/src

@@ -32,7 +32,7 @@ try:
 except ImportError:
     print(
         "Error: 'faster-whisper' or 'ctranslate2' is not installed.\n"
-        "Please install requirements using: pip install -r requirements.txt",
+        "Install the project's dependencies with: uv sync",
         file=sys.stderr,
     )
     sys.exit(1)
@@ -1996,7 +1996,7 @@ def check_remote_api_health(api_url: str, timeout: float = 5.0, api_key: Optiona
     """Checks whether the remote faster-whisper server is reachable."""
     if httpx is None:
         raise RuntimeError(
-            "httpx is required for remote API calls. Install with: pip install httpx"
+            "httpx is required for remote API calls. Install the project's dependencies with: uv sync"
         )
     base_url = api_url.rstrip("/").removesuffix("/v1")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
@@ -2044,7 +2044,7 @@ def request_remote_inference(
     """
     if httpx is None:
         raise RuntimeError(
-            "httpx is required for remote API calls. Install with: pip install httpx"
+            "httpx is required for remote API calls. Install the project's dependencies with: uv sync"
         )
 
     v1_url = normalize_api_url(api_url)
@@ -3268,7 +3268,7 @@ def _extract_json_object(content: str) -> Any:
 def check_llm_api(llm_url: str, api_key: Optional[str] = None, timeout: float = 10.0) -> bool:
     """Checks that the OpenAI-compatible chat API answers on /v1/models."""
     if httpx is None:
-        raise RuntimeError("httpx is required for remote API calls. Install with: pip install httpx")
+        raise RuntimeError("httpx is required for remote API calls. Install the project's dependencies with: uv sync")
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
     try:
         resp = httpx.get(f"{normalize_api_url(llm_url)}/models", headers=headers, timeout=timeout)
@@ -3287,7 +3287,7 @@ def request_llm_json(
 ) -> Any:
     """Sends one chat completion request and returns the JSON object in the reply."""
     if httpx is None:
-        raise RuntimeError("httpx is required for remote API calls. Install with: pip install httpx")
+        raise RuntimeError("httpx is required for remote API calls. Install the project's dependencies with: uv sync")
     endpoint = f"{normalize_api_url(llm_url)}/chat/completions"
     body = {
         "model": model,

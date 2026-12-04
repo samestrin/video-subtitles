@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Install with uv instead of pip (EST-10761): `pyproject.toml` is the one dependency source (the `requirements.txt` pins moved into `[project].dependencies` unchanged, and the test tools into the `dev` dependency group), and `uv.lock` is committed. Set up with `uv sync` (`uv sync --extra service` for the API service). CI and the release build run through a pinned `astral-sh/setup-uv` with `uv sync --locked`, `uv run` and `uv build`; the release still attaches the same sdist and wheel. Both Dockerfiles copy uv from the pinned `ghcr.io/astral-sh/uv:0.13.13` image and install with `uv sync --locked --no-dev`; the Parakeet server gets its own `servers/parakeet/pyproject.toml` and `uv.lock`. `requirements.txt` is removed.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

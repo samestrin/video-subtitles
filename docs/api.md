@@ -1,6 +1,6 @@
 # Subtitle API
 
-The subtitle service (`service/`, install with `pip install -e ".[service]"`) is one
+The subtitle service (`service/`, install with `uv sync --extra service`) is one
 FastAPI app: audio in, cues plus SRT and VTT out, in the original language and in one
 translation when asked for. It stores nothing. Every upload lives in its own request
 temp dir, under `VIDEO_SUBTITLES_SERVICE_TMPDIR` when set, and that dir is removed in a

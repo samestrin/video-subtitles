@@ -4,12 +4,18 @@ RUN apt-get update -qq \
     && apt-get install -y -qq --no-install-recommends ffmpeg build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-# Plain Python base: pip installs one matching set of torch packages (with CUDA)
-# for NeMo. A PyTorch base image would leave its own torchvision/torchaudio behind
-# when NeMo upgrades torch, and the server would crash on import.
-RUN pip install --no-cache-dir "nemo_toolkit[asr]" fastapi "uvicorn[standard]" python-multipart
+COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/
 
+# Plain Python base: uv installs one matching set of torch packages (with CUDA)
+# for NeMo, as locked in uv.lock. A PyTorch base image would leave its own
+# torchvision/torchaudio behind when NeMo upgrades torch, and the server would
+# crash on import.
 WORKDIR /app
+COPY pyproject.toml uv.lock ./
+ENV UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
+RUN uv sync --locked --no-dev --no-cache
+ENV PATH="/app/.venv/bin:$PATH"
+
 COPY server.py .
 
 EXPOSE 8000

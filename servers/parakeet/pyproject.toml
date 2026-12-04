@@ -1,0 +1,14 @@
+[project]
+name = "parakeet-asr-server"
+version = "0.1.0"
+description = "Parakeet TDT behind the OpenAI speech-to-text API (server.py), for --api-url."
+# The image's interpreter (python:3.12-slim); one Python keeps the NeMo/torch lock to one set.
+requires-python = "==3.12.*"
+# Unpinned here as before; uv.lock holds the exact versions the image installs.
+dependencies = ["nemo_toolkit[asr]", "fastapi", "uvicorn[standard]", "python-multipart"]
+
+[tool.uv]
+# server.py is a script, not a package: install the dependencies only.
+package = false
+# The image is linux/amd64 with CUDA; lock for that platform only.
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
