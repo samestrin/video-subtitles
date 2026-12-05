@@ -25,6 +25,9 @@ RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 
 RUFF_SELECT = ["E4", "E7", "E9", "F"]  # owner decision 2026-11-24
 
+# Public repo (EST-10797): GitHub-hosted runners only, no self-hosted labels.
+HOSTED_RUNNER = "ubuntu-latest"
+
 # A third-party action pinned to a full commit SHA or a major version.
 PINNED_ACTION = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@(?:[0-9a-f]{40}|v\d+)$")
 FULL_SHA_ACTION = re.compile(r"^[\w.-]+/[\w.-]+(?:/[\w./-]+)?@[0-9a-f]{40}$")
@@ -46,6 +49,21 @@ def load_release_workflow():
     if not RELEASE_WORKFLOW.exists():
         raise AssertionError(".github/workflows/release.yml is missing")
     return yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def assert_hosted_runners(test, workflow):
+    """Every job runs on the GitHub-hosted runner, never on a self-hosted one."""
+    for name, job in workflow.get("jobs", {}).items():
+        test.assertEqual(job.get("runs-on"), HOSTED_RUNNER, f"job {name} must run on {HOSTED_RUNNER}")
+
+
+def assert_installs_parakeet_python(test, job):
+    """The test job installs Python 3.12: test_uv.py checks servers/parakeet's lock with it."""
+    runs = [step["run"] for step in job.get("steps", []) if "run" in step]
+    test.assertTrue(
+        any(re.search(r"\buv python install 3\.12\b", run) for run in runs),
+        "the test job must run `uv python install 3.12` (hosted runners have no system 3.12)",
+    )
 
 
 def workflow_triggers(workflow):
@@ -107,18 +125,30 @@ class TestCiWorkflow(unittest.TestCase):
         self.assertIn("3.9", versions)
         self.assertIn("3.12", versions)
 
-    def test_runner_is_pinned_not_latest(self):
-        # Real CI failure (run 45542250859, job test (3.9)): ubuntu-latest moved
-        # to Ubuntu 26.04 and setup-python has no Python 3.9 build for it:
-        # "The version '3.9' with architecture 'x64' was not found for Ubuntu 26.04."
-        # Pin the runner so a moving `latest` label cannot break the matrix. This repo is
-        # private, so every job runs on the the CI runner host self-hosted runner (Ubuntu 24.04),
-        # never on a GitHub-hosted label (owner rule, 2026-11-27).
-        for name, job in self.workflow["jobs"].items():
-            runs_on = job.get("runs-on", "")
-            self.assertNotIn("-latest", str(runs_on), f"job {name} uses a moving runner label")
-            self.assertEqual(runs_on, ["self-hosted", "gauntlet"],
-                             f"job {name} must run on the gauntlet self-hosted runner")
+    def test_every_job_runs_on_a_github_hosted_runner(self):
+        # The repo goes public (EST-10797): a fork's pull request must never run on a
+        # self-hosted runner, so every job uses the GitHub-hosted ubuntu-latest. The old
+        # Python 3.9 failure on a moving `latest` image (run 45542250859, from
+        # setup-python) does not apply: setup-uv installs the matrix Python itself.
+        assert_hosted_runners(self, self.workflow)
+
+    def test_check_rejects_a_self_hosted_runner(self):
+        # The labels every job used before EST-10797.
+        workflow = copy.deepcopy(self.workflow)
+        workflow["jobs"]["test"]["runs-on"] = ["self-hosted", "gauntlet"]
+        with self.assertRaises(AssertionError):
+            assert_hosted_runners(self, workflow)
+
+    def test_test_job_installs_python_3_12_for_the_parakeet_lock(self):
+        assert_installs_parakeet_python(self, self.workflow["jobs"]["test"])
+
+    def test_check_rejects_a_test_job_without_python_3_12(self):
+        # The test job of PR #57's first push: its 3.9 leg failed test_uv.py with
+        # "No interpreter found for Python ==3.12.*" (run 47456394412).
+        job = copy.deepcopy(self.workflow["jobs"]["test"])
+        job["steps"] = [s for s in job["steps"] if "uv python install" not in s.get("run", "")]
+        with self.assertRaises(AssertionError):
+            assert_installs_parakeet_python(self, job)
 
     def test_permissions_contents_read(self):
         self.assertEqual(self.workflow.get("permissions"), {"contents": "read"})
@@ -208,8 +238,8 @@ class TestWebJob(unittest.TestCase):
             raise AssertionError("ci.yml has no `web` job")
         cls.runs = [step["run"] for step in cls.job["steps"] if "run" in step]
 
-    def test_runs_on_gauntlet(self):
-        self.assertEqual(self.job["runs-on"], ["self-hosted", "gauntlet"])
+    def test_runs_on_a_github_hosted_runner(self):
+        self.assertEqual(self.job["runs-on"], HOSTED_RUNNER)
 
     def test_setup_node_pinned_to_a_sha_with_npm_cache(self):
         (node,) = [s for s in self.job["steps"] if s.get("uses", "").startswith("actions/setup-node@")]
@@ -323,10 +353,8 @@ class TestReleaseWorkflow(unittest.TestCase):
                 f"action {ref} is not pinned to a full commit SHA or major version",
             )
 
-    def test_runners_are_pinned_not_latest(self):
-        for name, job in self.workflow["jobs"].items():
-            self.assertEqual(job.get("runs-on", ""), ["self-hosted", "gauntlet"],
-                             f"job {name} must run on the gauntlet self-hosted runner")
+    def test_every_job_runs_on_a_github_hosted_runner(self):
+        assert_hosted_runners(self, self.workflow)
 
     def test_release_attaches_both_files(self):
         runs = "\n".join(run_texts(self.workflow))

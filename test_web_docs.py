@@ -1,4 +1,7 @@
-"""Regression checks for the user-facing web demo and hosting documentation."""
+"""Regression checks for the user-facing web demo and hosting documentation.
+
+Both moved from the README to docs/web-demo.md and docs/hosting.md (EST-10797).
+"""
 
 from pathlib import Path
 import unittest
@@ -11,20 +14,25 @@ PRIVACY = (
 )
 
 
-def web_demo_section(readme: str) -> str:
-    """Return the README's Web demo section, or an empty string if absent."""
-    heading = "## Web demo\n"
-    if heading not in readme:
-        return ""
-    return readme.split(heading, 1)[1].split("\n## ", 1)[0]
+WEB_DEMO_PAGE = REPO_ROOT / "docs" / "web-demo.md"
+HOSTING_PAGE = REPO_ROOT / "docs" / "hosting.md"
 
 
-def hosting_section(readme: str) -> str:
-    """Return the README's Hosting the demo section, or an empty string if absent."""
-    heading = "## Hosting the demo\n"
-    if heading not in readme:
+def page_body(page: str, heading: str) -> str:
+    """Return the page body under its title, or an empty string if it has another title."""
+    if not page.startswith(heading):
         return ""
-    return readme.split(heading, 1)[1].split("\n## ", 1)[0]
+    return page[len(heading):]
+
+
+def web_demo_section(page: str) -> str:
+    """Return the Web demo page body, or an empty string if it has another title."""
+    return page_body(page, "# Web demo\n")
+
+
+def hosting_section(page: str) -> str:
+    """Return the Hosting the demo page body, or an empty string if it has another title."""
+    return page_body(page, "# Hosting the demo\n")
 
 
 REQUIRED = {
@@ -55,9 +63,7 @@ HOSTING_REQUIRED = {
     "the used-up code wording": "This demo code is used up or expired",
 }
 
-KNOWN_GOOD_README = f"""# Project
-
-## Web demo
+KNOWN_GOOD_WEB_DEMO = f"""# Web demo
 
 {PRIVACY}
 
@@ -75,8 +81,8 @@ npx playwright install chromium firefox
 npm run test:unit
 npm run test:e2e
 ```
-
-## Hosting the demo
+"""
+KNOWN_GOOD_HOSTING = """# Hosting the demo
 
 Settings: MAX_CONCURRENT_JOBS, DEMO_GATEWAY_URL, VIDEO_SUBTITLES_SERVICE_TMPDIR.
 Over the cap the service answers 429 with a Retry-After. Caps: 25 MB,
@@ -99,19 +105,19 @@ KNOWN_GOOD_CHANGELOG = (
 )
 
 
-def check_web_docs(readme: str, changelog: str) -> list[str]:
+def check_web_docs(web_demo: str, hosting: str, changelog: str) -> list[str]:
     """Return missing or inaccurate required documentation (empty means OK)."""
-    problems = check_web_demo_docs(readme, changelog)
-    problems += check_hosting_docs(readme, changelog)
+    problems = check_web_demo_docs(web_demo, changelog)
+    problems += check_hosting_docs(hosting, changelog)
     return problems
 
 
-def check_web_demo_docs(readme: str, changelog: str) -> list[str]:
+def check_web_demo_docs(page: str, changelog: str) -> list[str]:
     """Return problems for the user-facing Web demo documentation."""
-    section = web_demo_section(readme)
+    section = web_demo_section(page)
     problems = []
     if not section:
-        return ["README.md has no Web demo section"]
+        return ["docs/web-demo.md is not the Web demo page"]
     for description, text in REQUIRED.items():
         if text not in section:
             problems.append(f"Web demo section is missing {description}")
@@ -120,11 +126,11 @@ def check_web_demo_docs(readme: str, changelog: str) -> list[str]:
     return problems
 
 
-def check_hosting_docs(readme: str, changelog: str) -> list[str]:
+def check_hosting_docs(page: str, changelog: str) -> list[str]:
     """Return problems for the Hosting the demo documentation."""
-    section = hosting_section(readme)
+    section = hosting_section(page)
     if not section:
-        return ["README.md has no Hosting the demo section"]
+        return ["docs/hosting.md is not the Hosting the demo page"]
     problems = []
     for description, text in HOSTING_REQUIRED.items():
         if text not in section:
@@ -138,7 +144,8 @@ class TestWebDocs(unittest.TestCase):
     def test_real_documents_cover_the_web_demo(self):
         self.assertEqual(
             check_web_docs(
-                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                WEB_DEMO_PAGE.read_text(encoding="utf-8"),
+                HOSTING_PAGE.read_text(encoding="utf-8"),
                 (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
             ),
             [],
@@ -146,10 +153,10 @@ class TestWebDocs(unittest.TestCase):
 
     def test_known_good_documents_pass(self):
         self.assertEqual(
-            check_web_docs(KNOWN_GOOD_README, KNOWN_GOOD_CHANGELOG), []
+            check_web_docs(KNOWN_GOOD_WEB_DEMO, KNOWN_GOOD_HOSTING, KNOWN_GOOD_CHANGELOG), []
         )
 
-    def test_original_readme_without_web_demo_section_fails(self):
+    def test_original_readme_in_place_of_the_pages_fails(self):
         # The real pre-change README had neither a Web demo nor a Hosting heading.
         original_readme = (
             "# Video Subtitles Generator (`video_subtitles.py`)\n\n"
@@ -157,45 +164,42 @@ class TestWebDocs(unittest.TestCase):
             "## Features\n"
         )
         self.assertEqual(
-            check_web_docs(original_readme, KNOWN_GOOD_CHANGELOG),
+            check_web_docs(original_readme, original_readme, KNOWN_GOOD_CHANGELOG),
             [
-                "README.md has no Web demo section",
-                "README.md has no Hosting the demo section",
+                "docs/web-demo.md is not the Web demo page",
+                "docs/hosting.md is not the Hosting the demo page",
             ],
         )
 
-    def test_known_good_readme_without_hosting_section_fails(self):
+    def test_hosting_content_as_a_readme_section_fails(self):
+        # The pre-move layout: the hosting text under a level-2 heading of a bigger file.
+        readme_layout = "# Project\n\n" + KNOWN_GOOD_HOSTING.replace("# Hosting", "## Hosting", 1)
         self.assertEqual(
-            check_web_docs(
-                KNOWN_GOOD_README.split("\n## Hosting the demo\n", 1)[0] + "\n",
-                KNOWN_GOOD_CHANGELOG,
-            ),
-            ["README.md has no Hosting the demo section"],
+            check_web_docs(KNOWN_GOOD_WEB_DEMO, readme_layout, KNOWN_GOOD_CHANGELOG),
+            ["docs/hosting.md is not the Hosting the demo page"],
         )
 
     def test_each_required_documentation_item_is_checked(self):
         for description, text in REQUIRED.items():
             with self.subTest(item=description):
-                bad_readme = KNOWN_GOOD_README.replace(text, "", 1)
+                bad_page = KNOWN_GOOD_WEB_DEMO.replace(text, "", 1)
                 self.assertIn(
                     f"Web demo section is missing {description}",
-                    check_web_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
+                    check_web_docs(bad_page, KNOWN_GOOD_HOSTING, KNOWN_GOOD_CHANGELOG),
                 )
 
     def test_each_required_hosting_item_is_checked(self):
         for description, text in HOSTING_REQUIRED.items():
             with self.subTest(item=description):
-                # Remove every occurrence: shared tokens (the duration caps)
-                # also appear in the Web demo section, earlier in the file.
-                bad_readme = KNOWN_GOOD_README.replace(text, "")
+                bad_page = KNOWN_GOOD_HOSTING.replace(text, "")
                 self.assertIn(
                     f"Hosting the demo section is missing {description}",
-                    check_web_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
+                    check_web_docs(KNOWN_GOOD_WEB_DEMO, bad_page, KNOWN_GOOD_CHANGELOG),
                 )
 
     def test_missing_changelog_entry_fails(self):
         self.assertEqual(
-            check_web_docs(KNOWN_GOOD_README, "# Changelog\n\n## Unreleased\n"),
+            check_web_docs(KNOWN_GOOD_WEB_DEMO, KNOWN_GOOD_HOSTING, "# Changelog\n\n## Unreleased\n"),
             [
                 "CHANGELOG.md does not record the README Web demo documentation",
                 "CHANGELOG.md does not record the README Hosting the demo documentation",

@@ -2,7 +2,7 @@
 
 `video_subtitles.py PATH --check` reads finished subtitle files and reports problems. It writes
 nothing, calls no model and makes no network request. This page documents the report layout, the
-`--json` schema and the exit codes. The README's "Check your subtitles" section explains the
+`--json` schema and the exit codes. [Check your subtitles](check.md) explains the
 checks themselves and the try-again loop.
 
 ## Text report

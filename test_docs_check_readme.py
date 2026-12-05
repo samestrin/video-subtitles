@@ -1,8 +1,9 @@
 """Regression checks for the "Check your subtitles" documentation (epic 07 T6, EST-9481).
 
-The example reports in the README are the real output of `--check` on committed fixtures, so
+The page moved from the README to docs/check.md, and the CLI usage block to docs/usage.md
+(EST-10797). The example reports on the page are the real output of `--check` on committed fixtures, so
 this test runs each documented command and compares its output byte for byte. The list of
-checks the README must explain is read from the engine's own settings table, so a finding type
+checks the page must explain is read from the engine's own settings table, so a finding type
 added without documentation fails here. The CLI usage block must list the same options as the
 parser's help.
 """
@@ -20,10 +21,12 @@ from test_subtitle_check import no_network
 
 
 REPO_ROOT = Path(__file__).resolve().parent
-SECTION_HEADING = "\n## Check your subtitles\n"
-CLI_USAGE_HEADING = "\n## CLI Usage\n"
+CHECK_PAGE = REPO_ROOT / "docs" / "check.md"
+USAGE_PAGE = REPO_ROOT / "docs" / "usage.md"
+PAGE_HEADING = "# Check your subtitles\n"
+CLI_USAGE_HEADING = "\n## CLI usage\n"
 
-# The commands whose real reports the README shows. They run on committed fixtures, from the
+# The commands whose real reports the page shows. They run on committed fixtures, from the
 # repository root, with no model and no network call.
 EXAMPLE_COMMANDS = (
     "python video_subtitles.py fixtures/check/loop.srt --check --language en",
@@ -44,11 +47,11 @@ LOOP_STEPS = {
 }
 
 
-def check_section(readme: str) -> str:
-    """Return the README's Check your subtitles section, or an empty string if absent."""
-    if SECTION_HEADING not in readme:
+def check_section(page: str) -> str:
+    """Return the Check your subtitles page body, or an empty string if it has another title."""
+    if not page.startswith(PAGE_HEADING):
         return ""
-    return readme.split(SECTION_HEADING, 1)[1].split("\n## ", 1)[0]
+    return page[len(PAGE_HEADING):]
 
 
 def fenced_blocks(text: str) -> list:
@@ -98,7 +101,7 @@ def finding_checks() -> list:
 
 
 def required_items() -> dict:
-    """The README items that must be there, each with the text that has to appear."""
+    """The page items that must be there, each with the text that has to appear."""
     items = {
         "what --check promises": (
             "calls no speech-to-text or translation model, makes no network request and "
@@ -109,10 +112,10 @@ def required_items() -> dict:
         "the runnable suggestion label": "`try:` is a command you can run as printed",
         "the template suggestion label": "`try (template):`",
         "the video placeholder": "a quoted, labelled placeholder (here `'<your-video-file>'`",
-        "the try-again loop heading": "### The try-again loop",
+        "the try-again loop heading": "## The try-again loop",
         "the --overwrite rule": "always carries `--overwrite`",
         "the --json report": "`--json` prints the same report as one JSON object",
-        "the report documentation link": "docs/check-report.md",
+        "the report documentation link": "(check-report.md)",
     }
     items.update(EXIT_CODES)
     items.update(LOOP_STEPS)
@@ -128,7 +131,7 @@ def check_documented_examples(section: str) -> list:
     commands = [command for command, _ in examples]
     for command in EXAMPLE_COMMANDS:
         if command not in commands:
-            problems.append(f"the README does not show the report of '{command}'")
+            problems.append(f"docs/check.md does not show the report of '{command}'")
     for command, expected in examples:
         try:
             code, actual = run_command(command)
@@ -137,17 +140,17 @@ def check_documented_examples(section: str) -> list:
             continue
         if actual != expected:
             problems.append(
-                f"the README report for '{command}' is not what --check prints "
+                f"the docs/check.md report for '{command}' is not what --check prints "
                 f"(exit code {code})"
             )
     return problems
 
 
-def check_check_docs(readme: str, changelog: str) -> list:
+def check_check_docs(page: str, changelog: str) -> list:
     """Return missing or inaccurate documentation (an empty list means OK)."""
-    section = check_section(readme)
+    section = check_section(page)
     if not section:
-        return ["README.md has no Check your subtitles section"]
+        return ["docs/check.md is not the Check your subtitles page"]
     problems = [
         f"Check your subtitles section is missing {description}"
         for description, text in required_items().items()
@@ -161,15 +164,15 @@ def check_check_docs(readme: str, changelog: str) -> list:
     return problems
 
 
-def known_good_readme() -> str:
-    """A small README that documents every required item and shows the real reports."""
+def known_good_page() -> str:
+    """A small page that documents every required item and shows the real reports."""
     examples = "".join(
         f"```bash\n{command}\n```\n\n```text\n{run_command(command)[1]}```\n\n"
         for command in EXAMPLE_COMMANDS
     )
     return (
-        "# Project\n\n"
-        "## Check your subtitles\n\n"
+        PAGE_HEADING
+        + "\n"
         + "\n\n".join(required_items().values())
         + "\n\n"
         + examples
@@ -184,7 +187,7 @@ KNOWN_GOOD_CHANGELOG = (
 
 
 def cli_usage_block(readme: str) -> str:
-    """The CLI usage code block, or an empty string when the README has none."""
+    """The CLI usage code block, or an empty string when the page has none."""
     if CLI_USAGE_HEADING not in readme:
         return ""
     after = readme.split(CLI_USAGE_HEADING, 1)[1]
@@ -198,20 +201,20 @@ def normalized_usage(text: str) -> str:
 
 
 def check_cli_usage(readme: str) -> list:
-    """Return problems with the README's CLI usage block and option table (empty means OK)."""
+    """Return problems with the CLI usage block and option table (empty means OK)."""
     problems = []
     block = cli_usage_block(readme)
     if not block:
-        return ["README.md has no CLI usage block"]
+        return ["docs/usage.md has no CLI usage block"]
     if normalized_usage(block) != normalized_usage(video_subtitles.build_parser().format_usage()):
-        problems.append("the README CLI usage block does not match the parser's usage")
+        problems.append("the docs/usage.md CLI usage block does not match the parser's usage")
     for flag in ("--check", "--against TRANSLATED", "--json"):
         if flag not in block:
-            problems.append(f"the README CLI usage block is missing {flag}")
+            problems.append(f"the docs/usage.md CLI usage block is missing {flag}")
     options = readme.split("\n### Options\n", 1)[-1].split("\n## ", 1)[0]
     for flag in ("`--check`", "`--against`", "`--json`"):
         if flag not in options:
-            problems.append(f"the README Options table is missing {flag}")
+            problems.append(f"the docs/usage.md Options table is missing {flag}")
     return problems
 
 
@@ -219,16 +222,16 @@ class TestCheckDocs(unittest.TestCase):
     def test_real_documents_cover_the_check(self):
         self.assertEqual(
             check_check_docs(
-                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                CHECK_PAGE.read_text(encoding="utf-8"),
                 (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
             ),
             [],
         )
 
     def test_known_good_documents_pass(self):
-        self.assertEqual(check_check_docs(known_good_readme(), KNOWN_GOOD_CHANGELOG), [])
+        self.assertEqual(check_check_docs(known_good_page(), KNOWN_GOOD_CHANGELOG), [])
 
-    def test_readme_without_the_section_fails(self):
+    def test_a_page_with_another_title_fails(self):
         # The real pre-change README had no Check your subtitles heading anywhere.
         original_readme = (
             "# Video Subtitles Generator (`video_subtitles.py`)\n\n"
@@ -239,13 +242,13 @@ class TestCheckDocs(unittest.TestCase):
         )
         self.assertEqual(
             check_check_docs(original_readme, KNOWN_GOOD_CHANGELOG),
-            ["README.md has no Check your subtitles section"],
+            ["docs/check.md is not the Check your subtitles page"],
         )
 
     def test_each_required_documentation_item_is_checked(self):
         for description, text in required_items().items():
             with self.subTest(item=description):
-                bad_readme = known_good_readme().replace(text, "", 1)
+                bad_readme = known_good_page().replace(text, "", 1)
                 self.assertIn(
                     f"Check your subtitles section is missing {description}",
                     check_check_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
@@ -254,7 +257,7 @@ class TestCheckDocs(unittest.TestCase):
     def test_every_finding_type_is_explained(self):
         # The engine's settings table has one entry per finding type the engine can emit.
         self.assertIn("repeated_cues", finding_checks())
-        bad_readme = known_good_readme().replace("`language_drift`", "", 1)
+        bad_readme = known_good_page().replace("`language_drift`", "", 1)
         self.assertIn(
             "Check your subtitles section is missing the `language_drift` check",
             check_check_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
@@ -270,25 +273,25 @@ class TestCheckDocs(unittest.TestCase):
             "cues 3-14 repeat the same line",
         )
         self.assertNotEqual(wrong_output, real_output)
-        bad_readme = known_good_readme().replace(real_output, wrong_output, 1)
+        bad_readme = known_good_page().replace(real_output, wrong_output, 1)
         self.assertIn(
-            f"the README report for '{command}' is not what --check prints (exit code 1)",
+            f"the docs/check.md report for '{command}' is not what --check prints (exit code 1)",
             check_check_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
         )
 
     def test_a_missing_example_report_fails(self):
         command = EXAMPLE_COMMANDS[0]
         example = f"```bash\n{command}\n```\n\n```text\n{run_command(command)[1]}```\n\n"
-        good_readme = known_good_readme()
+        good_readme = known_good_page()
         self.assertIn(example, good_readme)
         problems = check_check_docs(
             good_readme.replace(example, "", 1), KNOWN_GOOD_CHANGELOG
         )
-        self.assertIn(f"the README does not show the report of '{command}'", problems)
+        self.assertIn(f"docs/check.md does not show the report of '{command}'", problems)
 
     def test_missing_changelog_entry_fails(self):
         self.assertEqual(
-            check_check_docs(known_good_readme(), "# Changelog\n\n## [Unreleased]\n"),
+            check_check_docs(known_good_page(), "# Changelog\n\n## [Unreleased]\n"),
             ["CHANGELOG.md does not record the README Check your subtitles documentation"],
         )
 
@@ -296,25 +299,25 @@ class TestCheckDocs(unittest.TestCase):
 class TestCliUsageDocs(unittest.TestCase):
     def test_real_readme_usage_matches_the_parser(self):
         self.assertEqual(
-            check_cli_usage((REPO_ROOT / "README.md").read_text(encoding="utf-8")), []
+            check_cli_usage(USAGE_PAGE.read_text(encoding="utf-8")), []
         )
 
     def test_usage_block_without_the_check_flags_fails(self):
         # The real pre-change README usage block listed neither --check, --against nor --json.
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+        readme = USAGE_PAGE.read_text(encoding="utf-8")
         block = cli_usage_block(readme)
         old_block = block.replace(" [--check] [--against TRANSLATED] [--json]", "")
         self.assertNotEqual(old_block, block)
         bad_readme = readme.replace(block, old_block, 1)
         problems = check_cli_usage(bad_readme)
-        self.assertIn("the README CLI usage block does not match the parser's usage", problems)
-        self.assertIn("the README CLI usage block is missing --check", problems)
-        self.assertIn("the README CLI usage block is missing --json", problems)
+        self.assertIn("the docs/usage.md CLI usage block does not match the parser's usage", problems)
+        self.assertIn("the docs/usage.md CLI usage block is missing --check", problems)
+        self.assertIn("the docs/usage.md CLI usage block is missing --json", problems)
 
     def test_known_good_usage_block_passes(self):
         usage = video_subtitles.build_parser().format_usage()
         readme = (
-            "# Project\n\n## CLI Usage\n\n```text\n"
+            "# Project\n\n## CLI usage\n\n```text\n"
             + usage
             + "```\n\n### Options\n\n| `--check` | `--against` | `--json` |\n\n## Next\n"
         )

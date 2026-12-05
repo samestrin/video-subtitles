@@ -1,6 +1,7 @@
 """Regression checks for the "Existing subtitles" documentation (EST-9218).
 
-The refusal lines in the README must match what the code prints byte for byte, so this
+The refusal lines in docs/existing-subtitles.md (moved from the README, EST-10797) must match
+what the code prints byte for byte, so this
 test builds the expected lines with the real message functions instead of repeating them.
 """
 
@@ -11,10 +12,11 @@ import video_subtitles
 
 
 REPO_ROOT = Path(__file__).resolve().parent
-SECTION_HEADING = "## Existing subtitles\n"
+PAGE = REPO_ROOT / "docs" / "existing-subtitles.md"
+PAGE_HEADING = "# Existing subtitles\n"
 
 # The summary line main() prints at the end of a batch run, for the two refused videos in
-# the README example. The prefix is checked against the module too, so the docs cannot
+# the page's example. The prefix is checked against the module too, so the docs cannot
 # drift from the code alone.
 BATCH_SUMMARY = "Refused 2 video(s) with existing subtitles (use --overwrite to recreate):"
 BATCH_SUMMARY_SOURCE = "video(s) with existing subtitles (use --overwrite to recreate):"
@@ -32,17 +34,17 @@ KNOWN_GOOD_CHANGELOG = (
 
 
 def existing_subtitles_message() -> str:
-    """The exact refusal line for an existing sidecar file, as the README example shows it."""
+    """The exact refusal line for an existing sidecar file, as the page's example shows it."""
     return video_subtitles.existing_subtitles_message("en", Path("video.en.srt"))
 
 
 def embedded_track_message() -> str:
-    """The exact refusal line for an embedded track, as the README example shows it."""
+    """The exact refusal line for an embedded track, as the page's example shows it."""
     return video_subtitles.embedded_track_message("en", 2, Path("video.mkv"))
 
 
 def required_items() -> dict:
-    """The README items that must be there, each with the text that has to appear."""
+    """The page items that must be there, each with the text that has to appear."""
     return {
         "the refusal message for an existing subtitle file": existing_subtitles_message(),
         "the refusal message for an embedded track": embedded_track_message(),
@@ -53,18 +55,18 @@ def required_items() -> dict:
     }
 
 
-def existing_subtitles_section(readme: str) -> str:
-    """Return the README's Existing subtitles section, or an empty string if absent."""
-    if SECTION_HEADING not in readme:
+def existing_subtitles_section(page: str) -> str:
+    """Return the Existing subtitles page body, or an empty string if it has another title."""
+    if not page.startswith(PAGE_HEADING):
         return ""
-    return readme.split(SECTION_HEADING, 1)[1].split("\n## ", 1)[0]
+    return page[len(PAGE_HEADING):]
 
 
-def check_existing_subtitles_docs(readme: str, changelog: str) -> list:
+def check_existing_subtitles_docs(page: str, changelog: str) -> list:
     """Return missing or inaccurate documentation (an empty list means OK)."""
-    section = existing_subtitles_section(readme)
+    section = existing_subtitles_section(page)
     if not section:
-        return ["README.md has no Existing subtitles section"]
+        return ["docs/existing-subtitles.md is not the Existing subtitles page"]
     problems = [
         f"Existing subtitles section is missing {description}"
         for description, text in required_items().items()
@@ -94,11 +96,10 @@ def check_overwrite_help(help_text: str) -> list:
     ]
 
 
-def known_good_readme() -> str:
-    """A small README that documents every required item."""
+def known_good_page() -> str:
+    """A small page that documents every required item."""
     return (
-        "# Project\n\n"
-        f"{SECTION_HEADING}\n"
+        f"{PAGE_HEADING}\n"
         "A video is refused when a subtitle file already exists:\n\n"
         "```text\n"
         f"{existing_subtitles_message()}\n"
@@ -121,7 +122,7 @@ class TestExistingSubtitlesDocs(unittest.TestCase):
     def test_real_documents_cover_existing_subtitles(self):
         self.assertEqual(
             check_existing_subtitles_docs(
-                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                PAGE.read_text(encoding="utf-8"),
                 (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
             ),
             [],
@@ -129,10 +130,10 @@ class TestExistingSubtitlesDocs(unittest.TestCase):
 
     def test_known_good_documents_pass(self):
         self.assertEqual(
-            check_existing_subtitles_docs(known_good_readme(), KNOWN_GOOD_CHANGELOG), []
+            check_existing_subtitles_docs(known_good_page(), KNOWN_GOOD_CHANGELOG), []
         )
 
-    def test_readme_without_the_section_fails(self):
+    def test_a_page_with_another_title_fails(self):
         # The real pre-change README had Examples flowing straight into the next top-level
         # section, with no Existing subtitles heading anywhere.
         original_readme = (
@@ -144,13 +145,13 @@ class TestExistingSubtitlesDocs(unittest.TestCase):
         )
         self.assertEqual(
             check_existing_subtitles_docs(original_readme, KNOWN_GOOD_CHANGELOG),
-            ["README.md has no Existing subtitles section"],
+            ["docs/existing-subtitles.md is not the Existing subtitles page"],
         )
 
     def test_each_required_documentation_item_is_checked(self):
         for description, text in required_items().items():
             with self.subTest(item=description):
-                bad_readme = known_good_readme().replace(text, "", 1)
+                bad_readme = known_good_page().replace(text, "", 1)
                 self.assertIn(
                     f"Existing subtitles section is missing {description}",
                     check_existing_subtitles_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
@@ -164,7 +165,7 @@ class TestExistingSubtitlesDocs(unittest.TestCase):
             "- use --overwrite to recreate subtitles in en"
         )
         self.assertNotEqual(wrong_message, existing_subtitles_message())
-        bad_readme = known_good_readme().replace(existing_subtitles_message(), wrong_message)
+        bad_readme = known_good_page().replace(existing_subtitles_message(), wrong_message)
         self.assertIn(
             "Existing subtitles section is missing the refusal message for an existing subtitle file",
             check_existing_subtitles_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
@@ -175,12 +176,12 @@ class TestExistingSubtitlesDocs(unittest.TestCase):
         self.assertIn(BATCH_SUMMARY_SOURCE, source)
         self.assertIn(
             BATCH_SUMMARY,
-            (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+            PAGE.read_text(encoding="utf-8"),
         )
 
     def test_missing_changelog_entry_fails(self):
         self.assertEqual(
-            check_existing_subtitles_docs(known_good_readme(), "# Changelog\n\n## [Unreleased]\n"),
+            check_existing_subtitles_docs(known_good_page(), "# Changelog\n\n## [Unreleased]\n"),
             ["CHANGELOG.md does not record the README Existing subtitles documentation"],
         )
 

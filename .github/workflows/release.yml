@@ -14,9 +14,9 @@ permissions:
 
 jobs:
   build:
-    # Pinned, not ubuntu-latest: a moving `latest` label broke the CI
-    # matrix before (see the comment in ci.yml).
-    runs-on: [self-hosted, gauntlet]
+    # GitHub-hosted runners only, like ci.yml: no job of a public repo runs
+    # on a self-hosted machine.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -35,7 +35,7 @@ jobs:
 
   release:
     needs: build
-    runs-on: [self-hosted, gauntlet]
+    runs-on: ubuntu-latest
     # The only job that may write: it creates the GitHub release.
     permissions:
       contents: write
@@ -54,7 +54,7 @@ jobs:
 
   publish-image:
     name: Publish GHCR image
-    runs-on: [self-hosted, gauntlet]
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write

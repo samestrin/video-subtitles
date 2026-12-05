@@ -1,9 +1,9 @@
 """Regression checks for the per-language engine documentation (epic 08 T4, EST-9804).
 
 `engines.example.yaml` must load and validate with the real epic 08 loader, resolving the
-owner's table (es -> whisper, it -> parakeet). The README's "Choose the engine per
-language" section shows the file itself, so the README example must match it byte for
-byte, and its `--show-engines` example must be what `describe_engines` prints — the
+owner's table (es -> whisper, it -> parakeet). The "Choose the engine per language" page,
+docs/engines.md (moved from the README, EST-10797), shows the file itself, so its example
+must match it byte for byte, and its `--show-engines` example must be what `describe_engines` prints — the
 documentation cannot drift from the file or the code in either direction.
 """
 
@@ -18,7 +18,8 @@ from video_subtitles import EnginesError, describe_engines, load_engines_file
 
 REPO_ROOT = Path(__file__).resolve().parent
 EXAMPLE_PATH = REPO_ROOT / "engines.example.yaml"
-SECTION_HEADING = "## Choose the engine per language\n"
+ENGINES_PAGE = REPO_ROOT / "docs" / "engines.md"
+PAGE_HEADING = "# Choose the engine per language\n"
 SHOW_ENGINES_COMMAND = "python video_subtitles.py --show-engines --engines-file engines.example.yaml"
 
 # The owner's table from the epic 08 plan: Whisper for Spanish, Parakeet for Italian.
@@ -44,11 +45,11 @@ def show_engines_report(config):
     return describe_engines(dataclasses.replace(config, source="engines.example.yaml"))
 
 
-def engines_section(readme: str) -> str:
-    """Return the README's Choose the engine per language section, or "" when absent."""
-    if SECTION_HEADING not in readme:
+def engines_section(page: str) -> str:
+    """Return the Choose the engine per language page body, or "" when it has another title."""
+    if not page.startswith(PAGE_HEADING):
         return ""
-    return readme.split(SECTION_HEADING, 1)[1].split("\n## ", 1)[0]
+    return page[len(PAGE_HEADING):]
 
 
 def fenced_blocks(section: str) -> list:
@@ -70,7 +71,7 @@ def show_engines_block(section: str) -> str:
 
 
 def required_items() -> dict:
-    """The README items that must be there, each with the text that has to appear."""
+    """The page items that must be there, each with the text that has to appear."""
     return {
         "the owner's table": "Whisper for Spanish, Parakeet for Italian",
         "the example file": "engines.example.yaml",
@@ -88,20 +89,20 @@ def required_items() -> dict:
     }
 
 
-def check_engines_docs(readme: str, changelog: str, example_text: str, report: str) -> list:
+def check_engines_docs(page: str, changelog: str, example_text: str, report: str) -> list:
     """Return missing or inaccurate documentation (an empty list means OK)."""
-    section = engines_section(readme)
+    section = engines_section(page)
     if not section:
-        return ["README.md has no Choose the engine per language section"]
+        return ["docs/engines.md is not the Choose the engine per language page"]
     problems = []
     block = example_yaml_block(section)
     if not block:
         problems.append("the section is missing its engines.example.yaml block")
     elif block != example_text:
-        problems.append("the README example does not match engines.example.yaml")
+        problems.append("the docs/engines.md example does not match engines.example.yaml")
     show_block = show_engines_block(section)
     if show_block.rstrip("\n") != "$ " + SHOW_ENGINES_COMMAND + "\n" + report:
-        problems.append("the README --show-engines report does not match the code's output")
+        problems.append("the docs/engines.md --show-engines report does not match the code's output")
     problems.extend(
         f"the section is missing {description}"
         for description, text in required_items().items()
@@ -114,12 +115,11 @@ def check_engines_docs(readme: str, changelog: str, example_text: str, report: s
     return problems
 
 
-def known_good_readme(example_text: str, report: str) -> str:
-    """A small README that documents every required item with the real file and report."""
+def known_good_page(example_text: str, report: str) -> str:
+    """A small page that documents every required item with the real file and report."""
     items = "\n".join(f"- {text}" for text in required_items().values())
     return (
-        "# Project\n\n"
-        + SECTION_HEADING
+        PAGE_HEADING
         + "The engines file:\n\n```yaml\n"
         + example_text
         + "```\n\n```text\n$ "
@@ -148,7 +148,7 @@ class TestExampleEnginesFile(unittest.TestCase):
 
     def test_example_needs_the_parakeet_api_key_env_var(self):
         # An api engine listed for a language is checked on load, so --show-engines (and any
-        # run) with the example file needs the key env var set — as the README says.
+        # run) with the example file needs the key env var set — as docs/engines.md says.
         with mock.patch.dict(os.environ):
             os.environ.pop("PARAKEET_API_KEY", None)
             with self.assertRaisesRegex(
@@ -167,7 +167,7 @@ class TestExampleEnginesFile(unittest.TestCase):
 
 
 class TestEnginesDocs(unittest.TestCase):
-    """The README section, the example file and the --show-engines output cannot drift."""
+    """The docs/engines.md page, the example file and the --show-engines output cannot drift."""
 
     @classmethod
     def setUpClass(cls):
@@ -177,7 +177,7 @@ class TestEnginesDocs(unittest.TestCase):
     def test_real_documents_cover_the_engines(self):
         self.assertEqual(
             check_engines_docs(
-                (REPO_ROOT / "README.md").read_text(encoding="utf-8"),
+                ENGINES_PAGE.read_text(encoding="utf-8"),
                 (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8"),
                 self.example_text,
                 self.report,
@@ -187,32 +187,32 @@ class TestEnginesDocs(unittest.TestCase):
 
     def test_known_good_documents_pass(self):
         self.assertEqual(
-            check_engines_docs(known_good_readme(self.example_text, self.report), KNOWN_GOOD_CHANGELOG, self.example_text, self.report),
+            check_engines_docs(known_good_page(self.example_text, self.report), KNOWN_GOOD_CHANGELOG, self.example_text, self.report),
             [],
         )
 
-    def test_readme_without_the_section_fails(self):
+    def test_a_page_with_another_title_fails(self):
         original_readme = "# Video Subtitles Generator\n\n## CLI Usage\n\n| `--engines-file` |\n\n---\n\n## Filling Gaps\n"
         self.assertEqual(
             check_engines_docs(original_readme, KNOWN_GOOD_CHANGELOG, self.example_text, self.report),
-            ["README.md has no Choose the engine per language section"],
+            ["docs/engines.md is not the Choose the engine per language page"],
         )
 
     def test_readme_example_that_differs_from_the_file_fails(self):
-        bad_readme = known_good_readme(
+        bad_readme = known_good_page(
             self.example_text.replace("parakeet-tdt", "parakeet-v2", 1), self.report
         )
         self.assertIn(
-            "the README example does not match engines.example.yaml",
+            "the docs/engines.md example does not match engines.example.yaml",
             check_engines_docs(bad_readme, KNOWN_GOOD_CHANGELOG, self.example_text, self.report),
         )
 
     def test_readme_show_engines_report_that_differs_from_the_code_fails(self):
         # A plausible hand-typed report: the language order flipped on one line.
         bad_report = self.report.replace("it: parakeet, whisper", "it: whisper, parakeet", 1)
-        bad_readme = known_good_readme(self.example_text, bad_report)
+        bad_readme = known_good_page(self.example_text, bad_report)
         self.assertIn(
-            "the README --show-engines report does not match the code's output",
+            "the docs/engines.md --show-engines report does not match the code's output",
             check_engines_docs(bad_readme, KNOWN_GOOD_CHANGELOG, self.example_text, self.report),
         )
         self.assertNotEqual(bad_report, self.report)
@@ -220,7 +220,7 @@ class TestEnginesDocs(unittest.TestCase):
     def test_each_required_documentation_item_is_checked(self):
         for description, text in required_items().items():
             with self.subTest(item=description):
-                bad_readme = known_good_readme(self.example_text, self.report).replace(text, "")
+                bad_readme = known_good_page(self.example_text, self.report).replace(text, "")
                 self.assertIn(
                     f"the section is missing {description}",
                     check_engines_docs(bad_readme, KNOWN_GOOD_CHANGELOG, self.example_text, self.report),
@@ -229,7 +229,7 @@ class TestEnginesDocs(unittest.TestCase):
     def test_missing_changelog_entry_fails(self):
         self.assertEqual(
             check_engines_docs(
-                known_good_readme(self.example_text, self.report),
+                known_good_page(self.example_text, self.report),
                 "# Changelog\n\n## [Unreleased]\n",
                 self.example_text,
                 self.report,

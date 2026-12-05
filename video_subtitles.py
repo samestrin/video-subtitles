@@ -4872,7 +4872,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Path to an engines YAML or JSON file that picks the transcription engine per language "
-             "(see README 'Choose the engine per language'). Looked up in order: this path, "
+             "(see docs/engines.md). Looked up in order: this path, "
              f"${ENGINES_CONFIG_ENV}, then ~/.config/video-subtitles/engines.yaml|json, then built-in defaults.",
     )
     parser.add_argument(

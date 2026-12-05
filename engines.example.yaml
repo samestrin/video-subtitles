@@ -1,5 +1,5 @@
-# Transcription engines, picked by language. See the README section
-# "Choose the engine per language" for what each part does.
+# Transcription engines, picked by language. See docs/engines.md
+# ("Choose the engine per language") for what each part does.
 #
 # Copy this file to ~/.config/video-subtitles/engines.yaml (or pass it with
 # --engines-file, or list it in $VIDEO_SUBTITLES_ENGINES) and adapt the table

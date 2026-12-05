@@ -19,10 +19,10 @@ permissions:
 
 jobs:
   test:
-    # Pinned, not ubuntu-latest: `latest` moved to Ubuntu 26.04, which has no
-    # Python 3.9 build in the setup-python manifest (CI run 45542250859 failed
-    # with "The version '3.9' ... was not found for Ubuntu 26.04").
-    runs-on: [self-hosted, gauntlet]
+    # GitHub-hosted runners only: in a public repo a fork's pull request must
+    # never run its code on a self-hosted machine. setup-uv installs the matrix
+    # Python from uv's own builds, so the moving `latest` image still has 3.9.
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +33,10 @@ jobs:
         with:
           version: "0.13.13"
           python-version: ${{ matrix.python-version }}
+      - name: Install Python 3.12 for the Parakeet lock check
+        # test_uv.py runs `uv lock --check` in servers/parakeet, which only accepts
+        # 3.12. The hosted image has no system 3.12, so the 3.9 leg needs it here.
+        run: uv python install 3.12
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install package and test dependencies
@@ -49,12 +53,7 @@ jobs:
     # against web/ served as static files, the service answered from
     # web/tests/fixtures/subtitles/ (service/tests/test_web_fixtures.py keeps
     # those in step with the API on the Python legs above).
-    runs-on: [self-hosted, gauntlet]
-    # One Playwright run at a time on gauntlet: its web server uses a fixed port (4173),
-    # so a push run and a pull_request run on the same host would collide.
-    concurrency:
-      group: video-subtitles-web-e2e
-      cancel-in-progress: false
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: web
@@ -75,7 +74,7 @@ jobs:
         run: npm run test:e2e
 
   image:
-    runs-on: [self-hosted, gauntlet]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build image
@@ -92,7 +91,7 @@ jobs:
           fi
 
   actionlint:
-    runs-on: [self-hosted, gauntlet]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: actionlint (pinned release, checksum-verified)
@@ -106,7 +105,7 @@ jobs:
           ./actionlint -color
 
   build:
-    runs-on: [self-hosted, gauntlet]
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

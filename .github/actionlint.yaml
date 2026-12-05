@@ -1,4 +1,0 @@
-# actionlint: the custom label of the the CI runner host self-hosted runners (private repos run CI there).
-self-hosted-runner:
-  labels:
-    - gauntlet
