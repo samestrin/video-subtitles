@@ -1,16 +1,18 @@
 # video-subtitles
 
-A Python command-line tool that extracts the audio from your videos and writes SRT and WebVTT subtitles with local Whisper (`faster-whisper`), a remote speech-to-text server, and an optional LLM translation pass.
+Subtitles for your videos, made on your own hardware. It picks the best speech-to-text engine for each language and switches when one fails. It also translates with drift checks, finds and repairs caption holes, checks subtitles you already have, and never overwrites them unless you ask.
 
 [![CI](https://github.com/samestrin/video-subtitles/actions/workflows/ci.yml/badge.svg)](https://github.com/samestrin/video-subtitles/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/samestrin/video-subtitles)](https://github.com/samestrin/video-subtitles/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ## Why
 
-- Your media stays on your hardware: transcription runs locally with [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper), or on a speech-to-text server you choose.
-- No single model works for every show, so you can pick the engine per language (Whisper, or the included Parakeet server) and fall back to another engine when one loops.
-- `--translate-to` translates the subtitle text with any OpenAI-compatible chat API, keeps the timecodes, and stops before translating a transcript that looped or drifted into another language.
-- `--check` reviews subtitles you already have for loops, caption holes, language drift and timing problems, with no model call and no network request, and prints the settings to try next.
-- A whole folder runs in one command, and subtitles you already have are never overwritten unless you pass `--overwrite`.
+You can't always find subtitles for the videos you'd like to watch.
+
+- **Privacy:** Your media stays on your hardware: transcription runs locally with [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper), or on a speech-to-text server you choose.
+- **LLM translation:** `--translate-to` translates the subtitle text with any OpenAI-compatible chat API, keeps the timecodes, and stops before translating a transcript that looped or drifted into another language.
+- **Model agnostic:** No single model works for every show, movie, or video, so you can pick the engine per language (Whisper, or the included Parakeet server) and fall back to another engine when one loops.
+- **Diagnostics:** `--check` reviews subtitles you already have for loops, caption holes, language drift and timing problems, with no model call and no network request, and prints the settings to try next.
+- **Batch subtitle generation:** A whole folder runs in one command, and subtitles you already have are never overwritten unless you pass `--overwrite`.
 
 ## Install
 
