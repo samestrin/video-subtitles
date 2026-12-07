@@ -26,9 +26,12 @@ REPO_ROOT = Path(__file__).resolve().parent
 DOCKERFILES = ("Dockerfile", "servers/parakeet/Dockerfile")
 WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/release.yml")
 
-# The pins requirements.txt carried before it was folded into pyproject.toml.
+# The pins requirements.txt carried before it was folded into pyproject.toml,
+# plus the av<19 pin from EST-11072 (faster-whisper 1.2.1 passes the
+# metadata_errors argument that PyAV 19 removed).
 RUNTIME_DEPENDENCIES = [
     "faster-whisper==1.2.1",
+    "av>=11,<19",
     "ctranslate2==4.8.2",
     "tqdm==4.70.1",
     "httpx>=0.27.0",
