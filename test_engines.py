@@ -985,6 +985,21 @@ class TestEngineFallback(unittest.TestCase):
         self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)
         self.assert_fallback_not_called(result, maker, slices)
 
+    def test_split_phrase_loop_is_warned_and_counted(self):
+        splits = [" ein kleiner Schuh, ein kleiner Schuh,", " kleiner Schuh,", " ein kleiner Schuh, ein"]
+        initial = [SimpleNamespace(start=0.0, end=2.0, text=" Wo ist mein Schuh?", words=None)] + [
+            SimpleNamespace(start=float(i + 2), end=float(i + 3), text=splits[i % 3], words=None)
+            for i in range(30)
+        ]
+        with self.assertLogs(video_subtitles.logger, level="WARNING") as logs:
+            result, maker, slices = self.run_build(initial)
+        output = "\n".join(logs.output)
+        self.assertIn("short phrase repeated across cues, worst is cues 2-31", output)
+        self.assertIn("--beam-size 1, --temperature 0.2", output)
+        self.assertEqual(result.stages["repetition_guard"]["runs"], 1)
+        self.assertEqual(result.stages["repetition_guard"]["longest"], 30)
+        self.assert_fallback_not_called(result, maker, slices)
+
     def test_build_cues_without_fallback_argument_behaves_as_before(self):
         result, maker, slices = self.run_build(self.repeated_segments(10))
         self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)

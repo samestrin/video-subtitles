@@ -26,6 +26,7 @@ from video_subtitles import (
     fill_transcript_gaps,
     find_transcript_gaps,
     detect_repeated_cue_runs,
+    detect_word_loops,
     trim_cues_to_speech,
     check_ffmpeg_installed,
     check_remote_api_health,
@@ -692,6 +693,63 @@ class TestFormattingEdgeCases(unittest.TestCase):
     def test_min_run_threshold_is_respected(self):
         cues = [SubtitleCue(1, 0.0, 1.0, ["same"]) for _ in range(4)]
         self.assertEqual(detect_repeated_cue_runs(cues, min_run=5), [])
+
+    @staticmethod
+    def split_phrase_loop():
+        """Synthetic: normal speech, then Whisper loops 'ein kleiner Schuh' split differently per cue (EST-11081)."""
+        speech = [
+            "Guten Morgen, wie war die Reise?",
+            "Lang, aber der Zug war pünktlich.",
+            "Hast du die Schuhe mitgebracht?",
+            "Nur einen, der andere ist verloren.",
+        ]
+        splits = [
+            "ein kleiner Schuh, ein kleiner Schuh,",
+            "kleiner Schuh,",
+            "ein kleiner Schuh, ein kleiner Schuh, ein",
+            "kleiner Schuh, ein kleiner Schuh.",
+            "Ein kleiner Schuh,",
+        ]
+        texts = speech + [splits[i % len(splits)] for i in range(62)]
+        return [SubtitleCue(i + 1, 2.0 * i, 2.0 * i + 1.5, [text]) for i, text in enumerate(texts)]
+
+    def test_split_phrase_loop_is_flagged(self):
+        cues = self.split_phrase_loop()
+        self.assertEqual(detect_repeated_cue_runs(cues), [])
+        loops = detect_word_loops(cues)
+        self.assertEqual(len(loops), 1)
+        start, end, phrase = loops[0]
+        self.assertEqual((start, end), (4, len(cues) - 1))
+        self.assertEqual(sorted(phrase.split()), ["ein", "kleiner", "schuh"])
+
+    def test_varied_speech_is_not_a_word_loop(self):
+        texts = [
+            "Where were you last night?", "At home, I swear.", "Nobody saw you at home.",
+            "I was alone, watching the game.", "Which game?", "The one with the late goal.",
+            "You hate football.", "People change.", "Not that much they don't.",
+            "Fine, I was out.", "Out where?", "Just out. Walking.",
+        ]
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
+        self.assertEqual(detect_word_loops(cues), [])
+
+    def test_short_refrain_is_not_a_word_loop(self):
+        texts = [
+            "Come on, come on,", "come on, come on!", "We're late.",
+            "Come on, come on.", "All right, I'm coming.", "Thank you, thank you, thank you.",
+        ]
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
+        self.assertEqual(detect_word_loops(cues), [])
+
+    def test_sung_chorus_is_not_a_word_loop(self):
+        cues = [
+            SubtitleCue(i + 1, float(i), i + 0.8, ["\u266a Hold on, hold me, hold on, hold me \u266a"])
+            for i in range(20)
+        ]
+        self.assertEqual(detect_word_loops(cues), [])
+
+    def test_one_word_said_over_and_over_is_not_a_word_loop(self):
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, ["Ha ha ha ha ha ha"]) for i in range(10)]
+        self.assertEqual(detect_word_loops(cues), [])
 
     def test_empty_inputs(self):
         self.assertEqual(chunk_words_into_cues([]), [])
