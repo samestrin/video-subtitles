@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Pin `av>=11,<19` in `pyproject.toml` and refresh `uv.lock` (EST-11072): faster-whisper 1.2.1 opens every local audio file with `av.open(..., metadata_errors="ignore")`, an argument PyAV 19 removed, so a fresh `uv sync` resolved av 19.0.2 on Python 3.12+ and every local transcription (any run without `--api-url`) failed with a `TypeError`. The lock now resolves av 15.1.0 (Python 3.9), 17.1.0 (3.10) and 18.1.1 (3.11+), and a new `test_decode_audio.py` decodes a PyAV-generated clip through `faster_whisper.decode_audio` so CI catches an av 19 reintroduction on the 3.12 leg.
 - The repetition guard now also warns about a Whisper loop whose phrase is split across cues in different ways (EST-11081), such as `ein kleiner Schuh,` / `kleiner Schuh, ein`: a 2-6 word phrase said 10 or more times in a row across 3 or more cues gets the same warning, `--beam-size 1 --temperature 0.2` hint and `stages['repetition_guard']` count as a run of identical cues; sung (♪) lyrics and short refrains are not flagged.
 
 ### Changed
@@ -16,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Docs: the README is rewritten to the README standard v2 (EST-10797): Why, Install (uv, the Docker image, from source), Quick start with a real `--check` report, a Usage table, Configuration and Output and exit code tables, How it works, Limits and a Documentation index. The long reference sections moved, unchanged in substance, to pages in `docs/`: `usage.md` (CLI usage, options, examples), `translation.md` (two-pass translation, language check), `hole-repair.md` (repairing caption holes, `--repair-only`, filling gaps), `existing-subtitles.md`, `check.md` (Check your subtitles), `choosing-a-setup.md` (results from real shows, how to choose, Parakeet or Whisper), `engines.md` (Choose the engine per language), `parakeet-server.md`, `web-demo.md` (Web demo), `hosting.md` (subtitle API service, one-container image, Hosting the demo) and `testing.md`. The doc-drift tests now read those pages, and the new `test_public_repo.py` fails on a broken README or docs link, a docs page the README does not link, or a private host name in a tracked file.
 - CI and the release workflow run on GitHub-hosted `ubuntu-latest` runners instead of self-hosted ones (EST-10797), so a fork's pull request never runs on a private machine once the repository is public. The web job's one-at-a-time concurrency group, needed only on the shared host, is removed, and so is `.github/actionlint.yaml`, which only declared the self-hosted label.
 - Docs: the README opens with a new tagline, and its Why section now starts with the reason the tool exists and labels each benefit (EST-11039).
+- Docs: the README opens with the video-subtitles logo (white in dark mode, black in light mode) and shows two demo frames with English subtitles made from the German audio of "Ada & Zangemann" by the FSFE, credited under the images (CC BY-SA 4.0); the images live in `docs/images/` (EST-11073).
 
 ## [0.3.0] - 2026-12-04
 
