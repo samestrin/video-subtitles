@@ -3,7 +3,9 @@ test_ci.py - CI workflow and lint/coverage configuration tests (epic 01 T3).
 
 Reads pyproject.toml (coverage fail_under, ruff select) and
 .github/workflows/ci.yml (triggers, matrix, permissions, pinned actions,
-install/test/lint steps, and the comment about self-skipping tests).
+install/test/lint steps, and the comment about self-skipping tests). Run steps
+are parsed into shell commands (from test_uv.py) and asserted on as commands,
+not as raw text (EST-11278).
 """
 
 import copy
@@ -12,6 +14,8 @@ import unittest
 from pathlib import Path
 
 import yaml
+
+from test_uv import shell_commands, workflow_commands
 
 try:
     import tomllib
@@ -59,9 +63,8 @@ def assert_hosted_runners(test, workflow):
 
 def assert_installs_parakeet_python(test, job):
     """The test job installs Python 3.12: test_uv.py checks servers/parakeet's lock with it."""
-    runs = [step["run"] for step in job.get("steps", []) if "run" in step]
     test.assertTrue(
-        any(re.search(r"\buv python install 3\.12\b", run) for run in runs),
+        any(argv[:4] == ["uv", "python", "install", "3.12"] for argv in workflow_commands(job)),
         "the test job must run `uv python install 3.12` (hosted runners have no system 3.12)",
     )
 
@@ -80,6 +83,15 @@ def all_steps(workflow):
 
 def run_texts(workflow):
     return [step["run"] for step in all_steps(workflow) if "run" in step]
+
+
+def run_commands(workflow):
+    """Every command the workflow's run steps execute, as argv lists."""
+    return [
+        argv
+        for step in all_steps(workflow)
+        for argv in shell_commands(step.get("run") or "")
+    ]
 
 
 class TestPyprojectCiConfig(unittest.TestCase):
@@ -172,26 +184,42 @@ class TestCiWorkflow(unittest.TestCase):
     def test_syncs_the_locked_environment(self):
         # uv installs the project editable by default; --locked fails when uv.lock is stale.
         self.assertTrue(
-            any(re.search(r"\buv sync --locked\b", run) for run in run_texts(self.workflow)),
+            any(
+                argv[:2] == ["uv", "sync"] and "--locked" in argv
+                for argv in run_commands(self.workflow)
+            ),
             "no step runs `uv sync --locked`",
         )
 
     def test_installs_service_extra_and_covers_it(self):
-        runs = run_texts(self.workflow)
-        self.assertTrue(any("uv sync --locked" in run and "--extra service" in run for run in runs),
-                        "CI must install the service extra so service/tests/ runs")
-        self.assertTrue(any("uv run pytest" in run and "--cov=service" in run for run in runs),
-                        "CI must measure coverage of service/")
+        commands = run_commands(self.workflow)
+        self.assertTrue(
+            any(
+                argv[:2] == ["uv", "sync"] and "--extra" in argv and "service" in argv
+                for argv in commands
+            ),
+            "CI must install the service extra so service/tests/ runs",
+        )
+        self.assertTrue(
+            any(
+                argv[:3] == ["uv", "run", "pytest"] and "--cov=service" in argv
+                for argv in commands
+            ),
+            "CI must measure coverage of service/",
+        )
 
     def test_pytest_with_coverage(self):
         self.assertTrue(
-            any("uv run pytest" in run and "--cov" in run for run in run_texts(self.workflow)),
+            any(
+                argv[:3] == ["uv", "run", "pytest"] and any(a.startswith("--cov") for a in argv)
+                for argv in run_commands(self.workflow)
+            ),
             "no step runs pytest with coverage",
         )
 
     def test_ruff_check(self):
         self.assertTrue(
-            any("uv run ruff check" in run for run in run_texts(self.workflow)),
+            any(argv[:4] == ["uv", "run", "ruff", "check"] for argv in run_commands(self.workflow)),
             "no step runs `uv run ruff check`",
         )
 
@@ -216,13 +244,20 @@ class TestCiWorkflow(unittest.TestCase):
         )
 
     def test_build_step_produces_sdist_and_wheel(self):
-        runs = run_texts(self.workflow)
+        commands = run_commands(self.workflow)
         self.assertTrue(
-            any("uv build" in run for run in runs),
+            any(argv[:2] == ["uv", "build"] for argv in commands),
             "no step runs `uv build`",
         )
+        # The build job itself verifies both files exist: `ls` exits non-zero if
+        # either glob misses.
         self.assertTrue(
-            any("uv build" in run and ".tar.gz" in run and ".whl" in run for run in runs),
+            any(
+                argv[:1] == ["ls"]
+                and any(token.startswith("dist/") and token.endswith(".tar.gz") for token in argv)
+                and any(token.startswith("dist/") and token.endswith(".whl") for token in argv)
+                for argv in commands
+            ),
             "the build step does not verify both the sdist and the wheel exist",
         )
 
@@ -323,25 +358,29 @@ class TestReleaseWorkflow(unittest.TestCase):
         self.assertNotIn("uv build", runs)
 
     def test_build_job_builds_sdist_and_wheel(self):
-        runs = [
-            step["run"]
+        commands = [
+            argv
             for name, job in self.workflow["jobs"].items()
             if job.get("permissions", {}).get("contents") != "write"
-            for step in job.get("steps", [])
-            if "run" in step
+            for argv in workflow_commands(job)
         ]
         self.assertTrue(
-            any("uv build" in run and "--sdist" not in run and "--wheel" not in run for run in runs),
+            any(
+                argv[:2] == ["uv", "build"] and "--sdist" not in argv and "--wheel" not in argv
+                for argv in commands
+            ),
             "a read-only job must run `uv build` (both sdist and wheel)",
         )
 
     def test_no_pypi_upload(self):
         for step in all_steps(self.workflow):
             self.assertNotIn("pypi", step.get("uses", "").lower())
-            run = step.get("run", "").lower()
-            self.assertNotIn("twine", run)
-            self.assertNotIn("uv publish", run)
-            self.assertNotIn("pypi", run)
+            for argv in shell_commands(step.get("run") or ""):
+                self.assertFalse(
+                    any("twine" in token.lower() or "pypi" in token.lower() for token in argv),
+                    f"command {argv} would upload to PyPI",
+                )
+                self.assertNotEqual(argv[:2], ["uv", "publish"])
 
     def test_every_action_is_pinned(self):
         uses = [step["uses"] for step in all_steps(self.workflow) if "uses" in step]

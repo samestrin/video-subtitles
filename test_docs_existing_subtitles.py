@@ -1,12 +1,17 @@
 """Regression checks for the "Existing subtitles" documentation (EST-9218).
 
 The refusal lines in docs/existing-subtitles.md (moved from the README, EST-10797) must match
-what the code prints byte for byte, so this
-test builds the expected lines with the real message functions instead of repeating them.
+what the code prints byte for byte, so this test builds the expected lines with the real message
+functions instead of repeating them. The batch summary is taken from a real batch run of main()
+over videos whose subtitles already exist (EST-11278).
 """
 
-from pathlib import Path
+import contextlib
+import io
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
 import video_subtitles
 
@@ -16,10 +21,9 @@ PAGE = REPO_ROOT / "docs" / "existing-subtitles.md"
 PAGE_HEADING = "# Existing subtitles\n"
 
 # The summary line main() prints at the end of a batch run, for the two refused videos in
-# the page's example. The prefix is checked against the module too, so the docs cannot
+# the page's example. The line is checked against a real run's output, so the docs cannot
 # drift from the code alone.
 BATCH_SUMMARY = "Refused 2 video(s) with existing subtitles (use --overwrite to recreate):"
-BATCH_SUMMARY_SOURCE = "video(s) with existing subtitles (use --overwrite to recreate):"
 
 REQUIRED_HELP = {
     "the refusal and exit code 3": "exit code 3",
@@ -31,6 +35,32 @@ KNOWN_GOOD_CHANGELOG = (
     "# Changelog\n\n## [Unreleased]\n\n### Added\n\n"
     "- Docs: the README gains an Existing subtitles section.\n"
 )
+
+
+def run_batch_with_existing_subtitles() -> str:
+    """Run a real batch over two videos whose subtitles already exist.
+
+    Returns the output main() prints: one refusal line per existing file and the
+    batch summary at the end. Model loading, transcription and embedding are
+    faked: the guard refuses both videos before any work starts.
+    """
+    with tempfile.TemporaryDirectory(prefix="docs_existing_") as tmp:
+        root = Path(tmp)
+        for stem in ("a", "b"):
+            (root / f"{stem}.mkv").write_text("dummy", encoding="utf-8")
+            (root / f"{stem}.srt").write_text("hand edited", encoding="utf-8")
+        output = io.StringIO()
+        with mock.patch.object(
+            video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")
+        ), mock.patch.object(
+            video_subtitles, "transcribe_video_file"
+        ), mock.patch.object(
+            video_subtitles, "embed_subtitles_into_container"
+        ), contextlib.redirect_stdout(output):
+            code = video_subtitles.main([str(root), "--language", "en"])
+        if code != 3:
+            raise AssertionError(f"the batch run returned exit code {code}, not the refusal code 3")
+        return output.getvalue()
 
 
 def existing_subtitles_message() -> str:
@@ -172,8 +202,10 @@ class TestExistingSubtitlesDocs(unittest.TestCase):
         )
 
     def test_batch_summary_matches_the_code(self):
-        source = (REPO_ROOT / "video_subtitles.py").read_text(encoding="utf-8")
-        self.assertIn(BATCH_SUMMARY_SOURCE, source)
+        # The docs line must be the line a real batch run prints, byte for byte.
+        output = run_batch_with_existing_subtitles()
+        summary_lines = [line for line in output.splitlines() if line.startswith("Refused ")]
+        self.assertEqual(summary_lines, [BATCH_SUMMARY])
         self.assertIn(
             BATCH_SUMMARY,
             PAGE.read_text(encoding="utf-8"),
