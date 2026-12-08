@@ -30,7 +30,7 @@ python video_subtitles.py /path/to/show/ \
   --repair-only
 ```
 
-It reads `<name>.es.srt` and `<name>.en.srt`, repairs the holes in the Spanish file with the video's audio, sends only the new cues to the LLM (with the 5 cues before each as context), and adds them to the English file by time. Every other English cue keeps its text and timing; a lengthened Spanish cue gives its new end time to the English cue. Both files are written back with the same timecodes. If either file is missing, or the two files do not have the same timecodes, the video fails with a clear message and nothing is written. Without `--repair-only`, a video whose files all exist is still skipped, so a daily run over a folder does not re-check finished episodes.
+It reads `<name>.es.srt` and `<name>.en.srt`, repairs the holes in the Spanish file with the video's audio, sends only the new cues to the LLM (with the 5 cues before each as context), and adds them to the English file by time. Every other English cue keeps its text and timing; a lengthened Spanish cue gives its new end time to the English cue. Both files are written back with the same timecodes. If either file is missing, or the two files do not have the same timecodes, the video fails with a clear message and nothing is written. Without `--repair-only`, a video whose files all exist is refused, not skipped: each existing file gets its refusal line, the run ends with exit code 3, and `--overwrite` is the way to reprocess it (see [existing subtitles](existing-subtitles.md)).
 
 When only `<name>.<source>.srt` exists (for example after a failed translation), it is repaired before it is translated.
 
