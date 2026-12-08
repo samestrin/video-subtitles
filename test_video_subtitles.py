@@ -732,6 +732,37 @@ class TestFormattingEdgeCases(unittest.TestCase):
         cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
         self.assertEqual(detect_word_loops(cues), [])
 
+    def test_other_words_between_copies_are_not_a_word_loop(self):
+        """EST-11278: 10 cues of the phrase, 8 cues of 'good morning topicN', then the
+        phrase again. The topic words between the copies are real speech, not fragments
+        of the phrase, so they must not chain into a loop. The ten identical cues at the
+        start are still reported by detect_repeated_cue_runs (its job, unchanged); the
+        word-loop check adds nothing on top of it."""
+        texts = ["good morning"] * 10
+        texts += [f"good morning topic{i + 1}" for i in range(8)]
+        texts.append("good morning")
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
+        self.assertEqual(detect_repeated_cue_runs(cues), [(0, 9, "good morning")])
+        self.assertEqual(detect_word_loops(cues), [])
+
+    def test_prefix_copy_in_a_mixed_cue_does_not_tip_the_count(self):
+        """The same shape with 9 identical cues: a copy that only starts a mixed cue
+        ('good morning topic3') is not loop material, so it must not bring the copy count
+        up to the threshold."""
+        texts = ["good morning"] * 9
+        texts += [f"good morning topic{i + 1}" for i in range(8)]
+        texts.append("good morning")
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
+        self.assertEqual(detect_repeated_cue_runs(cues), [(0, 8, "good morning")])
+        self.assertEqual(detect_word_loops(cues), [])
+
+    def test_span_of_identical_cues_is_left_to_the_run_check(self):
+        """A run of identical cues is detect_repeated_cue_runs' to report; the word-loop
+        check stays quiet about it so one loop never warns twice."""
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, ["hello there"]) for i in range(12)]
+        self.assertEqual(detect_repeated_cue_runs(cues), [(0, 11, "hello there")])
+        self.assertEqual(detect_word_loops(cues), [])
+
     def test_short_refrain_is_not_a_word_loop(self):
         texts = [
             "Come on, come on,", "come on, come on!", "We're late.",

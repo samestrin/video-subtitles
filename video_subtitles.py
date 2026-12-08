@@ -2273,16 +2273,29 @@ def detect_word_loops(
     Schuh,' / ...). The cue texts are joined into one word stream (lowercase, no
     punctuation) and a span is flagged where a phrase of 2-6 words comes at least
     min_repeats times in a row across at least min_cues cues. Copies may be apart by up to
-    the phrase's own length, since Whisper drops a word here and there when it splits the
-    phrase. Lyrics cues (♪) break the stream, so a sung chorus is never a loop, and a phrase
-    of one word said over and over ('ha ha') is not counted. Returns (start_index,
-    end_index, phrase) triples with inclusive 0-based cue indices, like
+    the phrase's own length, but between two copies only fragments of the phrase itself
+    are allowed (Whisper drops a word here and there when it splits it): any other word
+    between the copies is real speech, so the loop ends there and a cue that mixes the
+    phrase with other words ('good morning topic7') is never part of a span. A span made
+    of identical cues is left to detect_repeated_cue_runs, so one loop is never flagged
+    twice. Lyrics cues (♪) break the stream, so a sung chorus is never a loop, and a
+    phrase of one word said over and over ('ha ha') is not counted. Returns
+    (start_index, end_index, phrase) triples with inclusive 0-based cue indices, like
     detect_repeated_cue_runs.
     """
     lo, hi = WORD_LOOP_NGRAM
     loops: List[Tuple[int, int, str]] = []
+    # Runs of identical cues are detect_repeated_cue_runs' to report; a word-loop span
+    # they already cover adds a second warning for the same loop, so it is skipped.
+    covered = [(start, end) for start, end, _ in detect_repeated_cue_runs(cues)]
 
     def scan(words: List[str], owner: List[int]) -> None:
+        # The word range of each cue, for trimming the span to cues that are all loop
+        cue_start: Dict[int, int] = {}
+        cue_stop: Dict[int, int] = {}
+        for pos, cue in enumerate(owner):
+            cue_start.setdefault(cue, pos)
+            cue_stop[cue] = pos + 1
         i = 0
         while i < len(words):
             step = 1
@@ -2292,31 +2305,59 @@ def detect_word_loops(
                 gram = words[i:i + n]
                 if len(set(gram)) == 1:
                     continue
-                last, reps = i, 1
+                gram_set = set(gram)
+                last = i
                 while True:
-                    nxt = next(
-                        (j for j in range(last + n, last + 2 * n + 1) if words[j:j + n] == gram),
-                        None,
-                    )
+                    # The next copy may sit behind only fragments of the phrase (Whisper
+                    # drops a word when it splits it); any other word between the copies
+                    # is real speech, and the loop ends before it.
+                    nxt = None
+                    j = last + n
+                    while j <= last + 2 * n and j + n <= len(words):
+                        if words[j] not in gram_set:
+                            break
+                        if words[j:j + n] == gram:
+                            nxt = j
+                            break
+                        j += 1
                     if nxt is None:
                         break
-                    last, reps = nxt, reps + 1
-                if reps < min_repeats:
-                    continue
+                    last = nxt
                 # A loop often stops on a broken copy ('... ein kleiner Schuh, kleiner Schuh')
                 end = last + n
-                while end < len(words) and end < last + 2 * n and words[end] in gram:
+                while end < len(words) and end < last + 2 * n and words[end] in gram_set:
                     end += 1
+                # A cue that also holds words outside the phrase is not loop material,
+                # so a copy that starts one ('good morning topic7') cannot extend the span
+                while owner[i] < owner[end - 1] and any(
+                    word not in gram_set
+                    for word in words[cue_start[owner[end - 1]]:cue_stop[owner[end - 1]]]
+                ):
+                    end = cue_start[owner[end - 1]]
+                copies = 0
+                k = i
+                while k + n <= end:
+                    if words[k:k + n] == gram:
+                        copies += 1
+                        k += n
+                    else:
+                        k += 1
+                if copies < min_repeats:
+                    continue
                 # The span starts at the first cue that is all loop: a copy can begin on
                 # the last word of the speech before it ('Wo ist mein Schuh? | ein kleiner ...')
                 first = i
                 while owner[first] < owner[end - 1] and (
                     (first > 0 and owner[first - 1] == owner[first])
-                    or any(words[k] not in gram for k in range(first, end) if owner[k] == owner[first])
+                    or any(words[k] not in gram_set for k in range(first, end) if owner[k] == owner[first])
                 ):
                     first = next(k for k in range(first, end) if owner[k] != owner[first])
-                if owner[end - 1] - owner[first] + 1 >= min_cues:
-                    loops.append((owner[first], owner[end - 1], " ".join(gram)))
+                start, stop = owner[first], owner[end - 1]
+                if (
+                    stop - start + 1 >= min_cues
+                    and not any(a <= start and stop <= b for a, b in covered)
+                ):
+                    loops.append((start, stop, " ".join(gram)))
                     step = end - i
                     break
             i += step
