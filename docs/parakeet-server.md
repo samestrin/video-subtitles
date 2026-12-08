@@ -22,7 +22,7 @@ docker compose up -d --build
 
 The first build installs NeMo and takes several minutes. The first start downloads the model to `./hf-cache`. The server listens on port 8083.
 
-Settings (environment variables in `docker-compose.yml`):
+Settings (environment variables; `docker-compose.yml` sets the first two, so add `PARAKEET_BATCH_SIZE` to its `environment:` block to change it):
 
 | Variable | Default | Description |
 |---|---|---|

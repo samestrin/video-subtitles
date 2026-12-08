@@ -14,8 +14,9 @@ This tests:
 2. Synthetic 5-second beep/silence video end-to-end transcription and format checks.
 3. Spoken audio video testing word-level alignment, line wrapping (<= 2 lines, <= 42 chars/line), and MP4 container soft-embedding.
 4. Batch directory processing across multiple files.
-5. Temp file cleanup verification.
-6. French to English translation, on a remote server when `VIDEO_SUBTITLES_TEST_API_URL` is set and reachable, otherwise with the local model.
+5. French to English translation, on a remote server when `VIDEO_SUBTITLES_TEST_API_URL` is set and reachable, otherwise with the local model.
+
+The script removes its temporary files when it ends, whether the tests pass or fail.
 
 ## Run the unit tests
 

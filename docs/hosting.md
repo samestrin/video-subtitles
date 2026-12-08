@@ -28,7 +28,7 @@ Each `v*` release tag also publishes `ghcr.io/samestrin/video-subtitles:X.Y.Z` w
 
 The settings are read from the server's environment; provider keys and demo codes arrive per request in headers, never in files or environment variables on the host.
 
-- **`DEMO_GATEWAY_URL`** — the URL of the gateway the demo codes run through (on the demo host, the internal litellm service). It fails closed: while it is unset, the demo routes answer `503` with the fixed error `demo_unavailable` and nothing runs a model.
+- **`DEMO_GATEWAY_URL`** — the URL of the gateway the demo codes run through (for example a litellm proxy). It fails closed: while it is unset, the demo routes answer `503` with the fixed error `demo_unavailable` and nothing runs a model.
 - **`MAX_CONCURRENT_JOBS`** — how many `POST /v1/subtitles` jobs may run at once; a positive integer, default `2`. While that many jobs are already running, the service refuses the request with `429` and a `Retry-After` header before any model call, and a job's slot is freed when it finishes, after success and failure alike. An unset or invalid value (blank, not an integer, zero or negative) falls back to the default, never to unlimited.
 - **`VIDEO_SUBTITLES_SERVICE_TMPDIR`** — optional: where the service writes its per-job upload directories. Unset means the system temp directory.
 
@@ -40,11 +40,11 @@ The service enforces its own caps on every request, in front of any model call:
 - **180 seconds with a demo code**, **900 seconds with a visitor key**; anything longer is refused with `422`.
 - The concurrency cap above: one `429` with `Retry-After` per busy slot.
 
-The host adds more layers in front of these (a per-IP rate limit on `POST /v1/subtitles` at the reverse proxy and per-code and monthly budgets at the gateway); those live in the fleet-deploy repo, not in this service.
+The host adds more layers in front of these (a per-IP rate limit on `POST /v1/subtitles` at the reverse proxy and per-code and monthly budgets at the gateway); those live in the host's deploy setup, not in this service.
 
 ## Image
 
-The public demo runs from the same one-port image described in [Run the web page and API in one container](#run-the-web-page-and-api-in-one-container): the `Dockerfile` serves the page, the `/v1/` routes and `GET /healthz` on port 8000, with FFmpeg built in, and CI builds the image and checks that `/healthz` answers `200` on every push. The release image is `ghcr.io/samestrin/video-subtitles:X.Y.Z` — the package version, with no leading `v` — and that tag is what the demo host's deploy receiver pulls.
+The public demo runs from the same one-port image described in [Run the web page and API in one container](#run-the-web-page-and-api-in-one-container): the `Dockerfile` serves the page, the `/v1/` routes and `GET /healthz` on port 8000, with FFmpeg built in, and CI builds the image and checks that `/healthz` answers `200` on every push. The release image is `ghcr.io/samestrin/video-subtitles:X.Y.Z` — the package version, with no leading `v` — and that tag is what the demo host deploys.
 
 ## Operator check
 
