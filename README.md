@@ -1,8 +1,19 @@
-# video-subtitles
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/video-subtitles-logo-white.png">
+  <img src="docs/images/video-subtitles-logo-black.png" alt="video-subtitles logo" width="480">
+</picture>
+
+---
 
 Subtitles for your videos, made on your own hardware. It picks the best speech-to-text engine for each language and switches when one fails. It also translates with drift checks, finds and repairs caption holes, checks subtitles you already have, and never overwrites them unless you ask.
 
 [![CI](https://github.com/samestrin/video-subtitles/actions/workflows/ci.yml/badge.svg)](https://github.com/samestrin/video-subtitles/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/samestrin/video-subtitles)](https://github.com/samestrin/video-subtitles/releases) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+![A street scene from the animated film Ada & Zangemann with the English subtitle "Adults and children alike loved his inventions."](docs/images/demo-street.jpg)
+
+![Ada in the animated film Ada & Zangemann with the English subtitle "No skateboard, no speakers, no ice cream."](docs/images/demo-ada.jpg)
+
+*German audio, English subtitles made by `video-subtitles` (Whisper large-v3, then `--translate-to en`). Frames from "[Ada & Zangemann](https://commons.wikimedia.org/wiki/File:Ada-zangemann-ein-maerchen-ueber-software-skateboards-und-himbeereis.webm)" by the FSFE, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); these subtitled frames are shared under the same license.*
 
 ## Why
 
