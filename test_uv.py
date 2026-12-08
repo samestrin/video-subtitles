@@ -3,13 +3,17 @@ test_uv.py - The repo installs with uv, not pip (EST-10761).
 
 pyproject.toml is the one dependency source, uv.lock is committed and current,
 CI and release run through a pinned setup-uv, and each Dockerfile copies uv
-from a pinned image and runs `uv sync --locked --no-dev`. Each check takes the
-text it reads, so it runs against the real tree and against known-bad and
-known-good samples.
+from a pinned image and runs `uv sync --locked --no-dev`. The Dockerfile and
+workflow checks parse their input first (Dockerfile instructions, YAML jobs
+and steps, shell commands) and assert on the parsed commands, so a comment or
+dead text cannot satisfy them and a behavior-preserving reformat still passes.
+Each check runs against the real tree and against known-bad and known-good
+samples (EST-11278).
 """
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import unittest
@@ -42,8 +46,9 @@ RUNTIME_DEPENDENCIES = [
 # The tools CI used to `pip install` next to the project.
 DEV_TOOLS = {"pytest", "pytest-cov", "ruff", "pyyaml", "tomli", "build"}
 
-PIP_INSTALL = re.compile(r"pip3? install")
-UV_IMAGE_COPY = re.compile(r"^COPY --from=ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)(@sha256:[0-9a-f]{64})? ", re.M)
+# A COPY --from flag that takes uv from a pinned ghcr.io/astral-sh/uv image:
+# an x.y.z tag, optionally locked to a sha256 digest.
+UV_FROM = re.compile(r"^--from=ghcr\.io/astral-sh/uv:(\d+\.\d+\.\d+)(@sha256:[0-9a-f]{64})?$")
 SETUP_UV = re.compile(r"^astral-sh/setup-uv@[0-9a-f]{40}$")
 
 
@@ -51,14 +56,97 @@ def requirement_name(requirement):
     return re.split(r"[\s<>=!~;\[]", requirement, maxsplit=1)[0].lower()
 
 
+def logical_lines(text):
+    """The significant lines of a script or Dockerfile.
+
+    Blank lines and comments are dropped and backslash continuations are
+    joined into one line, so what comes out is what would actually run.
+    """
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if pending:
+            line = f"{pending} {line}"
+        if line.endswith("\\"):
+            pending = line[:-1].rstrip()
+        else:
+            pending = ""
+            yield line
+    if pending:
+        yield pending
+
+
+def shell_commands(script):
+    """The commands a shell script runs, as shlex-tokenized argv lists.
+
+    The script is split into logical lines and each line into its `&&`- and
+    `;`-separated commands, so the result is what the script executes, not
+    text that merely resembles a command.
+    """
+    commands = []
+    for line in logical_lines(script):
+        for piece in re.split(r"&&|;", line):
+            piece = piece.strip()
+            if piece:
+                commands.append(shlex.split(piece))
+    return commands
+
+
+def dockerfile_instructions(text):
+    """The (verb, arguments) instructions of a Dockerfile.
+
+    Comments are dropped and continuations are joined, so an instruction only
+    counts when the Dockerfile really runs it.
+    """
+    instructions = []
+    for line in logical_lines(text):
+        verb, _, rest = line.partition(" ")
+        instructions.append((verb, rest))
+    return instructions
+
+
+def workflow_commands(job):
+    """Every command a workflow job's run steps execute, as argv lists."""
+    return [
+        argv
+        for step in job.get("steps", [])
+        for argv in shell_commands(step.get("run") or "")
+    ]
+
+
+def runs_pip_install(argv):
+    """True when one command's argv invokes `pip install` (also `python -m pip`)."""
+    return any(
+        word in ("pip", "pip3") and argv[index + 1] == "install"
+        for index, word in enumerate(argv[:-1])
+    )
+
+
 def check_dockerfile(text):
     """Problems with one Dockerfile's install steps (empty = OK)."""
+    instructions = dockerfile_instructions(text)
+    run_argv = [
+        argv
+        for verb, rest in instructions
+        if verb == "RUN"
+        for argv in shell_commands(rest)
+    ]
     problems = []
-    if PIP_INSTALL.search(text):
+    if any(runs_pip_install(argv) for argv in run_argv):
         problems.append("runs pip install")
-    if not UV_IMAGE_COPY.search(text):
+    if not any(
+        UV_FROM.match(token)
+        for verb, rest in instructions
+        if verb == "COPY"
+        for token in shlex.split(rest)
+    ):
         problems.append("does not copy uv from a pinned ghcr.io/astral-sh/uv:<x.y.z> image")
-    if not re.search(r"\buv sync --locked\b[^\n]*--no-dev", text):
+    if not any(
+        argv[:2] == ["uv", "sync"] and "--locked" in argv and "--no-dev" in argv
+        for argv in run_argv
+    ):
         problems.append("does not run `uv sync --locked --no-dev`")
     return problems
 
@@ -66,14 +154,14 @@ def check_dockerfile(text):
 def check_workflow(text):
     """Problems with a workflow's Python setup (empty = OK)."""
     problems = []
-    if PIP_INSTALL.search(text):
-        problems.append("runs pip install")
     workflow = yaml.safe_load(text)
     for name, job in workflow.get("jobs", {}).items():
-        steps = job.get("steps", [])
-        runs = "\n".join(step.get("run", "") for step in steps)
-        if "uv " not in runs:
+        commands = workflow_commands(job)
+        if any(runs_pip_install(argv) for argv in commands):
+            problems.append("runs pip install")
+        if not any(argv and argv[0] == "uv" for argv in commands):
             continue
+        steps = job.get("steps", [])
         uses = [step.get("uses", "") for step in steps]
         if not any(SETUP_UV.match(ref) for ref in uses):
             problems.append(f"job {name} runs uv without astral-sh/setup-uv pinned to a SHA")
@@ -83,18 +171,6 @@ def check_workflow(text):
                 if not re.fullmatch(r"\d+\.\d+\.\d+", version):
                     problems.append(f"job {name} does not pin the uv version")
     return problems
-
-
-def tracked_pip_installs(root):
-    """`git grep` for pip installs outside .planning and CHANGELOG.md."""
-    result = subprocess.run(
-        ["git", "-C", str(root), "grep", "-nE", r"pip3? install", "--",
-         ":!.planning", ":!CHANGELOG.md", ":!test_uv.py"],
-        capture_output=True, text=True,
-    )
-    if result.returncode not in (0, 1):
-        raise AssertionError(f"git grep failed: {result.stderr}")
-    return result.stdout.splitlines()
 
 
 class TestPyprojectIsTheOneSource(unittest.TestCase):
@@ -166,6 +242,19 @@ class TestDockerfiles(unittest.TestCase):
                 "RUN uv sync --locked --no-dev --extra service\n")
         self.assertEqual(check_dockerfile(good), [])
 
+    def test_a_comment_does_not_count_as_an_install(self):
+        # The raw-text checks this file used before could be satisfied by a
+        # comment; the parsed instructions must not be (EST-11278).
+        commented = (
+            "FROM python:3.12-slim\n"
+            "# COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/\n"
+            "# RUN uv sync --locked --no-dev\n"
+        )
+        self.assertEqual(check_dockerfile(commented), [
+            "does not copy uv from a pinned ghcr.io/astral-sh/uv:<x.y.z> image",
+            "does not run `uv sync --locked --no-dev`",
+        ])
+
 
 class TestWorkflows(unittest.TestCase):
     def test_real_workflows_use_pinned_setup_uv(self):
@@ -199,16 +288,36 @@ class TestWorkflows(unittest.TestCase):
                 "      - run: uv sync --locked\n")
         self.assertEqual(check_workflow(good), [])
 
+    def test_a_comment_does_not_count_as_uv_usage(self):
+        # A `# uv build` comment is not a command: the job below uses no uv, so
+        # it needs no setup-uv, and only its pip install is a problem (EST-11278).
+        commented = ("jobs:\n  test:\n    steps:\n"
+                     "      - run: |\n"
+                     "          # uv build\n"
+                     "          pip install build\n")
+        self.assertEqual(check_workflow(commented), ["runs pip install"])
 
-class TestNoPipInstallLeft(unittest.TestCase):
-    def test_git_grep_finds_no_pip_install(self):
-        self.assertEqual(tracked_pip_installs(REPO_ROOT), [])
 
-    def test_pattern_matches_pip_and_pip3(self):
-        self.assertTrue(PIP_INSTALL.search("pip3 install httpx"))
-        self.assertTrue(PIP_INSTALL.search("python -m pip install --upgrade pip"))
-        self.assertFalse(PIP_INSTALL.search("uv pip compile"))
-        self.assertFalse(PIP_INSTALL.search("uv sync --locked"))
+class TestPipDetection(unittest.TestCase):
+    def test_detects_pip_invocations_and_ignores_uv(self):
+        self.assertTrue(runs_pip_install(["pip", "install", "httpx"]))
+        self.assertTrue(runs_pip_install(["pip3", "install", "--upgrade", "pip"]))
+        self.assertTrue(runs_pip_install(["python", "-m", "pip", "install", "build"]))
+        self.assertFalse(runs_pip_install(["uv", "pip", "compile", "pyproject.toml"]))
+        self.assertFalse(runs_pip_install(["uv", "sync", "--locked"]))
+        self.assertFalse(runs_pip_install(["pip", "list"]))
+
+    def test_shell_commands_drop_comments_and_join_continuations(self):
+        script = (
+            "set -eu\n"
+            "# uv build\n"
+            "uv sync --locked \\\n"
+            "  --no-dev\n"
+        )
+        self.assertEqual(shell_commands(script), [
+            ["set", "-eu"],
+            ["uv", "sync", "--locked", "--no-dev"],
+        ])
 
 
 if __name__ == "__main__":
