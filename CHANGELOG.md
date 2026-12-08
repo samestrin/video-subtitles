@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- The repetition guard now also catches a Whisper loop whose phrase is split across cues in different ways (EST-11081), such as `ein kleiner Schuh, ein kleiner Schuh,` / `kleiner Schuh,` / `ein kleiner Schuh, ein`, which the identical-cue check missed. The cue texts are joined into one word stream (lowercase, no punctuation) and a span where a phrase of 2-6 words comes 10 or more times in a row across 3 or more cues is warned about with its cue range and the `--beam-size 1 --temperature 0.2` hint, and counted in `stages['repetition_guard']` (a loop both checks flag counts once). Lyrics cues (♪) break the stream, so a sung chorus is not a loop, and short refrains and one-word repeats are not flagged. The identical-cue check is unchanged.
+- The repetition guard now also warns about a Whisper loop whose phrase is split across cues in different ways (EST-11081), such as `ein kleiner Schuh,` / `kleiner Schuh, ein`: a 2-6 word phrase said 10 or more times in a row across 3 or more cues gets the same warning, `--beam-size 1 --temperature 0.2` hint and `stages['repetition_guard']` count as a run of identical cues; sung (♪) lyrics and short refrains are not flagged.
 
 ### Changed
 

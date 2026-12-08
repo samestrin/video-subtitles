@@ -1000,6 +1000,19 @@ class TestEngineFallback(unittest.TestCase):
         self.assertEqual(result.stages["repetition_guard"]["longest"], 30)
         self.assert_fallback_not_called(result, maker, slices)
 
+    def test_loop_both_checks_flag_counts_once(self):
+        initial = self.repeated_segments(12, "ein kleiner Schuh, ein kleiner Schuh,")
+        self.assertTrue(video_subtitles.detect_word_loops(
+            [video_subtitles.SubtitleCue(i + 1, 0.0, 1.0, [s.text]) for i, s in enumerate(initial)]
+        ))
+        with self.assertLogs(video_subtitles.logger, level="WARNING") as logs:
+            result, _, _ = self.run_build(initial)
+        output = "\n".join(logs.output)
+        self.assertIn("run(s) of identical cue text", output)
+        self.assertIn("short phrase repeated across cues", output)
+        self.assertEqual(result.stages["repetition_guard"]["runs"], 1)
+        self.assertEqual(result.stages["repetition_guard"]["longest"], 12)
+
     def test_build_cues_without_fallback_argument_behaves_as_before(self):
         result, maker, slices = self.run_build(self.repeated_segments(10))
         self.assertEqual([cue.text for cue in result.cues], ["loop"] * 10)

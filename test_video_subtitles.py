@@ -747,6 +747,22 @@ class TestFormattingEdgeCases(unittest.TestCase):
         ]
         self.assertEqual(detect_word_loops(cues), [])
 
+    def test_phrase_repeated_inside_two_cues_is_not_a_word_loop(self):
+        cues = [
+            SubtitleCue(1, 0.0, 3.0, ["hello there " * 6]),
+            SubtitleCue(2, 3.0, 6.0, ["hello there " * 6]),
+            SubtitleCue(3, 6.0, 7.0, ["Goodbye."]),
+        ]
+        self.assertEqual(detect_word_loops(cues), [])
+        self.assertEqual(detect_word_loops(cues, min_cues=2), [(0, 1, "hello there")])
+
+    def test_overlapping_loop_spans_are_merged(self):
+        merge = video_subtitles._merge_cue_spans
+        self.assertEqual(merge([]), [])
+        self.assertEqual(merge([(4, 9, "a"), (0, 5, "b")]), [(0, 9)])
+        self.assertEqual(merge([(0, 9, "a"), (0, 9, "b")]), [(0, 9)])
+        self.assertEqual(merge([(0, 2, "a"), (3, 5, "b")]), [(0, 2), (3, 5)])
+
     def test_one_word_said_over_and_over_is_not_a_word_loop(self):
         cues = [SubtitleCue(i + 1, float(i), i + 0.8, ["Ha ha ha ha ha ha"]) for i in range(10)]
         self.assertEqual(detect_word_loops(cues), [])
