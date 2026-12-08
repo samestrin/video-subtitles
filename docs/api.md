@@ -106,7 +106,7 @@ The `stages` array always has these seven ids, in this order.
 | `speech_found` | speech regions | Voice detection found speech; `skipped` when it found none or could not run. |
 | `cues_built` | cues before the line rules | Cue building from the words. |
 | `lines_wrapped` | cues after the line rules | Line wrapping and the reading-time cap. |
-| `repetition_check` | repeated runs flagged | The transcription-loop guard. |
+| `repetition_check` | repeated runs flagged | The transcription-loop guard: runs of identical cues, and spans where one short phrase repeats across cues. |
 | `translated` | chat calls | The two-pass translation; `skipped` when `translate_to` is not set. |
 
 ### Error fields

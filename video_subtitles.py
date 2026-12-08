@@ -2257,6 +2257,96 @@ def detect_repeated_cue_runs(
     return runs
 
 
+# A phrase of WORD_LOOP_NGRAM words said this many times in a row is a loop (EST-11081)
+WORD_LOOP_MIN_REPEATS = 10
+WORD_LOOP_NGRAM = (2, 6)
+
+
+def detect_word_loops(
+    cues: List[SubtitleCue],
+    min_repeats: int = WORD_LOOP_MIN_REPEATS,
+    min_cues: int = 3,
+) -> List[Tuple[int, int, str]]:
+    """
+    Find Whisper loops that detect_repeated_cue_runs misses because the looped phrase is
+    split across cues in different ways ('ein kleiner Schuh, ein kleiner Schuh,' / 'kleiner
+    Schuh,' / ...). The cue texts are joined into one word stream (lowercase, no
+    punctuation) and a span is flagged where a phrase of 2-6 words comes at least
+    min_repeats times in a row across at least min_cues cues. Copies may be apart by up to
+    the phrase's own length, since Whisper drops a word here and there when it splits the
+    phrase. Lyrics cues (♪) break the stream, so a sung chorus is never a loop, and a phrase
+    of one word said over and over ('ha ha') is not counted. Returns (start_index,
+    end_index, phrase) triples with inclusive 0-based cue indices, like
+    detect_repeated_cue_runs.
+    """
+    lo, hi = WORD_LOOP_NGRAM
+    loops: List[Tuple[int, int, str]] = []
+
+    def scan(words: List[str], owner: List[int]) -> None:
+        i = 0
+        while i < len(words):
+            step = 1
+            for n in range(lo, hi + 1):
+                if i + n * min_repeats > len(words):
+                    break
+                gram = words[i:i + n]
+                if len(set(gram)) == 1:
+                    continue
+                last, reps = i, 1
+                while True:
+                    nxt = next(
+                        (j for j in range(last + n, last + 2 * n + 1) if words[j:j + n] == gram),
+                        None,
+                    )
+                    if nxt is None:
+                        break
+                    last, reps = nxt, reps + 1
+                if reps < min_repeats:
+                    continue
+                # A loop often stops on a broken copy ('... ein kleiner Schuh, kleiner Schuh')
+                end = last + n
+                while end < len(words) and end < last + 2 * n and words[end] in gram:
+                    end += 1
+                # The span starts at the first cue that is all loop: a copy can begin on
+                # the last word of the speech before it ('Wo ist mein Schuh? | ein kleiner ...')
+                first = i
+                while owner[first] < owner[end - 1] and (
+                    (first > 0 and owner[first - 1] == owner[first])
+                    or any(words[k] not in gram for k in range(first, end) if owner[k] == owner[first])
+                ):
+                    first = next(k for k in range(first, end) if owner[k] != owner[first])
+                if owner[end - 1] - owner[first] + 1 >= min_cues:
+                    loops.append((owner[first], owner[end - 1], " ".join(gram)))
+                    step = end - i
+                    break
+            i += step
+
+    words: List[str] = []
+    owner: List[int] = []
+    for index, cue in enumerate(cues):
+        text = " ".join(cue.lines)
+        if is_lyrics(text):
+            scan(words, owner)
+            words, owner = [], []
+            continue
+        for word in re.findall(r"\w+", text.casefold().replace("'", "").replace("’", "")):
+            words.append(word)
+            owner.append(index)
+    scan(words, owner)
+    return loops
+
+
+def _merge_cue_spans(spans: Sequence[Tuple[int, int, str]]) -> List[Tuple[int, int]]:
+    """Inclusive cue ranges with overlapping ones merged, so a loop both checks flag counts once."""
+    merged: List[Tuple[int, int]] = []
+    for start, end, _ in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def loop_gate_error(loops: List[Tuple[int, int, str]], cues: List[SubtitleCue], source_lang: str) -> str:
     """
     The loop gate's stop message, naming EVERY run of LOOP_GATE_MIN_RUN or more identical
@@ -2842,9 +2932,21 @@ def build_cues(
             f"repeating '{worst[2][:60]}' — re-transcribe with sampling "
             f"decoding (e.g. --beam-size 1, --temperature 0.2)."
         )
+    # The same loop with the phrase split across cues in different ways (EST-11081)
+    word_loops = detect_word_loops(all_cues)
+    if word_loops:
+        worst = max(word_loops, key=lambda r: r[1] - r[0])
+        logger.warning(
+            f"Possible transcription loop in '{source_name}': "
+            f"{len(word_loops)} span(s) of one short phrase repeated across cues, worst is cues "
+            f"{worst[0] + 1}-{worst[1] + 1} ({worst[1] - worst[0] + 1} cues) "
+            f"repeating '{worst[2][:60]}' — re-transcribe with sampling "
+            f"decoding (e.g. --beam-size 1, --temperature 0.2)."
+        )
+    flagged = _merge_cue_spans(repeated + word_loops)
     stages["repetition_guard"] = {
-        "runs": len(repeated),
-        "longest": max((end - begin + 1 for begin, end, _ in repeated), default=0),
+        "runs": len(flagged),
+        "longest": max((end - begin + 1 for begin, end in flagged), default=0),
         "seconds": round(time.perf_counter() - clock, 3),
     }
 

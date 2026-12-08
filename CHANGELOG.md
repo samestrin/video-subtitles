@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Pin `av>=11,<19` in `pyproject.toml` and refresh `uv.lock` (EST-11072): faster-whisper 1.2.1 opens every local audio file with `av.open(..., metadata_errors="ignore")`, an argument PyAV 19 removed, so a fresh `uv sync` resolved av 19.0.2 on Python 3.12+ and every local transcription (any run without `--api-url`) failed with a `TypeError`. The lock now resolves av 15.1.0 (Python 3.9), 17.1.0 (3.10) and 18.1.1 (3.11+), and a new `test_decode_audio.py` decodes a PyAV-generated clip through `faster_whisper.decode_audio` so CI catches an av 19 reintroduction on the 3.12 leg.
+- The repetition guard now also warns about a Whisper loop whose phrase is split across cues in different ways (EST-11081), such as `ein kleiner Schuh,` / `kleiner Schuh, ein`: a 2-6 word phrase said 10 or more times in a row across 3 or more cues gets the same warning, `--beam-size 1 --temperature 0.2` hint and `stages['repetition_guard']` count as a run of identical cues; sung (♪) lyrics and short refrains are not flagged.
 
 ### Changed
 
