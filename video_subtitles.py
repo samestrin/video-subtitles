@@ -2339,16 +2339,6 @@ def detect_word_loops(
                     for word in words[cue_start[owner[end - 1]]:cue_stop[owner[end - 1]]]
                 ):
                     end = cue_start[owner[end - 1]]
-                copies = 0
-                k = i
-                while k + n <= end:
-                    if words[k:k + n] == gram:
-                        copies += 1
-                        k += n
-                    else:
-                        k += 1
-                if copies < min_repeats:
-                    continue
                 # The span starts at the first cue that is all loop: a copy can begin on
                 # the last word of the speech before it ('Wo ist mein Schuh? | ein kleiner ...')
                 first = i
@@ -2357,6 +2347,19 @@ def detect_word_loops(
                     or any(words[k] not in gram_set for k in range(first, end) if owner[k] == owner[first])
                 ):
                     first = next(k for k in range(first, end) if owner[k] != owner[first])
+                # Copies are counted from the trimmed start, so the copy that only ends a
+                # mixed cue ('topic good morning') is not counted: it is not loop material
+                # and must not tip the count or defeat the one-copy-per-cue suppression.
+                copies = 0
+                k = first
+                while k + n <= end:
+                    if words[k:k + n] == gram:
+                        copies += 1
+                        k += n
+                    else:
+                        k += 1
+                if copies < min_repeats:
+                    continue
                 start, stop = owner[first], owner[end - 1]
                 if stop - start + 1 >= min_cues:
                     # One phrase copy per cue inside an identical run: the cue-level run
