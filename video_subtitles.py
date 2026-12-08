@@ -2276,17 +2276,22 @@ def detect_word_loops(
     the phrase's own length, but between two copies only fragments of the phrase itself
     are allowed (Whisper drops a word here and there when it splits it): any other word
     between the copies is real speech, so the loop ends there and a cue that mixes the
-    phrase with other words ('good morning topic7') is never part of a span. A span made
-    of identical cues is left to detect_repeated_cue_runs, so one loop is never flagged
-    twice. Lyrics cues (♪) break the stream, so a sung chorus is never a loop, and a
-    phrase of one word said over and over ('ha ha') is not counted. Returns
+    phrase with other words ('good morning topic7') is never part of a span. A span of
+    identical cues that hold one copy of the phrase each is left to
+    detect_repeated_cue_runs, so one loop never warns twice; when the phrase repeats
+    several times per cue the word-level loop is more severe than the cue-level run and
+    is still flagged, with _merge_cue_spans keeping both warnings to one count. Lyrics
+    cues (♪) break the stream, so a sung chorus is never a loop, and a phrase
+    of one word said over and over ('ha ha') is not counted. Returns
     (start_index, end_index, phrase) triples with inclusive 0-based cue indices, like
     detect_repeated_cue_runs.
     """
     lo, hi = WORD_LOOP_NGRAM
     loops: List[Tuple[int, int, str]] = []
-    # Runs of identical cues are detect_repeated_cue_runs' to report; a word-loop span
-    # they already cover adds a second warning for the same loop, so it is skipped.
+    # A run of identical cues is detect_repeated_cue_runs' to report; a word-loop span it
+    # already covers adds a second warning for the same loop, so it is skipped when the
+    # cue run tells the whole story (one phrase copy per cue). When the phrase repeats
+    # several times per cue the word-level view is more severe, so it is still flagged.
     covered = [(start, end) for start, end, _ in detect_repeated_cue_runs(cues)]
 
     def scan(words: List[str], owner: List[int]) -> None:
@@ -2353,11 +2358,14 @@ def detect_word_loops(
                 ):
                     first = next(k for k in range(first, end) if owner[k] != owner[first])
                 start, stop = owner[first], owner[end - 1]
-                if (
-                    stop - start + 1 >= min_cues
-                    and not any(a <= start and stop <= b for a, b in covered)
-                ):
-                    loops.append((start, stop, " ".join(gram)))
+                if stop - start + 1 >= min_cues:
+                    # One phrase copy per cue inside an identical run: the cue-level run
+                    # already reports that loop, so the word-level span adds nothing.
+                    redundant = any(
+                        a <= start and stop <= b for a, b in covered
+                    ) and copies <= stop - start + 1
+                    if not redundant:
+                        loops.append((start, stop, " ".join(gram)))
                     step = end - i
                     break
             i += step

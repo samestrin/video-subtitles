@@ -757,11 +757,26 @@ class TestFormattingEdgeCases(unittest.TestCase):
         self.assertEqual(detect_word_loops(cues), [])
 
     def test_span_of_identical_cues_is_left_to_the_run_check(self):
-        """A run of identical cues is detect_repeated_cue_runs' to report; the word-loop
-        check stays quiet about it so one loop never warns twice."""
+        """A run of identical cues with one phrase copy per cue is
+        detect_repeated_cue_runs' to report; the word-loop check stays quiet about it so
+        one loop never warns twice."""
         cues = [SubtitleCue(i + 1, float(i), i + 0.8, ["hello there"]) for i in range(12)]
         self.assertEqual(detect_repeated_cue_runs(cues), [(0, 11, "hello there")])
         self.assertEqual(detect_word_loops(cues), [])
+
+    def test_identical_cues_with_two_copies_each_are_still_a_word_loop(self):
+        """A run of identical cues where the phrase repeats twice per cue is more severe
+        than the cue-level run (24 copies of the phrase over 12 cues), so the word-loop
+        check still flags it; the pipeline merges the two warnings into one count."""
+        cues = [
+            SubtitleCue(i + 1, float(i), i + 0.8, ["ein kleiner Schuh, ein kleiner Schuh,"])
+            for i in range(12)
+        ]
+        self.assertEqual(detect_repeated_cue_runs(cues), [(0, 11, "ein kleiner Schuh, ein kleiner Schuh,")])
+        self.assertEqual(detect_word_loops(cues), [(0, 11, "ein kleiner schuh")])
+        self.assertEqual(video_subtitles._merge_cue_spans(
+            detect_repeated_cue_runs(cues) + detect_word_loops(cues)
+        ), [(0, 11)])
 
     def test_short_refrain_is_not_a_word_loop(self):
         texts = [
