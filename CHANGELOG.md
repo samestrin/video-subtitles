@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Fixed
 
 - The split-phrase loop check counts copies only after the leading mixed cue is trimmed from the span (EST-11362, v0.4.0 gate): a copy that only ends a mixed cue (`topic good morning`) is not loop material, but it was still counted, so one mixed cue before nine pure `good morning` cues reported a ten-copy loop that the identical-run check had already reported (a double warning), and ten pure cues after one mixed cue defeated the one-copy-per-cue suppression that keeps one loop to one warning. Copies are now counted from the trimmed word position, so the consumers at the pipeline's repetition guard get the right count without changes.
@@ -136,7 +138,8 @@ First MVP release.
 - Progress bar for local transcription.
 - Unit test suite (94 tests, 97% line coverage) and an end-to-end verification script (`verify_video_subtitles.py`).
 
-[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/samestrin/video-subtitles/releases/tag/v0.1.0

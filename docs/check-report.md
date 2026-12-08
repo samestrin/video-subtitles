@@ -1,14 +1,10 @@
 # The `--check` report
 
-`video_subtitles.py PATH --check` reads finished subtitle files and reports problems. It writes
-nothing, calls no model and makes no network request. This page documents the report layout, the
-`--json` schema and the exit codes. [Check your subtitles](check.md) explains the
-checks themselves and the try-again loop.
+`video_subtitles.py PATH --check` reads finished subtitle files and reports problems. It writes nothing, calls no model and makes no network request. This page documents the report layout, the `--json` schema and the exit codes. [Check your subtitles](check.md) explains the checks themselves and the try-again loop.
 
 ## Text report
 
-One block per subtitle file, in the order the files were found (a translation pair gets its own
-block after the two files):
+One block per subtitle file, in the order the files were found (a translation pair gets its own block after the two files):
 
 ```text
 overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
@@ -22,29 +18,14 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
   language_drift: skipped: language unknown
 ```
 
-- The first line is the summary: the file name and the finding counts by severity. A pair report
-  names its source: `filler.en.srt (translation of source.es.srt): ...`. A cue of the translation
-  that the pair report flags as `untranslated` or `wrong_language` is not also reported as
-  `language_drift` in the translation's own block.
-- Findings are grouped by check (`overlap (1):` is the check and its finding count). Each finding
-  line carries its severity, check, time range and evidence.
-- Under each group, the settings to try, in the order to try them. `try:` is a runnable command
-  built from the flags you supplied with `--check` plus the suggested settings, always with
-  `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as
-  `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it.
-  A key you gave with `--api-key` or `--llm-api-key` is never printed: the command carries
-  `--api-key '<your-api-key>'` or `--llm-api-key '<your-llm-api-key>'` instead and is a
-  template. A key read from `VIDEO_SUBTITLES_API_KEY` or `VIDEO_SUBTITLES_LLM_API_KEY` is not
-  added to the commands; the suggested run reads it from the environment again. The same holds
-  for `suggestions[].command` in `--json`.
-  Language drift in a translated file gets the translation's settings (another `--llm-model` or
-  `--llm-url`), never `--language` with the target language.
+- The first line is the summary: the file name and the finding counts by severity. A pair report names its source: `filler.en.srt (translation of source.es.srt): ...`. A cue of the translation that the pair report flags as `untranslated` or `wrong_language` is not also reported as `language_drift` in the translation's own block.
+- Findings are grouped by check (`overlap (1):` is the check and its finding count). Each finding line carries its severity, check, time range and evidence.
+- Under each group, the settings to try, in the order to try them. `try:` is a runnable command built from the flags you supplied with `--check` plus the suggested settings, always with `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it. A key you gave with `--api-key` or `--llm-api-key` is never printed: the command carries `--api-key '<your-api-key>'` or `--llm-api-key '<your-llm-api-key>'` instead and is a template. A key read from `VIDEO_SUBTITLES_API_KEY` or `VIDEO_SUBTITLES_LLM_API_KEY` is not added to the commands; the suggested run reads it from the environment again. The same holds for `suggestions[].command` in `--json`. Language drift in a translated file gets the translation's settings (another `--llm-model` or `--llm-url`), never `--language` with the target language.
 - Checks that could not run say `skipped: <why>` instead of failing.
 
 ## `--json` schema (version 1)
 
-`--check --json` prints one JSON object. The schema is stable: fields are only added, and a
-breaking change bumps `version`. This page documents version 1.
+`--check --json` prints one JSON object. The schema is stable: fields are only added, and a breaking change bumps `version`. This page documents version 1.
 
 ```json
 {

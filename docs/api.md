@@ -1,15 +1,8 @@
 # Subtitle API
 
-The subtitle service (`service/`, install with `uv sync --extra service`) is one
-FastAPI app: audio in, cues plus SRT and VTT out, in the original language and in one
-translation when asked for. It stores nothing. Every upload lives in its own request
-temp dir, under `VIDEO_SUBTITLES_SERVICE_TMPDIR` when set, and that dir is removed in a
-`finally` — after success and after every error.
+The subtitle service (`service/`, install with `uv sync --extra service`) is one FastAPI app: audio in, cues plus SRT and VTT out, in the original language and in one translation when asked for. It stores nothing. Every upload lives in its own request temp dir, under `VIDEO_SUBTITLES_SERVICE_TMPDIR` when set, and that dir is removed in a `finally` — after success and after every error.
 
-Run it with `uvicorn service.main:app`. The interactive schema is at `/docs` and the
-OpenAPI document at `/openapi.json`; the tables below are checked against that document
-by `service/tests/test_api_docs.py`, so a field, header or error code that is not in the
-schema fails the tests.
+Run it with `uvicorn service.main:app`. The interactive schema is at `/docs` and the OpenAPI document at `/openapi.json`; the tables below are checked against that document by `service/tests/test_api_docs.py`, so a field, header or error code that is not in the schema fails the tests.
 
 Three routes:
 
@@ -19,14 +12,7 @@ Three routes:
 
 ## POST /v1/subtitles
 
-Send the audio track of one video or audio file as a multipart body. The route answers
-JSON: the cues in the source language, the same cues as SRT and VTT, and the same three
-for the translated language when `translate_to` is set. Length is capped by the
-credential — 180 s for a demo code, 900 s for a visitor key — and the audio body at
-25,000,000 bytes (25 MB). Both caps are checked before any model call. At most
-`MAX_CONCURRENT_JOBS` jobs (a positive integer, default 2) run at once; a request
-that arrives when they are all running is refused with `429` and a `Retry-After`
-header, before any model call.
+Send the audio track of one video or audio file as a multipart body. The route answers JSON: the cues in the source language, the same cues as SRT and VTT, and the same three for the translated language when `translate_to` is set. Length is capped by the credential — 180 s for a demo code, 900 s for a visitor key — and the audio body at 25,000,000 bytes (25 MB). Both caps are checked before any model call. At most `MAX_CONCURRENT_JOBS` jobs (a positive integer, default 2) run at once; a request that arrives when they are all running is refused with `429` and a `Retry-After` header, before any model call.
 
 ### Request headers
 
@@ -36,10 +22,9 @@ A request needs exactly one way in: a demo code, or a visitor key with its prese
 | --- | --- | --- |
 | `X-Demo-Code` | nothing else | The demo gateway's virtual key. The service sends it to `DEMO_GATEWAY_URL` with the `demo` preset's models; with that variable unset, demo codes are refused with `demo_unavailable`. |
 | `X-Model-Key` | `X-Model-Preset` | The visitor's own provider key. It is never echoed, logged or stored, and never shown in `repr`. |
-| `X-Model-Preset` | `X-Model-Key` | A preset id from `GET /v1/presets`, for example `openai` or `groq`. The base URL always comes from the presets file, never from the request, so a request cannot choose where its key or audio goes. The presets file only accepts public `https://` URLs: a loopback, private or link-local address, `localhost`, or a name ending `.lan`, `.local` or `.internal` stops the service at startup. |
+| `X-Model-Preset` | `X-Model-Key` | A preset id from `GET /v1/presets`, for example `openai` or `groq`. The base URL always comes from the presets file, never from the request, so a request cannot choose where its key or audio goes. The presets file only accepts public `https://` URLs: a loopback, private or link-local address, `localhost`, or a name ending `.lan`, `.local`, `.internal` or `.localhost` stops the service at startup. |
 
-Sending both a demo code and a key is `ambiguous_credentials`; sending neither is
-`missing_credentials`.
+Sending both a demo code and a key is `ambiguous_credentials`; sending neither is `missing_credentials`.
 
 ### Request fields
 
@@ -53,10 +38,7 @@ The body is `multipart/form-data`; the text fields are optional.
 
 ### Response fields
 
-`200` answers this object. The translated fields are null when `translate_to` is not
-set, and also when ordinary translation failed: translation is best effort, so such a
-failure still answers `200` with the source subtitles and `translation_error` set. A
-spent, expired or invalid demo code instead answers `401` `demo_code_used_up`.
+`200` answers this object. The translated fields are null when `translate_to` is not set, and also when ordinary translation failed: translation is best effort, so such a failure still answers `200` with the source subtitles and `translation_error` set. A spent, expired or invalid demo code instead answers `401` `demo_code_used_up`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |

@@ -64,7 +64,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--min-hole` | Shortest stretch of speech with no caption, in seconds, that counts as a hole | `1.5` |
 | `--min-gap` | Shortest stretch with no caption at all, in seconds, that is transcribed again whatever the voice detector says | `20` |
 | `--min-music-gap` | Shortest stretch with no caption inside music, in seconds, that is transcribed again (see [songs](hole-repair.md)) | `3` |
-| `--repair-only` | Two-pass mode: repair the holes in an existing `<name>.<source>.srt` and `<name>.<target>.srt` pair without transcribing or translating the whole file again. Needs `--language`. | `False` |
+| `--repair-only` | Two-pass mode: repair the holes in an existing `<name>.<source>.srt` and `<name>.<target>.srt` pair without transcribing or translating the whole file again. Needs `--language` and `--translate-to`. Cannot be combined with `--overwrite`, `--skip-hole-repair` or `--embed`. | `False` |
 | `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
 | `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
 | `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |

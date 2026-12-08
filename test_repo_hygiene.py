@@ -488,14 +488,14 @@ class TestChangelogVersionAgrees(unittest.TestCase):
             copy = copy_repo(Path(tmp) / "repo")
             path = copy / "CHANGELOG.md"
             path.write_text(
-                path.read_text(encoding="utf-8").replace("## [0.3.0]", "## [0.4.0]", 1),
+                path.read_text(encoding="utf-8").replace("## [0.4.0]", "## [0.5.0]", 1),
                 encoding="utf-8",
             )
             problems = check_changelog_version(copy)
             self.assertTrue(problems)
             self.assertIn(
-                "newest CHANGELOG version heading '0.4.0' "
-                "does not equal pyproject.toml version '0.3.0'",
+                "newest CHANGELOG version heading '0.5.0' "
+                "does not equal pyproject.toml version '0.4.0'",
                 problems,
             )
 
