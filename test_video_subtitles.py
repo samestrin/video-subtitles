@@ -756,6 +756,31 @@ class TestFormattingEdgeCases(unittest.TestCase):
         self.assertEqual(detect_repeated_cue_runs(cues), [(0, 8, "good morning")])
         self.assertEqual(detect_word_loops(cues), [])
 
+    def test_suffix_copy_in_a_leading_mixed_cue_does_not_tip_the_count(self):
+        """EST-11362: the leading mirror of the case above. A copy that only ends a
+        mixed cue ('topic good morning') is trimmed from the span, so it must also be
+        dropped from the copy count: one mixed cue before 9 pure cues is 9 copies,
+        under the threshold, and the run check warns once about the 9 identical cues."""
+        texts = ["topic good morning"] + ["good morning"] * 9
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
+        runs = detect_repeated_cue_runs(cues)
+        loops = detect_word_loops(cues)
+        self.assertEqual(runs, [(1, 9, "good morning")])
+        self.assertEqual(loops, [])
+        self.assertEqual(video_subtitles._merge_cue_spans(runs + loops), [(1, 9)])
+
+    def test_leading_mixed_cue_keeps_one_copy_per_cue_suppression(self):
+        """EST-11362: one mixed cue before 10 pure cues gives exactly 10 eligible
+        copies, one per cue, so the cue-level run already reports the loop and the
+        word-level check stays quiet: one warning, not two."""
+        texts = ["topic good morning"] + ["good morning"] * 10
+        cues = [SubtitleCue(i + 1, float(i), i + 0.8, [t]) for i, t in enumerate(texts)]
+        runs = detect_repeated_cue_runs(cues)
+        loops = detect_word_loops(cues)
+        self.assertEqual(runs, [(1, 10, "good morning")])
+        self.assertEqual(loops, [])
+        self.assertEqual(video_subtitles._merge_cue_spans(runs + loops), [(1, 10)])
+
     def test_span_of_identical_cues_is_left_to_the_run_check(self):
         """A run of identical cues with one phrase copy per cue is
         detect_repeated_cue_runs' to report; the word-loop check stays quiet about it so
