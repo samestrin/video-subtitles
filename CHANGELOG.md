@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
 ### Fixed
 
 - Pin `av>=11,<19` in `pyproject.toml` and refresh `uv.lock` (EST-11072): faster-whisper 1.2.1 opens every local audio file with `av.open(..., metadata_errors="ignore")`, an argument PyAV 19 removed, so a fresh `uv sync` resolved av 19.0.2 on Python 3.12+ and every local transcription (any run without `--api-url`) failed with a `TypeError`. The lock now resolves av 15.1.0 (Python 3.9), 17.1.0 (3.10) and 18.1.1 (3.11+), and a new `test_decode_audio.py` decodes a PyAV-generated clip through `faster_whisper.decode_audio` so CI catches an av 19 reintroduction on the 3.12 leg.
@@ -133,7 +135,8 @@ First MVP release.
 - Progress bar for local transcription.
 - Unit test suite (94 tests, 97% line coverage) and an end-to-end verification script (`verify_video_subtitles.py`).
 
-[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/samestrin/video-subtitles/releases/tag/v0.1.0

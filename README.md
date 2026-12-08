@@ -47,7 +47,7 @@ video-subtitles --help
 Each release publishes the web demo and its subtitle API as one image. It serves the page and the API on port 8000; it does not run the command-line tool.
 
 ```bash
-docker run --rm --publish 8000:8000 ghcr.io/samestrin/video-subtitles:0.3.0
+docker run --rm --publish 8000:8000 ghcr.io/samestrin/video-subtitles:0.4.0
 ```
 
 Then open <http://127.0.0.1:8000>. The tag is the release version with no leading `v`. [Hosting the demo](docs/hosting.md) covers the settings and limits.
