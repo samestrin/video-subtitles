@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Pin `av>=11,<19` in `pyproject.toml` and refresh `uv.lock` (EST-11072): faster-whisper 1.2.1 opens every local audio file with `av.open(..., metadata_errors="ignore")`, an argument PyAV 19 removed, so a fresh `uv sync` resolved av 19.0.2 on Python 3.12+ and every local transcription (any run without `--api-url`) failed with a `TypeError`. The lock now resolves av 15.1.0 (Python 3.9), 17.1.0 (3.10) and 18.1.1 (3.11+), and a new `test_decode_audio.py` decodes a PyAV-generated clip through `faster_whisper.decode_audio` so CI catches an av 19 reintroduction on the 3.12 leg.
+
 ### Changed
 
 - Install with uv instead of pip (EST-10761): `pyproject.toml` is the one dependency source (the `requirements.txt` pins moved into `[project].dependencies` unchanged, and the test tools into the `dev` dependency group), and `uv.lock` is committed. Set up with `uv sync` (`uv sync --extra service` for the API service). CI and the release build run through a pinned `astral-sh/setup-uv` with `uv sync --locked`, `uv run` and `uv build`; the release still attaches the same sdist and wheel. Both Dockerfiles copy uv from the pinned `ghcr.io/astral-sh/uv:0.13.13` image and install with `uv sync --locked --no-dev`; the Parakeet server gets its own `servers/parakeet/pyproject.toml` and `uv.lock`. `requirements.txt` is removed.

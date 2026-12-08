@@ -36,6 +36,15 @@ def declared_dependencies():
     return toml.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["dependencies"]
 
 
+def normalized(requirement):
+    """The requirement in canonical form: setuptools rewrites specifier
+    order in the built metadata (``av>=11,<19`` becomes ``av<19,>=11``), so
+    an exact string comparison would false-fail on an order-only change."""
+    from packaging.requirements import Requirement
+
+    return str(Requirement(requirement))
+
+
 def installed_metadata():
     try:
         return importlib.metadata.metadata(DIST_NAME)
@@ -67,8 +76,8 @@ class TestInstalledDistribution(unittest.TestCase):
         # install must still be exactly [project].dependencies.
         base = [r.strip() for r in requires if "extra ==" not in r]
         self.assertEqual(
-            sorted(base),
-            sorted(declared_dependencies()),
+            sorted(normalized(r) for r in base),
+            sorted(normalized(r) for r in declared_dependencies()),
             "Installed dependencies must be exactly [project].dependencies, no second list",
         )
 
