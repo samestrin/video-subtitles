@@ -200,6 +200,21 @@ The tool never overwrites subtitles you already have: see [Existing subtitles](d
 
 `--check` has its own codes: `0` when the report has no `error` or `warn` finding, `1` when it has at least one, and `2` for a usage error or a path it cannot read. See [Check your subtitles](docs/check.md).
 
+## AXI mode for agents
+
+Pass `--axi` for a short, structured result suitable for an agent. AXI mode also turns on automatically when stdout is not a terminal; a person at a terminal keeps the output above unchanged.
+
+```bash
+video-subtitles lecture.mp4 --language en --axi          # TOON result
+video-subtitles lecture.mp4 --language en --axi --json   # the same data as JSON
+video-subtitles lecture.mp4 --language en --axi --min    # written paths only
+video-subtitles lecture.srt --check --axi                # TOON check report
+```
+
+A generation result lists every subtitle or embedded-video file written with its language, cue count, duration and engine, followed by totals for succeeded, skipped, refused and failed videos. Progress is short and goes to stderr, with no per-segment transcript chatter. Errors are structured on stdout with a code, message and next-step hint, and keep the exit codes above. `--check --axi` is TOON of the same version-1 report as `--check --json`.
+
+Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with AXI. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
+
 ## How it works
 
 1. FFmpeg extracts the main audio track to a temporary 16 kHz mono WAV file, removed when the video is done.
@@ -224,6 +239,8 @@ A `tqdm` progress bar shows the audio processed, the speed and the current text.
 ## Documentation
 
 - [Command-line reference](docs/usage.md): every option, with examples.
+- [AXI output mode](docs/axi.md): TOON, JSON and paths-only output for agents, structured errors and exit codes.
+- [AXI audit](docs/axi-audit.md): the ten AXI principles, evidence and remaining gaps.
 - [Choosing a speech-to-text setup](docs/choosing-a-setup.md): results from real shows, how to choose, and Parakeet or Whisper.
 - [Choose the engine per language](docs/engines.md): the engines file, `--show-engines` and the fallback on loops.
 - [Two-pass translation](docs/translation.md): how `--translate-to` works, the language check, and choosing a translation model (Qwen, Hy-MT3).

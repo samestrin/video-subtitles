@@ -306,7 +306,7 @@ class TestCliUsageDocs(unittest.TestCase):
         # The real pre-change README usage block listed neither --check, --against nor --json.
         readme = USAGE_PAGE.read_text(encoding="utf-8")
         block = cli_usage_block(readme)
-        old_block = block.replace(" [--check] [--against TRANSLATED] [--json]", "")
+        old_block = block.replace(" [--check]", "").replace(" [--against TRANSLATED]", "").replace(" [--json]", "")
         self.assertNotEqual(old_block, block)
         bad_readme = readme.replace(block, old_block, 1)
         problems = check_cli_usage(bad_readme)

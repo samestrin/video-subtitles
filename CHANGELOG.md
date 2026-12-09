@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- AXI output mode in the main `video-subtitles` CLI (EST-11343, v0.5.0): `--axi` selects TOON output, and AXI turns on automatically when stdout is not a terminal while interactive terminal output stays unchanged. Generation prints one result containing every written subtitle/embedded-video path with its language, cue count, duration and engine, plus succeeded/skipped/refused/failed totals; `--json` prints the same data as JSON and `--min` prints written paths only. Progress is short and on stderr with per-segment progress disabled, errors are structured on stdout with `code`, `message` and `hint`, and existing exit codes 0/1/2/3 are preserved. `--check --axi` encodes the unchanged version-1 JSON report as TOON. Inapplicable flags (`--show-engines` under AXI, `--min` for a check or with `--json`) are usage errors instead of being ignored. `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference document the schema, behavior, evidence and remaining AXI gaps; `test_axi.py` runs the real CLI behavior and parses its output.
+
 ### Changed
 
 - Docs: the speed row of the Parakeet/Whisper table in `docs/choosing-a-setup.md` now compares both engines on the same GPU and the same clip (an RTX 3090, the 3-minute "Ada & Zangemann" clip): about 0.75 s for Parakeet and about 8 s for Whisper `large-v3`. The old row gave Whisper's time with no GPU and on a different file. In `docs/translation.md`, the model table notes say times compare only on the same machine, Hy-MT3 is called the slower of the two Mac runs (not the slowest of all four), and the thinking-on score is explained.
