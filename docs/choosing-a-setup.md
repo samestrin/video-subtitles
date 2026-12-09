@@ -46,5 +46,5 @@ The missed-line numbers come from a comparison with the human-made subtitles in 
 | Shouting, speech over loud music | Often skipped, with no text | Skipped when VAD is on; use `--fill-gaps` |
 | Mixing in English words | Sometimes, on accented speech (e.g. Mexican Spanish) | Rare when `--language` is set |
 | Translation | No (use `--translate-to`) | To English only (`--task translate`) |
-| Speed (speech-to-text step) | About 12 seconds for 40 minutes on an RTX 3090 | About 3 minutes for 47 minutes |
+| Speed (speech-to-text step) | About 0.75 seconds for a 3-minute clip on an RTX 3090 (about 240x real time) | About 8 seconds for the same clip with `large-v3` on the same RTX 3090 (about 20x real time) |
 | GPU memory | About 2-3 GB | About 3-4 GB for `large-v3` |

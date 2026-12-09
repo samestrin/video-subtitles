@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Docs: the speed row of the Parakeet/Whisper table in `docs/choosing-a-setup.md` now compares both engines on the same GPU and the same clip (an RTX 3090, the 3-minute "Ada & Zangemann" clip): about 0.75 s for Parakeet and about 8 s for Whisper `large-v3`. The old row gave Whisper's time with no GPU and on a different file. In `docs/translation.md`, the model table notes say times compare only on the same machine, Hy-MT3 is called the slower of the two Mac runs (not the slowest of all four), and the thinking-on score is explained.
 - Docs: `docs/translation.md` has a new section, "Choosing a translation model": Qwen4-35B-A3B (thinking on and off), Qwen3.6-35B-A3B and Tencent's Hy-MT3-30B-A3B, scored on the FSFE's German subtitles of "Ada & Zangemann" against its English subtitles, with times and failed replies. It notes that `mlx_lm.server` cuts replies at 512 tokens unless it is started with `--max-tokens 4096`, and that Hy-MT3 works best as Tencent's official GGUF on llama.cpp.
 - Docs: the real show titles in `docs/choosing-a-setup.md`, this changelog, `test_hallucinations.py` and a code comment are replaced with plain descriptions (a French TV drama, a Mexican TV drama, an Italian TV drama). The results and numbers stay the same.
 
