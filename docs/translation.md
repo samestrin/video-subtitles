@@ -41,8 +41,9 @@ How to read it:
 
 - All four are close. The reference is one human translation, so a different but correct wording also lowers the score; a few points of BLEU is not a clear win.
 - A failed reply is one the tool sent again or split: invalid JSON, a missing cue ID (the model merged two cues), or an empty cue. The tool recovered every one, and every run translated all 856 cues. Failed replies cost time, not cues.
-- Thinking on was 1.8x slower and scored a little lower here. In an earlier test on Italian, thinking on kept the meaning better when a sentence was split across two cues. Try both on your own videos.
-- The Hy-MT3 MLX build often broke the JSON the tool asks for, so it was the slowest. In an earlier test on 200 Spanish cues, Tencent's official GGUF of the same model (`Hy-MT3-30B-A3B-Q4_K_M` on `llama-server --jinja -c 8192`) returned valid JSON for every batch and scored level with Qwen3.8-27B. For Hy-MT3, use the official GGUF on llama.cpp. The smaller Hy-MT3 7B and 1.8B scored lower in that test.
+- Compare times only on the same machine. The two Qwen4 runs shared their server with other jobs, so their times are rough.
+- Thinking on was 1.8x slower and scored a little lower here. The 30-second windows do not count words that move to the wrong cue, and with thinking off Qwen4 did move some: "on the schoolyard" and "to their friends" swapped cues. In an earlier test on Italian, thinking on kept the meaning better when a sentence was split across two cues. Try both on your own videos.
+- The Hy-MT3 MLX build often broke the JSON the tool asks for, so it was the slower of the two Mac runs (1017 s against 617 s for Qwen3.6). In an earlier test on 200 Spanish cues, Tencent's official GGUF of the same model (`Hy-MT3-30B-A3B-Q4_K_M` on `llama-server --jinja -c 8192`) returned valid JSON for every batch and scored level with Qwen3.8-27B. For Hy-MT3, use the official GGUF on llama.cpp. The smaller Hy-MT3 7B and 1.8B scored lower in that test.
 
 **`mlx_lm.server` needs `--max-tokens`.** Its default reply limit is 512 tokens, and the tool does not send its own limit, so a 40-cue batch is cut off in the middle and fails as invalid JSON. Start the server with `--max-tokens 4096`. For a Qwen model with thinking off, also add `--chat-template-args '{"enable_thinking": false}'`.
 
