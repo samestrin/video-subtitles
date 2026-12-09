@@ -3227,7 +3227,7 @@ TRANSLATION_CONTEXT_CUES = 5
 # Extra attempts for one batch before it is split in half
 TRANSLATION_RETRIES = 2
 # A run this long of identical source cues is a Whisper loop, not dialogue, so translation stops.
-# Real dialogue repeats too (Petra S01e01 has the same line 5 times in one scene).
+# Real dialogue repeats too (one episode of an Italian TV drama has the same line 5 times in one scene).
 LOOP_GATE_MIN_RUN = 10
 # The gate error lists at most this many loop runs, worst first, then counts the rest
 LOOP_GATE_MAX_LISTED = 20
