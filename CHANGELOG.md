@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- Docs: `docs/translation.md` has a new section, "Choosing a translation model": Qwen4-35B-A3B (thinking on and off), Qwen3.6-35B-A3B and Tencent's Hy-MT3-30B-A3B, scored on the FSFE's German subtitles of "Ada & Zangemann" against its English subtitles, with times and failed replies. It notes that `mlx_lm.server` cuts replies at 512 tokens unless it is started with `--max-tokens 4096`, and that Hy-MT3 works best as Tencent's official GGUF on llama.cpp.
 - Docs: the real show titles in `docs/choosing-a-setup.md`, this changelog, `test_hallucinations.py` and a code comment are replaced with plain descriptions (a French TV drama, a Mexican TV drama, an Italian TV drama). The results and numbers stay the same.
 
 ## [0.4.0] - 2026-12-08

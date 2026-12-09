@@ -226,7 +226,7 @@ A `tqdm` progress bar shows the audio processed, the speed and the current text.
 - [Command-line reference](docs/usage.md): every option, with examples.
 - [Choosing a speech-to-text setup](docs/choosing-a-setup.md): results from real shows, how to choose, and Parakeet or Whisper.
 - [Choose the engine per language](docs/engines.md): the engines file, `--show-engines` and the fallback on loops.
-- [Two-pass translation](docs/translation.md): how `--translate-to` works, and the language check.
+- [Two-pass translation](docs/translation.md): how `--translate-to` works, the language check, and choosing a translation model (Qwen, Hy-MT3).
 - [Repairing caption holes](docs/hole-repair.md): hole repair, `--repair-only` and filling gaps.
 - [Existing subtitles](docs/existing-subtitles.md): when a video is refused, and `--overwrite`.
 - [Check your subtitles](docs/check.md): every check, an example report, and the try-again loop.
