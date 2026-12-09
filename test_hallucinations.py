@@ -29,8 +29,8 @@ def texts(cues):
     return [c.text for c in cues]
 
 
-# The three lines the operator found in Petra S1E03, and the credit line from the batch
-PETRA_LINES = [
+# Three lines found in an episode of an Italian TV drama, and the credit line from the batch
+ITALIAN_TV_LINES = [
     "♪ Grazie a tutti per aver guardato il video. ♪",
     "♪ Grazie per la visione! ♪",
     "♪ Autore dei sottotitoli e revisione a cura di QTSS ♪",
@@ -64,8 +64,8 @@ KNOWN_GOOD = [
 
 
 class TestFindHallucination(unittest.TestCase):
-    def test_petra_lines_are_hallucinations_in_italian(self):
-        for text in PETRA_LINES:
+    def test_italian_tv_lines_are_hallucinations_in_italian(self):
+        for text in ITALIAN_TV_LINES:
             with self.subTest(text=text):
                 self.assertIsNotNone(find_hallucination(text, "it"))
 
@@ -88,7 +88,7 @@ class TestFindHallucination(unittest.TestCase):
 
 
 class TestHoleRepairDropsHallucinations(unittest.TestCase):
-    def test_petra_lines_added_over_music_are_dropped_and_logged(self):
+    def test_italian_tv_lines_added_over_music_are_dropped_and_logged(self):
         cues = [cue(1, 0.0, 2.0, "Ciao."), cue(2, 50.0, 52.0, "Addio.")]
         slices = transcriber({10.0: "Grazie a tutti per aver guardato il video.", 30.0: "Grazie per la visione!"})
         with self.assertLogs(video_subtitles.logger, "INFO") as logs:

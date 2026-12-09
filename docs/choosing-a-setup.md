@@ -11,13 +11,13 @@ No single speech-to-text model or setting works best for every video. Results de
 
 | Show | Audio | Setup | Result |
 |---|---|---|---|
-| Culte (2024) | French, 47 min | Whisper `large-v3` | Looped: one line 38 times. Translation stopped. |
-| Culte (2024) | French, 47 min | Whisper `large-v3`, `--temperature 0.2` | Looped worse: one line 123 times. |
-| Culte (2024) | French, 47 min | Whisper `large-v2` | Worked. |
-| Culte (2024) | French, 12 episodes | Parakeet | Worked on all 12, with no loops. About 12 seconds per episode for the speech-to-text step. |
-| Juegos de amor y poder (2025) | Mexican Spanish, 49 min | Parakeet | Missed 7% of the lines (shouting, parties). 23 lines had English words mixed in, such as "And you también". |
-| Juegos de amor y poder (2025) | Mexican Spanish, 49 min | Whisper `large-v3` | No loops and no English words, but missed 10% of the lines. |
-| Juegos de amor y poder (2025) | Mexican Spanish, 49 min | Whisper `large-v3`, `--fill-gaps` | Missed 4% of the lines. Some recovered lines in loud scenes were misheard. |
+| A French TV drama | French, 47 min | Whisper `large-v3` | Looped: one line 38 times. Translation stopped. |
+| A French TV drama | French, 47 min | Whisper `large-v3`, `--temperature 0.2` | Looped worse: one line 123 times. |
+| A French TV drama | French, 47 min | Whisper `large-v2` | Worked. |
+| A French TV drama | French, 12 episodes | Parakeet | Worked on all 12, with no loops. About 12 seconds per episode for the speech-to-text step. |
+| A Mexican TV drama | Mexican Spanish, 49 min | Parakeet | Missed 7% of the lines (shouting, parties). 23 lines had English words mixed in, such as "And you también". |
+| A Mexican TV drama | Mexican Spanish, 49 min | Whisper `large-v3` | No loops and no English words, but missed 10% of the lines. |
+| A Mexican TV drama | Mexican Spanish, 49 min | Whisper `large-v3`, `--fill-gaps` | Missed 4% of the lines. Some recovered lines in loud scenes were misheard. |
 
 The missed-line numbers come from a comparison with the human-made subtitles in the video file.
 
