@@ -22,3 +22,9 @@ def _no_music_tagger_download(request, monkeypatch):
         raise RuntimeError("tests do not download the music tagger")
 
     monkeypatch.setattr(video_subtitles, "load_music_tagger", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _terminal_output_for_legacy_cli_tests(request, monkeypatch):
+    if request.module.__name__ != "test_axi":
+        monkeypatch.setattr(video_subtitles, "_stdout_is_terminal", lambda: True)

@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -54,7 +56,7 @@ def toon_value(token):
 def parse_generation_toon(text):
     """Decode the generation result's tabular files and nested summary."""
     lines = text.splitlines()
-    if not lines or not lines[0].startswith("files["):
+    if not lines or not (lines[0].startswith("files[") or lines[0] == "files: []"):
         raise AssertionError(f"not a generation TOON result: {text!r}")
     if lines[0] == "files: []":
         count = 0
@@ -165,6 +167,42 @@ class TestGenerationOutput(AXICase):
         self.assertEqual(code, 0)
         self.assertEqual(parse_generation_toon(out)["files"][0]["engine"], "small")
 
+    def test_translation_lists_source_and_target_outputs(self):
+        translated = [SubtitleCue(1, 0.0, 2.0, ["Bonjour"]), SubtitleCue(2, 2.0, 4.0, ["Monde"])]
+        with mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
+                mock.patch.object(video_subtitles, "translate_cues", return_value=translated):
+            code, out, _, _ = self.run_generation([
+                "--axi", "--language", "en", "--translate-to", "fr",
+                "--llm-url", "http://llm", "--llm-model", "translator",
+            ])
+        self.assertEqual(code, 0)
+        files = parse_generation_toon(out)["files"]
+        self.assertEqual([row["path"] for row in files], [
+            str(self.temp_dir / "clip.en.srt"), str(self.temp_dir / "clip.fr.srt"),
+        ])
+        self.assertEqual([row["language"] for row in files], ["en", "fr"])
+        self.assertTrue(all(row["cues"] == 2 and row["duration"] == 12.5 for row in files))
+
+    def test_embed_lists_the_subtitle_and_video_outputs(self):
+        with mock.patch.object(video_subtitles, "embed_subtitles_into_container") as embed:
+            code, out, _, _ = self.run_generation(["--axi", "--embed"])
+        self.assertEqual(code, 0)
+        embed.assert_called_once()
+        self.assertEqual([row["path"] for row in parse_generation_toon(out)["files"]], [
+            str(self.temp_dir / "clip.srt"), str(self.temp_dir / "clip_subtitled.mp4"),
+        ])
+
+    def test_already_done_is_a_definitive_empty_result(self):
+        (self.temp_dir / "clip.srt").write_text("existing", encoding="utf-8")
+        (self.temp_dir / "clip_subtitled.mp4").write_text("existing", encoding="utf-8")
+        code, out, _, transcribe = self.run_generation(["--axi", "--embed"])
+        self.assertEqual(code, 0)
+        self.assertEqual(parse_generation_toon(out), {
+            "files": [],
+            "summary": {"videos": 1, "succeeded": 0, "skipped": 1, "refused": 0, "failed": 0},
+        })
+        transcribe.assert_not_called()
+
 
 class TestAXIErrorsAndFlags(AXICase):
     def test_runtime_error_is_structured_and_exits_one(self):
@@ -226,6 +264,17 @@ class TestAXIErrorsAndFlags(AXICase):
 
 
 class TestCheckAXI(AXICase):
+    def test_real_entry_point_defaults_to_toon_when_stdout_is_a_pipe(self):
+        root = Path(video_subtitles.__file__).resolve().parent
+        proc = subprocess.run(
+            [sys.executable, str(root / "video_subtitles.py"), "fixtures/check/good.srt", "--check", "--language", "en"],
+            cwd=root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("version: 1\nsummary:\n"), proc.stdout)
+        self.assertIn("files[1]:", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+
     def test_check_json_schema_is_unchanged_and_default_axi_is_toon(self):
         fixture = Path(video_subtitles.__file__).resolve().parent / "fixtures" / "check" / "good.srt"
         argv = [str(fixture), "--check", "--language", "en"]
