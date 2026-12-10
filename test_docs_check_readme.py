@@ -1,7 +1,7 @@
-"""Regression checks for the "Check your subtitles" documentation (epic 07 T6, EST-9481).
+"""Regression checks for the "Check your subtitles" documentation (epic 07 T6, review follow-up).
 
 The page moved from the README to docs/check.md, and the CLI usage block to docs/usage.md
-(EST-10797). The example reports on the page are the real output of `--check` on committed fixtures, so
+(review follow-up). The example reports on the page are the real output of `--check` on committed fixtures, so
 this test runs each documented command and compares its output byte for byte. The list of
 checks the page must explain is read from the engine's own settings table, so a finding type
 added without documentation fails here. The CLI usage block must list the same options as the
@@ -85,7 +85,8 @@ def run_command(command: str):
     previous = os.getcwd()
     os.chdir(REPO_ROOT)
     try:
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), no_network():
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), no_network(), \
+                unittest.mock.patch.object(__import__("sys"), "argv", ["video_subtitles.py"]):
             try:
                 code = video_subtitles.main(argv)
             except SystemExit as e:
@@ -206,7 +207,9 @@ def check_cli_usage(readme: str) -> list:
     block = cli_usage_block(readme)
     if not block:
         return ["docs/usage.md has no CLI usage block"]
-    if normalized_usage(block) != normalized_usage(video_subtitles.build_parser().format_usage()):
+    with unittest.mock.patch.object(__import__("sys"), "argv", ["video_subtitles.py"]):
+        expected_usage = video_subtitles.build_parser().format_usage()
+    if normalized_usage(block) != normalized_usage(expected_usage):
         problems.append("the docs/usage.md CLI usage block does not match the parser's usage")
     for flag in ("--check", "--against TRANSLATED", "--json"):
         if flag not in block:
@@ -315,7 +318,8 @@ class TestCliUsageDocs(unittest.TestCase):
         self.assertIn("the docs/usage.md CLI usage block is missing --json", problems)
 
     def test_known_good_usage_block_passes(self):
-        usage = video_subtitles.build_parser().format_usage()
+        with unittest.mock.patch.object(__import__("sys"), "argv", ["video_subtitles.py"]):
+            usage = video_subtitles.build_parser().format_usage()
         readme = (
             "# Project\n\n## CLI usage\n\n```text\n"
             + usage

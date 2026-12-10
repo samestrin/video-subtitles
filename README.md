@@ -27,7 +27,7 @@ You can't always find subtitles for the videos you'd like to watch.
 
 ## Install
 
-You need [FFmpeg](https://ffmpeg.org/) on your `PATH` and Python 3.9 through 3.12 (CPython, for the CTranslate2 wheels).
+You need [FFmpeg](https://ffmpeg.org/) on your `PATH` and Python 3.9 through 3.13 (CPython, for the CTranslate2 wheels).
 
 - macOS: `brew install ffmpeg`
 - Ubuntu or Debian: `sudo apt update && sudo apt install -y ffmpeg`
@@ -35,10 +35,11 @@ You need [FFmpeg](https://ffmpeg.org/) on your `PATH` and Python 3.9 through 3.1
 
 ### With uv
 
-Install the `video-subtitles` command with [uv](https://docs.astral.sh/uv/):
+Install the `video-subtitles` command with [uv](https://docs.astral.sh/uv/) (tested on Python 3.9 and 3.12; Python 3.13 also installs and works):
 
 ```bash
-uv tool install git+https://github.com/samestrin/video-subtitles.git
+uv tool install --python 3.12 git+https://github.com/samestrin/video-subtitles.git
+uv tool upgrade video-subtitles
 video-subtitles --help
 ```
 
@@ -83,8 +84,8 @@ The check finds the loop in the bundled file and prints the settings to try:
 fixtures/check/loop.srt: 1 finding(s) (1 error, 0 warn, 0 info)
   repeated_cues (1):
     [error] repeated_cues 00:00:06,000 --> 00:00:29,800: cues 3-14 repeat "Thank you for watching."
-    try (template): python video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
-    try (template): python video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
+    try (template): video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
+    try (template): video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
   past_media_end: skipped: no media duration
   speech_hole: skipped: no audio
   music_hole: skipped: no audio
@@ -108,7 +109,7 @@ python video_subtitles.py [options] [input]
 | `python video_subtitles.py VIDEO --translate-to en --llm-url URL --llm-model NAME` | Transcribes in the original language, then translates the text with a chat LLM. |
 | `python video_subtitles.py VIDEO --embed` | Also writes a copy of the video with the subtitles as a soft track. |
 | `python video_subtitles.py FILE --check` | Reports problems in subtitles you already have. Writes nothing. |
-| `python video_subtitles.py --show-engines` | Prints which engine each language uses, then exits. |
+| `python video_subtitles.py --show-engines` | Prints which engine each language uses as a human-readable table, including in a pipe, then exits. |
 
 Transcribe a folder of Spanish videos into SRT and VTT:
 
@@ -201,7 +202,7 @@ The tool never overwrites subtitles you already have: see [Existing subtitles](d
 
 `--check` has its own codes: `0` when the report has no `error` or `warn` finding, `1` when it has at least one, and `2` for a usage error or a path it cannot read. See [Check your subtitles](docs/check.md).
 
-## AXI mode for agents
+## AXI mode for agents (unreleased, planned 0.5.0)
 
 Pass `--axi` for a short, structured result suitable for an agent. AXI mode also turns on automatically when stdout is not a terminal; a person at a terminal keeps the output above unchanged. Set `VIDEO_SUBTITLES_OUTPUT=human` to keep the original output in pipes and cron, or `VIDEO_SUBTITLES_OUTPUT=axi` to select AXI everywhere.
 
@@ -219,7 +220,7 @@ Flags that do not apply are usage errors rather than being ignored: `--min` cann
 ## How it works
 
 1. FFmpeg extracts the main audio track to a temporary 16 kHz mono WAV file, removed when the video is done.
-2. Speech-to-text runs on `faster-whisper` (CTranslate2), which is up to 4 times faster than the reference Whisper and uses less memory, or on a remote server with `--api-url`. Any server with the OpenAI `/v1/audio/transcriptions` endpoint can work: speaches (formerly faster-whisper-server) is tested; vLLM and LocalAI should work but are untested; Ollama has no such endpoint. The included [Parakeet server](docs/parakeet-server.md) is a faster option for European languages that rarely loops.
+2. Speech-to-text runs on `faster-whisper` (CTranslate2), whose [upstream benchmark reports up to 4 times the speed](https://github.com/SYSTRAN/faster-whisper#benchmark) of reference Whisper and lower memory use, or on a remote server with `--api-url`. Any server with the OpenAI `/v1/audio/transcriptions` endpoint can work: speaches (formerly faster-whisper-server) is tested; vLLM and LocalAI should work but are untested; Ollama has no such endpoint. The included [Parakeet server](docs/parakeet-server.md) is a faster option for European languages that rarely loops.
 3. The local model picks CUDA when it is available and falls back from `float16` to `int8` or `float32`, and to the CPU if CUDA fails at load or during transcription. In batch mode the model is loaded once for all files.
 4. Words are grouped into cues of at most 2 lines and about 42 characters per line, with balanced lines and breaks at punctuation. Silero VAD ends each cue when the voice stops.
 5. [Hole repair](docs/hole-repair.md) looks for speech and songs with no caption and transcribes them again. `--fill-gaps` does the same for every gap of 3 seconds or more.
@@ -260,7 +261,7 @@ A `tqdm` progress bar shows the audio processed, the speed and the current text.
 ```bash
 uv sync --extra service
 uv run ruff check .
-uv run pytest --cov=video_subtitles --cov=service --cov-report=term-missing
+uv run pytest --cov=video_subtitles --cov=video_subtitles_service --cov-report=term-missing
 ```
 
 CI runs these on Python 3.9 and 3.12, plus the web tests, the image build and `actionlint`. The web tests run from `web/`:

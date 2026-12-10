@@ -696,7 +696,7 @@ class TestFormattingEdgeCases(unittest.TestCase):
 
     @staticmethod
     def split_phrase_loop():
-        """Synthetic: normal speech, then Whisper loops 'ein kleiner Schuh' split differently per cue (EST-11081)."""
+        """Synthetic: normal speech, then Whisper loops 'ein kleiner Schuh' split differently per cue (review follow-up)."""
         speech = [
             "Guten Morgen, wie war die Reise?",
             "Lang, aber der Zug war pünktlich.",
@@ -733,7 +733,7 @@ class TestFormattingEdgeCases(unittest.TestCase):
         self.assertEqual(detect_word_loops(cues), [])
 
     def test_other_words_between_copies_are_not_a_word_loop(self):
-        """EST-11278: 10 cues of the phrase, 8 cues of 'good morning topicN', then the
+        """review follow-up: 10 cues of the phrase, 8 cues of 'good morning topicN', then the
         phrase again. The topic words between the copies are real speech, not fragments
         of the phrase, so they must not chain into a loop. The ten identical cues at the
         start are still reported by detect_repeated_cue_runs (its job, unchanged); the
@@ -757,7 +757,7 @@ class TestFormattingEdgeCases(unittest.TestCase):
         self.assertEqual(detect_word_loops(cues), [])
 
     def test_suffix_copy_in_a_leading_mixed_cue_does_not_tip_the_count(self):
-        """EST-11362: the leading mirror of the case above. A copy that only ends a
+        """review follow-up: the leading mirror of the case above. A copy that only ends a
         mixed cue ('topic good morning') is trimmed from the span, so it must also be
         dropped from the copy count: one mixed cue before 9 pure cues is 9 copies,
         under the threshold, and the run check warns once about the 9 identical cues."""
@@ -770,7 +770,7 @@ class TestFormattingEdgeCases(unittest.TestCase):
         self.assertEqual(video_subtitles._merge_cue_spans(runs + loops), [(1, 9)])
 
     def test_leading_mixed_cue_keeps_one_copy_per_cue_suppression(self):
-        """EST-11362: one mixed cue before 10 pure cues gives exactly 10 eligible
+        """review follow-up: one mixed cue before 10 pure cues gives exactly 10 eligible
         copies, one per cue, so the cue-level run already reports the loop and the
         word-level check stays quiet: one warning, not two."""
         texts = ["topic good morning"] + ["good morning"] * 10
@@ -1238,12 +1238,12 @@ class TestMainFlows(unittest.TestCase):
             self.assertEqual(main([str(self.video)]), 1)
 
     def test_missing_input(self):
-        self.assertEqual(main([str(self.temp_dir / "missing.mp4")]), 1)
+        self.assertEqual(main([str(self.temp_dir / "missing.mp4")]), 2)
 
     def test_no_videos_found(self):
         empty_dir = self.temp_dir / "empty"
         empty_dir.mkdir()
-        self.assertEqual(main([str(empty_dir)]), 1)
+        self.assertEqual(main([str(empty_dir)]), 2)
 
     def test_remote_server_unreachable(self):
         with mock.patch.object(video_subtitles, "check_remote_api_health", return_value=False):
@@ -1324,7 +1324,7 @@ class TestRerunsAndFailures(unittest.TestCase):
         self.assertTrue(self.srt.exists(), "Subtitles must be kept when embedding fails")
 
     def test_existing_outputs_are_refused(self):
-        # EST-9216: the old silent skip is now an explicit refusal with exit code 3
+        # review follow-up: the old silent skip is now an explicit refusal with exit code 3
         self.srt.write_text("hand edited", encoding="utf-8")
         code, fake_transcribe, _ = self.run_main([str(self.video)])
         self.assertEqual(code, 3)
@@ -1344,7 +1344,7 @@ class TestRerunsAndFailures(unittest.TestCase):
         self.assertIn("New text", self.srt.read_text(encoding="utf-8"))
 
     def test_partial_both_pair_is_refused(self):
-        # EST-9216: a partial srt+vtt pair counts as existing; the missing half is not written
+        # review follow-up: a partial srt+vtt pair counts as existing; the missing half is not written
         self.srt.write_text("hand edited", encoding="utf-8")
         code, fake_transcribe, _ = self.run_main([str(self.video), "--output-format", "both"])
         self.assertEqual(code, 3)
@@ -1374,15 +1374,15 @@ class TestRerunsAndFailures(unittest.TestCase):
         self.assertEqual(fake_embed.call_args[1]["language"], "fr")
         self.assertEqual(self.srt.read_text(encoding="utf-8"), "hand edited")
 
-    def test_same_named_videos_are_both_processed(self):
+    def test_same_named_videos_are_a_usage_error(self):
         (self.temp_dir / "clip.mkv").write_text("dummy", encoding="utf-8")
         code, fake_transcribe, _ = self.run_main([str(self.temp_dir)])
-        self.assertEqual(code, 0)
-        self.assertEqual(fake_transcribe.call_count, 2)
+        self.assertEqual(code, 2)
+        fake_transcribe.assert_not_called()
 
 
 class TestExistingSubtitlesGuard(unittest.TestCase):
-    """EST-9216: refuse videos whose final subtitle files exist, keep the batch going, exit 3."""
+    """review follow-up: refuse videos whose final subtitle files exist, keep the batch going, exit 3."""
 
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="test_guard_"))
@@ -1525,7 +1525,7 @@ def ffprobe_json(*tags):
 
 
 class TestEmbeddedTrackGuard(unittest.TestCase):
-    """EST-9217: refuse videos that already carry a subtitle track in the known language."""
+    """review follow-up: refuse videos that already carry a subtitle track in the known language."""
 
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="test_track_guard_"))
@@ -1717,7 +1717,7 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
     def test_no_shell_true_anywhere(self):
         import ast
         root = Path(video_subtitles.__file__).resolve().parent
-        sources = [root / "video_subtitles.py", *sorted((root / "service").rglob("*.py"))]
+        sources = [root / "video_subtitles.py", *sorted((root / "video_subtitles_service").rglob("*.py"))]
         offenders = []
         for source in sources:
             for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
@@ -2330,17 +2330,18 @@ class TestTwoPassMain(unittest.TestCase):
         fake_transcribe.assert_not_called()
         self.assertTrue((self.temp_dir / "clip.en.srt").exists())
 
-    def test_reused_source_gets_display_time_and_matches_target(self):
+    def test_reused_source_keeps_its_timing_while_target_gets_display_time_updates(self):
         short = [SubtitleCue(1, 0.0, 0.3, ["Sì."]), SubtitleCue(2, 5.0, 6.5, ["Quale strada?"])]
         source_path = self.temp_dir / "clip.it.srt"
         source_path.write_text(render_srt(short), encoding="utf-8")
         code, _, _, _ = self.run_main(["--language", "it"])
         self.assertEqual(code, 0)
-        source = source_path.read_text(encoding="utf-8")
         target = (self.temp_dir / "clip.en.srt").read_text(encoding="utf-8")
         timing = lambda s: re.findall(r".* --> .*", s)  # noqa: E731
-        self.assertEqual(timing(source), timing(target))
-        self.assertIn("00:00:00,000 --> 00:00:01,000", source)
+        source = source_path.read_text(encoding="utf-8")
+        self.assertEqual(source, render_srt(short))
+        self.assertNotEqual(timing(source), timing(target))
+        self.assertIn("00:00:00,000 --> 00:00:01,000", target)
 
     def test_overwrite_transcribes_again(self):
         (self.temp_dir / "clip.it.srt").write_text(render_srt(self.source_cues), encoding="utf-8")
@@ -2349,7 +2350,7 @@ class TestTwoPassMain(unittest.TestCase):
         fake_transcribe.assert_called_once()
 
     def test_existing_target_is_refused(self):
-        # EST-9216: the target-language file is a final output, so it is guarded
+        # review follow-up: the target-language file is a final output, so it is guarded
         target = self.temp_dir / "clip.en.srt"
         target.write_text("done", encoding="utf-8")
         code, fake_transcribe, fake_llm, _ = self.run_main([])
@@ -2392,7 +2393,7 @@ class TestTwoPassMain(unittest.TestCase):
         fake_llm.assert_called()
 
     def test_loop_gate_lists_every_long_run_worst_first(self):
-        # EST-9567: several loops in one episode must all be named, not only the worst
+        # review follow-up: several loops in one episode must all be named, not only the worst
         self.source_cues = make_cues(["Prima."] * 10 + ["Ponte."] + ["Seconda."] * 12)
         with self.assertLogs("video_subtitles", level="WARNING") as logs:
             code, _, fake_llm, _ = self.run_main([])
@@ -2410,7 +2411,7 @@ class TestTwoPassMain(unittest.TestCase):
         self.assertFalse(any("Short repeated-cue runs" in m for m in logs.output))
 
     def test_loop_gate_errors_on_long_run_and_warns_on_short_ones(self):
-        # EST-9567: the 12-run stops the file; the 5-run and 3-run get one warning summary line
+        # review follow-up: the 12-run stops the file; the 5-run and 3-run get one warning summary line
         self.source_cues = make_cues(
             ["Lunga."] * 12 + ["Ponte."] + ["Corta."] * 5 + ["Ponte due."] + ["Breve."] * 3
         )

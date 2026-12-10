@@ -16,7 +16,7 @@ RUN apt-get update -qq \
 WORKDIR /app
 COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY video_subtitles.py ./
-COPY service ./service
+COPY video_subtitles_service ./video_subtitles_service
 # The locked runtime and service dependencies only, installed (not editable) into
 # /app/.venv with the image's own Python.
 ENV UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
@@ -29,4 +29,4 @@ COPY web/samples ./web/samples
 COPY --from=web-assets /app/web/vendor ./web/vendor
 
 EXPOSE 8000
-CMD ["uvicorn", "service.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "video_subtitles_service.main:app", "--host", "0.0.0.0", "--port", "8000"]

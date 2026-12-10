@@ -1,5 +1,5 @@
 """
-service/tests/test_web_languages.py - the web page's language list still matches the tool's.
+video_subtitles_service/tests/test_web_languages.py - the web page's language list still matches the tool's.
 
 web/src/languages.js feeds the page's language and translate-to selectors. It
 is generated from video_subtitles.WHISPER_LANGUAGES, and the service refuses a

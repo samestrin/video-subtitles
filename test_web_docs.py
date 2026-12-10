@@ -1,6 +1,6 @@
 """Regression checks for the user-facing web demo and hosting documentation.
 
-Both moved from the README to docs/web-demo.md and docs/hosting.md (EST-10797).
+Both moved from the README to docs/web-demo.md and docs/hosting.md (review follow-up).
 """
 
 from pathlib import Path

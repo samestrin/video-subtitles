@@ -1,5 +1,5 @@
 """
-test_public_repo.py - Checks that keep the repository fit to be public (EST-10797).
+test_public_repo.py - Checks that keep the repository fit to be public (review follow-up).
 
 - No tracked file names a private host. The credentials tests are the one exception:
   they use example LAN hosts to prove that LAN URLs are rejected.
@@ -23,7 +23,7 @@ PRIVATE_HOST = re.compile(
     r"gauntlet\.lan|\bai-j[r]\b|\.estr\.i[n]\b|\b[\w-]+\.lan\b|\b192\.168\.\d+\.\d+\b"
 )
 # Test fixtures that must name LAN hosts to prove they are rejected.
-PRIVATE_HOST_ALLOWED = {"service/tests/test_credentials.py"}
+PRIVATE_HOST_ALLOWED = {"video_subtitles_service/tests/test_credentials.py"}
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*```")
@@ -185,7 +185,7 @@ class TestBadgeCheck(unittest.TestCase):
 
 class TestPrivateHostCheck(unittest.TestCase):
     def test_catches_the_old_actionlint_comment(self):
-        # The real line .github/actionlint.yaml carried before EST-10797.
+        # The real line .github/actionlint.yaml carried before review follow-up.
         line = (
             "# actionlint: the custom label of the gauntlet" + ".lan self-hosted runners "
             "(private repos run CI there).\n"
@@ -218,7 +218,7 @@ class TestPrivateHostCheck(unittest.TestCase):
     def test_credentials_fixtures_are_allowed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(
-                Path(tmp), {"service/tests/test_credentials.py": '    "https://nas' + '.lan/v1",\n'}
+                Path(tmp), {"video_subtitles_service/tests/test_credentials.py": '    "https://nas' + '.lan/v1",\n'}
             )
             self.assertEqual(check_private_hosts(root), [])
 

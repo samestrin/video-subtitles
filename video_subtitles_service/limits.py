@@ -1,5 +1,5 @@
 """
-service/limits.py - upload limits for the subtitle service.
+video_subtitles_service/limits.py - upload limits for the subtitle service.
 
 - BodySizeLimitMiddleware: an ASGI byte counter. It refuses a request whose
   Content-Length is over the body cap without reading it, and counts the bytes
@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from python_multipart.multipart import MultipartParseError, MultipartParser, parse_options_header
-from service.errors import ERROR_MESSAGES
+from video_subtitles_service.errors import ERROR_MESSAGES
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 

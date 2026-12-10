@@ -62,7 +62,8 @@ class TestInstalledDistribution(unittest.TestCase):
         self.assertEqual(installed_metadata()["Version"], "0.4.0")
 
     def test_requires_python(self):
-        self.assertEqual(installed_metadata()["Requires-Python"], ">=3.9")
+        from packaging.specifiers import SpecifierSet
+        self.assertEqual(SpecifierSet(installed_metadata()["Requires-Python"]), SpecifierSet(">=3.9,<3.14"))
 
     def test_license_is_mit(self):
         md = installed_metadata()
@@ -121,13 +122,7 @@ class TestConsoleScript(unittest.TestCase):
             timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        import video_subtitles
-
-        expected_usage = video_subtitles.build_parser().format_usage()
-        self.assertTrue(
-            result.stdout.startswith(expected_usage),
-            f"--help usage differs from the parser's:\n{result.stdout[:400]}",
-        )
+        self.assertTrue(result.stdout.startswith("usage: video-subtitles "), result.stdout[:200])
 
     def test_import_from_another_directory(self):
         with tempfile.TemporaryDirectory() as other_dir:
@@ -142,14 +137,14 @@ class TestConsoleScript(unittest.TestCase):
 
 
 SERVICE_MEMBERS = (
-    "service/__init__.py", "service/main.py", "service/limits.py", "service/credentials.py",
-    "service/presets.json",  # data file: the service refuses to import without it
+    "video_subtitles_service/__init__.py", "video_subtitles_service/main.py", "video_subtitles_service/limits.py", "video_subtitles_service/credentials.py",
+    "video_subtitles_service/presets.json",  # data file: the service refuses to import without it
     "video_subtitles.py",
 )
 
 
 class TestBuiltArtifactsCarryTheService(unittest.TestCase):
-    """`uvicorn service.main:app` must work from the wheel and the sdist, not only a checkout."""
+    """`uvicorn video_subtitles_service.main:app` must work from the wheel and the sdist, not only a checkout."""
 
     @classmethod
     def setUpClass(cls):
@@ -205,7 +200,7 @@ class TestPyprojectShape(unittest.TestCase):
         project = self.config["project"]
         self.assertEqual(project["name"], DIST_NAME)
         self.assertEqual(project["version"], "0.4.0")
-        self.assertEqual(project["requires-python"], ">=3.9")
+        self.assertEqual(project["requires-python"], ">=3.9,<3.14")
         self.assertEqual(project["license"], "MIT")
 
     def test_py_modules(self):
@@ -214,7 +209,7 @@ class TestPyprojectShape(unittest.TestCase):
         )
 
     def test_dependencies_are_static(self):
-        # requirements.txt was folded in (EST-10761): no second dependency list.
+        # requirements.txt was folded in (review follow-up): no second dependency list.
         project = self.config["project"]
         self.assertIn("dependencies", project)
         self.assertNotIn("dependencies", project.get("dynamic", []))

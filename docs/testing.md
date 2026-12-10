@@ -24,7 +24,7 @@ The full suite, with the coverage gate CI uses (97% of lines, set in `pyproject.
 
 ```bash
 uv sync --extra service
-uv run pytest --cov=video_subtitles --cov=service --cov-report=term-missing
+uv run pytest --cov=video_subtitles --cov=video_subtitles_service --cov-report=term-missing
 ```
 
 The core tests on their own:
@@ -47,7 +47,7 @@ To test translation against a live chat API, set `VIDEO_SUBTITLES_TEST_LLM_URL` 
 
 ## Run the web tests
 
-See [Web demo](web-demo.md) for local setup and the web test commands. The recorded service responses are also checked by `service/tests/test_web_fixtures.py`, which fails if one no longer matches the API or is missing from `manifest.json`. `web/tests/unit/samples.test.js` fails when a sample clip is missing its licence or source URL.
+See [Web demo](web-demo.md) for local setup and the web test commands. The recorded service responses are also checked by `video_subtitles_service/tests/test_web_fixtures.py`, which fails if one no longer matches the API or is missing from `manifest.json`. `web/tests/unit/samples.test.js` fails when a sample clip is missing its licence or source URL.
 
 ## Documentation checks
 

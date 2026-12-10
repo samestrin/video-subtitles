@@ -1,6 +1,6 @@
 """
 test_hallucinations.py - Whisper hallucinations dropped from hole repair and --fill-gaps,
-and lyrics marks decided by evidence (EST-9576).
+and lyrics marks decided by evidence (review follow-up).
 
 Fixtures are generated here: cue lists, fake transcribers, fixed speech and singing spans.
 """

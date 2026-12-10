@@ -1,5 +1,5 @@
 """
-service/tests/test_web_fixtures.py - the web tests' recorded responses still match the API (epic 03 T1).
+video_subtitles_service/tests/test_web_fixtures.py - the web tests' recorded responses still match the API (epic 03 T1).
 
 The browser tests answer the page's requests from web/tests/fixtures/subtitles/,
 listed in its manifest.json. A fixture that drifts from what the service really
@@ -26,19 +26,19 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 
-import service.main as main
-from service.credentials import public_presets
-from service.errors import ERROR_MESSAGES
-from service.schemas import STAGE_IDS, ErrorResponse, SubtitlesResponse
-from service.tests.fake_stt import FakeSTT
-from service.tests import test_subtitles
+import video_subtitles_service.main as main
+from video_subtitles_service.credentials import public_presets
+from video_subtitles_service.errors import ERROR_MESSAGES
+from video_subtitles_service.schemas import STAGE_IDS, ErrorResponse, SubtitlesResponse
+from video_subtitles_service.tests.fake_stt import FakeSTT
+from video_subtitles_service.tests import test_subtitles
 from video_subtitles import SubtitleCue, render_srt, render_vtt
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "web" / "tests" / "fixtures" / "subtitles"
 MANIFEST = "manifest.json"
 
-# The statuses POST /v1/subtitles declares for an ErrorResponse (service/main.py).
+# The statuses POST /v1/subtitles declares for an ErrorResponse (video_subtitles_service/main.py).
 ERROR_STATUSES = {400, 401, 413, 422, 500, 502, 503, 504}
 KINDS = {"subtitles", "error", "presets"}
 

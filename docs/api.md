@@ -1,8 +1,8 @@
 # Subtitle API
 
-The subtitle service (`service/`, install with `uv sync --extra service`) is one FastAPI app: audio in, cues plus SRT and VTT out, in the original language and in one translation when asked for. It stores nothing. Every upload lives in its own request temp dir, under `VIDEO_SUBTITLES_SERVICE_TMPDIR` when set, and that dir is removed in a `finally` — after success and after every error.
+The subtitle service (`video_subtitles_service/`, install with `uv sync --extra service`) is one FastAPI app: audio in, cues plus SRT and VTT out, in the original language and in one translation when asked for. It stores nothing. Every upload lives in its own request temp dir, under `VIDEO_SUBTITLES_SERVICE_TMPDIR` when set, and that dir is removed in a `finally` — after success and after every error.
 
-Run it with `uvicorn service.main:app`. The interactive schema is at `/docs` and the OpenAPI document at `/openapi.json`; the tables below are checked against that document by `service/tests/test_api_docs.py`, so a field, header or error code that is not in the schema fails the tests.
+Run it with `uvicorn video_subtitles_service.main:app`. The interactive schema is at `/docs` and the OpenAPI document at `/openapi.json`; the tables below are checked against that document by `video_subtitles_service/tests/test_api_docs.py`, so a field, header or error code that is not in the schema fails the tests.
 
 Three routes:
 

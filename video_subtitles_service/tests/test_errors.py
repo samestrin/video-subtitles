@@ -5,10 +5,10 @@ import wave
 import pytest
 from fastapi.testclient import TestClient
 
-import service.main as main
-from service.errors import ERROR_MESSAGES
-from service.limits import AUDIO_SIZE_CAP, BODY_SIZE_CAP, DEMO_DURATION_CAP
-from service.tests.fake_stt import FakeSTT
+import video_subtitles_service.main as main
+from video_subtitles_service.errors import ERROR_MESSAGES
+from video_subtitles_service.limits import AUDIO_SIZE_CAP, BODY_SIZE_CAP, DEMO_DURATION_CAP
+from video_subtitles_service.tests.fake_stt import FakeSTT
 
 DEMO = {"X-Demo-Code": "demo-code"}
 

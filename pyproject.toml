@@ -9,12 +9,12 @@ description = "Extract audio from video files and generate accurate SRT/VTT subt
 readme = "README.md"
 license = "MIT"
 authors = [{name = "Sam Estrin"}]
-requires-python = ">=3.9"
+requires-python = ">=3.9,<3.14"
 dependencies = [
-    # Core Whisper inference engine with optimized CTranslate2 backend
+    # Python 3.14 lacks a lingua-language-detector wheel; the tested matrix is 3.9 and 3.12.
     "faster-whisper==1.2.1",
     # faster-whisper 1.2.1 calls av.open(..., metadata_errors="ignore"), which PyAV 19
-    # removed; av 19 makes every local transcription fail with a TypeError (EST-11072).
+    # removed; av 19 makes every local transcription fail with a TypeError (review follow-up).
     "av>=11,<19",
     "ctranslate2==4.8.2",
     # Progress bar
@@ -30,7 +30,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The subtitle API service (service/main.py); run with `uvicorn service.main:app`.
+# The subtitle API service (video_subtitles_service/main.py); run with `uvicorn video_subtitles_service.main:app`.
 service = ["fastapi>=0.110", "python-multipart>=0.0.18", "uvicorn>=0.29"]
 
 [dependency-groups]
@@ -45,16 +45,16 @@ video-subtitles = "video_subtitles:main"
 
 [tool.setuptools]
 py-modules = ["video_subtitles"]
-# The API service; service/tests stays out of the wheel.
-packages = ["service"]
+# The API service; video_subtitles_service/tests stays out of the wheel.
+packages = ["video_subtitles_service"]
 
 [tool.setuptools.package-data]
 # The service reads its provider presets at import.
-service = ["presets.json"]
+video_subtitles_service = ["presets.json"]
 
 [tool.coverage.run]
-source = ["video_subtitles", "service"]
-omit = ["service/tests/*"]
+source = ["video_subtitles", "video_subtitles_service"]
+omit = ["video_subtitles_service/tests/*"]
 
 [tool.coverage.report]
 # Floor = the figure the first green CI run measured, rounded down:
@@ -64,5 +64,5 @@ fail_under = 97
 precision = 2
 
 [tool.ruff.lint]
-# Owner decision 2026-11-24.
+# Lint rule selection finalized 2026-11-24.
 select = ["E4", "E7", "E9", "F"]

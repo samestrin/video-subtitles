@@ -13,7 +13,7 @@ python video_subtitles.py episode.es.srt --check --language es
 python video_subtitles.py episode.es.srt --check --against episode.en.srt --language es --translate-to en
 ```
 
-For a video, the files are found by the export naming: `<name>.srt`/`<name>.vtt`, or `<name>.<language>.srt`/`.vtt` when `--language` and `--translate-to` are given, in `--output-dir` when one is set. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
+For a video, `--check` checks every `<stem>.<lang>.srt` next to it. `<name>.srt`/`<name>.vtt`, or `<name>.<language>.srt`/`.vtt` when `--language` and `--translate-to` are given, in `--output-dir` when one is set. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
 
 Only read-only options can be combined with `--check` (`--language`, `--translate-to`, `--max-line-len`, `--max-lines`, `--min-hole`, `--output-dir`, `--output-format`, `--verbose`, `--axi`, `--json`, `--api-url`, `--llm-url`, `--llm-model`, `--fill-gaps*` and their keys). An option that would write files is a usage error, so checking can never overwrite a good file. `--axi` gives the same report as TOON; `--min` has no check form and is refused.
 
@@ -55,8 +55,8 @@ python video_subtitles.py fixtures/check/loop.srt --check --language en
 fixtures/check/loop.srt: 1 finding(s) (1 error, 0 warn, 0 info)
   repeated_cues (1):
     [error] repeated_cues 00:00:06,000 --> 00:00:29,800: cues 3-14 repeat "Thank you for watching."
-    try (template): python video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
-    try (template): python video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
+    try (template): video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
+    try (template): video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
   past_media_end: skipped: no media duration
   speech_hole: skipped: no audio
   music_hole: skipped: no audio
@@ -84,7 +84,7 @@ fixtures/check/good.srt: 0 finding(s) (0 error, 0 warn, 0 info)
 3. **Run** that command. It writes new subtitle files, replacing the old ones.
 4. **Check again.** Run the same `--check` command on the new files. When the finding is gone, keep those settings for the rest of the show. When it is still there, go back to step 2 and try the next suggestion.
 
-The suggestions come from a fixed table in code, not from a model, and they are what the owner found works for these problems: a loop gets sampling settings (`--beam-size 1 --temperature 0.2`) and another model, or Parakeet for Italian, which Whisper loops on; holes get `--fill-gaps`, a lower `--min-hole` or no VAD; language drift gets `--language` (in a translated file, the translation's settings instead: a cue the pair report already flags as untranslated or in the wrong language is reported there only); a translation problem gets another `--llm-model` or `--llm-url`; a timing problem gets the line limits. A suggestion is a starting point, not a promise: check again after every run.
+The suggestions come from a fixed table in code, not from a model, and they were measured on real shows: a loop gets sampling settings (`--beam-size 1 --temperature 0.2`) and another model, or Parakeet for Italian, which Whisper loops on; holes get `--fill-gaps`, a lower `--min-hole` or no VAD; language drift gets `--language` (in a translated file, the translation's settings instead: a cue the pair report already flags as untranslated or in the wrong language is reported there only); a translation problem gets another `--llm-model` or `--llm-url`; a timing problem gets the line limits. A suggestion is a starting point, not a promise: check again after every run.
 
 ## Exit codes and `--json`
 

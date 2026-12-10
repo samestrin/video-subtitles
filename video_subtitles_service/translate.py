@@ -1,5 +1,5 @@
 """
-service/translate.py - the translation step of POST /v1/subtitles.
+video_subtitles_service/translate.py - the translation step of POST /v1/subtitles.
 
 When `translate_to` is set, the cues go through the CLI's two-pass translation
 (`translate_cues`) on the request's credentials: the preset's chat model at
@@ -25,9 +25,9 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
-from service.credentials import Credentials, demo_code_error
-from service.errors import ERROR_MESSAGES
-from service.limits import LimitError
+from video_subtitles_service.credentials import Credentials, demo_code_error
+from video_subtitles_service.errors import ERROR_MESSAGES
+from video_subtitles_service.limits import LimitError
 from video_subtitles import (
     WHISPER_LANGUAGES,
     SubtitleCue,

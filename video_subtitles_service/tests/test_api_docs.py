@@ -1,10 +1,10 @@
 """
-service/tests/test_api_docs.py - docs/api.md against the OpenAPI document (epic 02 T7).
+video_subtitles_service/tests/test_api_docs.py - docs/api.md against the OpenAPI document (epic 02 T7).
 
 The route, its headers, its fields and its error table are written down twice: in
 docs/api.md for people, and in the app's OpenAPI document for machines (the
-FastAPI routes, the pydantic models in service/schemas.py and `REQUEST_BODY` in
-service/main.py). Two copies drift, so this test compares them: every header,
+FastAPI routes, the pydantic models in video_subtitles_service/schemas.py and `REQUEST_BODY` in
+video_subtitles_service/main.py). Two copies drift, so this test compares them: every header,
 request field, response field and error code in the docs must be in the
 document, and the document may not hold one the docs leave out.
 
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import pytest
 
-import service.main as main
-from service.schemas import STAGE_IDS
+import video_subtitles_service.main as main
+from video_subtitles_service.schemas import STAGE_IDS
 
 DOC_PATH = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
@@ -198,8 +198,8 @@ def test_stage_ids_are_the_schema_stage_enum_in_order(openapi):
     documented = names_in_first_column(doc_text(), "Stages")
     actual = properties(openapi, "Stage")["id"]["enum"]
     assert documented == actual == list(STAGE_IDS), (
-        "docs/api.md, the OpenAPI schema and service/schemas.py disagree on the stage ids or their order: "
-        f"docs {documented}, schema {actual}, service/schemas.py {list(STAGE_IDS)}"
+        "docs/api.md, the OpenAPI schema and video_subtitles_service/schemas.py disagree on the stage ids or their order: "
+        f"docs {documented}, schema {actual}, video_subtitles_service/schemas.py {list(STAGE_IDS)}"
     )
 
 

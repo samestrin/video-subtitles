@@ -5,7 +5,7 @@ Reads pyproject.toml (coverage fail_under, ruff select) and
 .github/workflows/ci.yml (triggers, matrix, permissions, pinned actions,
 install/test/lint steps, and the comment about self-skipping tests). Run steps
 are parsed into shell commands (from test_uv.py) and asserted on as commands,
-not as raw text (EST-11278).
+not as raw text (review follow-up).
 """
 
 import copy
@@ -27,9 +27,9 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 
-RUFF_SELECT = ["E4", "E7", "E9", "F"]  # owner decision 2026-11-24
+RUFF_SELECT = ["E4", "E7", "E9", "F"]  # lint rule selection finalized 2026-11-24
 
-# Public repo (EST-10797): GitHub-hosted runners only, no self-hosted labels.
+# Public repo (review follow-up): GitHub-hosted runners only, no self-hosted labels.
 HOSTED_RUNNER = "ubuntu-latest"
 
 # A third-party action pinned to a full commit SHA or a major version.
@@ -138,14 +138,14 @@ class TestCiWorkflow(unittest.TestCase):
         self.assertIn("3.12", versions)
 
     def test_every_job_runs_on_a_github_hosted_runner(self):
-        # The repo goes public (EST-10797): a fork's pull request must never run on a
+        # The repo goes public (review follow-up): a fork's pull request must never run on a
         # self-hosted runner, so every job uses the GitHub-hosted ubuntu-latest. The old
         # Python 3.9 failure on a moving `latest` image (run 45542250859, from
         # setup-python) does not apply: setup-uv installs the matrix Python itself.
         assert_hosted_runners(self, self.workflow)
 
     def test_check_rejects_a_self_hosted_runner(self):
-        # The labels every job used before EST-10797.
+        # The labels every job used before review follow-up.
         workflow = copy.deepcopy(self.workflow)
         workflow["jobs"]["test"]["runs-on"] = ["self-hosted", "gauntlet"]
         with self.assertRaises(AssertionError):
@@ -198,14 +198,14 @@ class TestCiWorkflow(unittest.TestCase):
                 argv[:2] == ["uv", "sync"] and "--extra" in argv and "service" in argv
                 for argv in commands
             ),
-            "CI must install the service extra so service/tests/ runs",
+            "CI must install the service extra so video_subtitles_service/tests/ runs",
         )
         self.assertTrue(
             any(
-                argv[:3] == ["uv", "run", "pytest"] and "--cov=service" in argv
+                argv[:3] == ["uv", "run", "pytest"] and "--cov=video_subtitles_service" in argv
                 for argv in commands
             ),
-            "CI must measure coverage of service/",
+            "CI must measure coverage of video_subtitles_service/",
         )
 
     def test_pytest_with_coverage(self):
@@ -399,6 +399,14 @@ class TestReleaseWorkflow(unittest.TestCase):
         runs = "\n".join(run_texts(self.workflow))
         self.assertIn("gh release create", runs)
         self.assertIn("dist/", runs, "the release must attach the built dist files")
+
+    def test_public_manifest_probe_does_not_use_registry_credentials(self):
+        steps = self.workflow["jobs"]["publish-image"]["steps"]
+        probes = [step for step in steps if "docker manifest inspect" in step.get("run", "")]
+        self.assertEqual(len(probes), 1)
+        probe = probes[0]
+        self.assertIn("ghcr.io/samestrin/video-subtitles:${{ steps.version.outputs.version }}", probe["run"])
+        self.assertIn("anonymous-docker-config", probe.get("env", {}).get("DOCKER_CONFIG", ""))
 
 
 class TestPublishImageJob(unittest.TestCase):

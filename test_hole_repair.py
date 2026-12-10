@@ -1,5 +1,5 @@
 """
-test_hole_repair.py - Caption hole repair (EST-8834).
+test_hole_repair.py - Caption hole repair (review follow-up).
 
 Every fixture is generated here: cue lists, fake transcribers that return fixed text,
 and WAV files made with FFmpeg from silence or a tone. No show audio or text.
@@ -682,7 +682,7 @@ class TestRepairMain(unittest.TestCase):
         self.assertEqual(sent, [c.text for c in self.SOURCE])
 
     def test_existing_pair_without_repair_only_is_refused(self):
-        # EST-9216: the target file exists, so a normal run refuses it; --repair-only above still works
+        # review follow-up: the target file exists, so a normal run refuses it; --repair-only above still works
         self.write_pair()
         tgt_before = self.tgt.read_bytes()
         src_before = self.src.read_bytes()

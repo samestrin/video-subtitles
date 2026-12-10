@@ -1,5 +1,5 @@
 """
-service/schemas.py - the JSON that POST /v1/subtitles answers with.
+video_subtitles_service/schemas.py - the JSON that POST /v1/subtitles answers with.
 
 `stages` is an ordered list of the seven STAGE_IDS, each `ran` or `skipped`,
 with an optional count and integer milliseconds. It carries numbers only,
@@ -12,7 +12,7 @@ from typing import List, Literal, Optional
 
 from pydantic import BaseModel
 
-from service.errors import ERROR_CODES
+from video_subtitles_service.errors import ERROR_CODES
 
 # One enum for the response's `error` field, built from the wording table so the
 # OpenAPI schema and the errors table can never list different codes.

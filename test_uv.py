@@ -1,5 +1,5 @@
 """
-test_uv.py - The repo installs with uv, not pip (EST-10761).
+test_uv.py - The repo installs with uv, not pip (review follow-up).
 
 pyproject.toml is the one dependency source, uv.lock is committed and current,
 CI and release run through a pinned setup-uv, and each Dockerfile copies uv
@@ -8,7 +8,7 @@ workflow checks parse their input first (Dockerfile instructions, YAML jobs
 and steps, shell commands) and assert on the parsed commands, so a comment or
 dead text cannot satisfy them and a behavior-preserving reformat still passes.
 Each check runs against the real tree and against known-bad and known-good
-samples (EST-11278).
+samples (review follow-up).
 """
 
 import os
@@ -31,7 +31,7 @@ DOCKERFILES = ("Dockerfile", "servers/parakeet/Dockerfile")
 WORKFLOWS = (".github/workflows/ci.yml", ".github/workflows/release.yml")
 
 # The pins requirements.txt carried before it was folded into pyproject.toml,
-# plus the av<19 pin from EST-11072 (faster-whisper 1.2.1 passes the
+# plus the av<19 pin from review follow-up (faster-whisper 1.2.1 passes the
 # metadata_errors argument that PyAV 19 removed).
 RUNTIME_DEPENDENCIES = [
     "faster-whisper==1.2.1",
@@ -244,7 +244,7 @@ class TestDockerfiles(unittest.TestCase):
 
     def test_a_comment_does_not_count_as_an_install(self):
         # The raw-text checks this file used before could be satisfied by a
-        # comment; the parsed instructions must not be (EST-11278).
+        # comment; the parsed instructions must not be (review follow-up).
         commented = (
             "FROM python:3.12-slim\n"
             "# COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /bin/\n"
@@ -290,7 +290,7 @@ class TestWorkflows(unittest.TestCase):
 
     def test_a_comment_does_not_count_as_uv_usage(self):
         # A `# uv build` comment is not a command: the job below uses no uv, so
-        # it needs no setup-uv, and only its pip install is a problem (EST-11278).
+        # it needs no setup-uv, and only its pip install is a problem (review follow-up).
         commented = ("jobs:\n  test:\n    steps:\n"
                      "      - run: |\n"
                      "          # uv build\n"

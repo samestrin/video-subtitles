@@ -1,8 +1,8 @@
 """
-service/tests/test_translate.py - the translation step of POST /v1/subtitles (epic 02 T5).
+video_subtitles_service/tests/test_translate.py - the translation step of POST /v1/subtitles (epic 02 T5).
 
 A fake gateway on a local port answers speech-to-text with STT_REPLY and chat
-with translations (service/tests/fake_chat.py), so the route runs the real
+with translations (video_subtitles_service/tests/fake_chat.py), so the route runs the real
 build_cues and the CLI's translate_cues over real sockets. ffprobe and ffmpeg
 are stubbed as in test_subtitles.py.
 """
@@ -12,11 +12,11 @@ import time
 
 import pytest
 
-import service.tests.test_subtitles as base
-import service.translate as translate
-from service.tests.fake_chat import FakeChat, echo
-from service.tests.fake_stt import FakeSTT
-from service.tests.test_subtitles import KEY, STT_REPLY, parse_srt, post, use
+import video_subtitles_service.tests.test_subtitles as base
+import video_subtitles_service.translate as translate
+from video_subtitles_service.tests.fake_chat import FakeChat, echo
+from video_subtitles_service.tests.fake_stt import FakeSTT
+from video_subtitles_service.tests.test_subtitles import KEY, STT_REPLY, parse_srt, post, use
 
 # The route fixtures of test_subtitles.py: stubbed ffprobe and ffmpeg, a temp job root, a silent WAV.
 job_root, client, audio = base.job_root, base.client, base.audio

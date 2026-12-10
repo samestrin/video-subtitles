@@ -1,9 +1,9 @@
-"""Regression checks for the "Existing subtitles" documentation (EST-9218).
+"""Regression checks for the "Existing subtitles" documentation (review follow-up).
 
-The refusal lines in docs/existing-subtitles.md (moved from the README, EST-10797) must match
+The refusal lines in docs/existing-subtitles.md (moved from the README, review follow-up) must match
 what the code prints byte for byte, so this test builds the expected lines with the real message
 functions instead of repeating them. The batch summary is taken from a real batch run of main()
-over videos whose subtitles already exist (EST-11278).
+over videos whose subtitles already exist (review follow-up).
 """
 
 import contextlib

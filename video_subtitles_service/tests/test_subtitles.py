@@ -1,5 +1,5 @@
 """
-service/tests/test_subtitles.py - POST /v1/subtitles end to end (epic 02 T4).
+video_subtitles_service/tests/test_subtitles.py - POST /v1/subtitles end to end (epic 02 T4).
 
 The route runs build_cues against a fake OpenAI-compatible STT server on a
 local port (the demo gateway URL points at it), renders SRT and VTT, and maps
@@ -17,9 +17,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import service.credentials as credentials
-import service.main as main
-from service.tests.fake_stt import FakeSTT
+import video_subtitles_service.credentials as credentials
+import video_subtitles_service.main as main
+from video_subtitles_service.tests.fake_stt import FakeSTT
 from video_subtitles import InferenceError, TranslationError
 
 KEY = "sk-demo-PLANTED-0123456789"

@@ -1,15 +1,15 @@
 """
-service/main.py - the subtitle API service (FastAPI).
+video_subtitles_service/main.py - the subtitle API service (FastAPI).
 
 Every upload lives in its own request temp dir (tempfile.mkdtemp, under
 $VIDEO_SUBTITLES_SERVICE_TMPDIR when set), removed in a `finally` whatever
 happens. Nothing is written anywhere else.
 
-Every model route depends on `require_credentials` (service/credentials.py):
+Every model route depends on `require_credentials` (video_subtitles_service/credentials.py):
 the key and the base URL come from the request headers and the presets file,
 never from the server's environment.
 
-Run with: uvicorn service.main:app
+Run with: uvicorn video_subtitles_service.main:app
 """
 
 from __future__ import annotations
@@ -31,9 +31,9 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.staticfiles import StaticFiles
 
-from service.credentials import Credentials, demo_code_error, public_presets, require_credentials
-from service.errors import ERROR_MESSAGES
-from service.limits import (
+from video_subtitles_service.credentials import Credentials, demo_code_error, public_presets, require_credentials
+from video_subtitles_service.errors import ERROR_MESSAGES
+from video_subtitles_service.limits import (
     BODY_SIZE_CAP,
     BodySizeLimitMiddleware,
     LimitError,
@@ -42,9 +42,9 @@ from service.limits import (
     probe_duration,
     save_upload,
 )
-from service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse, Translation
-from service.settings import max_concurrent_jobs
-from service.translate import TranslationResult, target_language, translate
+from video_subtitles_service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse, Translation
+from video_subtitles_service.settings import max_concurrent_jobs
+from video_subtitles_service.translate import TranslationResult, target_language, translate
 from video_subtitles import (
     InferenceError,
     PipelineResult,
@@ -65,7 +65,7 @@ TRANSLATION_FAILED_MESSAGE = ERROR_MESSAGES["translation_failed"]
 TOO_MANY_JOBS_MESSAGE = ERROR_MESSAGES["too_many_jobs"]
 RETRY_AFTER_SECONDS = 1  # seconds a 429 from the concurrency cap asks the client to wait
 
-# The multipart body, declared for the OpenAPI document only: service/limits.py
+# The multipart body, declared for the OpenAPI document only: video_subtitles_service/limits.py
 # parses it by hand, so FastAPI has no signature to publish.
 REQUEST_BODY = {
     "required": True,

@@ -8,7 +8,7 @@ Every option of `video_subtitles.py`, with worked examples. The [README](../READ
 
 ```text
 usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
-                          [--no-engine-fallback] [--check]
+                          [--version] [--no-engine-fallback] [--check]
                           [--against TRANSLATED] [--axi] [--min] [--json]
                           [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
@@ -39,7 +39,8 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 
 | Argument | Description | Default |
 |---|---|---|
-| `input` | Path to video file or directory of videos (batch mode) | *(Required except with `--show-engines`)* |
+| `input` | Path to video file or directory of videos (batch mode) | *(Read-only home view when omitted)* |
+| `--version`, `-V` | Print the installed version, then exit. | `False` |
 | `--engines-file` | Path to an engines YAML or JSON file. With no explicit `--model` or `--api-url`, each video uses the first engine for its `--language` or detected source language, falling back to `default` when the language is unknown or unlisted. Detection uses one 30-second local Whisper probe only when the default engine is local. Direct `--task translate` ignores the file; `--translate-to` still uses it. `--show-engines` reports the resolved configuration. Looked up in order: this path, `$VIDEO_SUBTITLES_ENGINES`, then `~/.config/video-subtitles/engines.yaml\|json`, then the built-in defaults. See [Choose the engine per language](engines.md). | `None` |
 | `--show-engines` | Print the resolved transcription engine per language and where it came from, then exit. Needs no video, so `input` may be omitted. | `False` |
 | `--no-engine-fallback` | Do not re-transcribe spans of 10 or more identical cues with the remaining engines in the language's list. By default, each looping span is retried in order until an engine returns cues without a 10-cue loop; the repaired span and repairing engine are logged. If none succeeds, the original cues stay and a warning is logged. | `False` (fallback on) |
