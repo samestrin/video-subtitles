@@ -291,6 +291,68 @@ class TestTOONEncoder(unittest.TestCase):
             video_subtitles.encode_toon({"items": [[1, 2]]})
 
 
+class TestOutputSetting(AXICase):
+    def assert_legacy_pipe_output(self):
+        subtitle = self.temp_dir / "clip.srt"
+        subtitle.write_text("hand edited", encoding="utf-8")
+        code, out, err, _ = self.run_generation([])
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(
+            out,
+            f'subtitles for "the spoken language" already exist: {subtitle} '
+            "— use --overwrite to recreate subtitles in the spoken language\n",
+        )
+
+    def test_human_environment_setting_preserves_legacy_pipe_output(self):
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "human"}):
+            self.assert_legacy_pipe_output()
+
+    def test_human_dotenv_setting_preserves_legacy_pipe_output(self):
+        env_file = self.temp_dir / ".env"
+        env_file.write_text("VIDEO_SUBTITLES_OUTPUT=human\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("VIDEO_SUBTITLES_OUTPUT", None)
+            video_subtitles.load_env_file(env_file)
+            self.assert_legacy_pipe_output()
+
+    def test_shell_output_setting_wins_over_dotenv(self):
+        env_file = self.temp_dir / ".env"
+        env_file.write_text("VIDEO_SUBTITLES_OUTPUT=human\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "axi"}):
+            video_subtitles.load_env_file(env_file)
+            code, out, err, _ = self.run_generation([], terminal=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(parse_generation_toon(out)["summary"]["succeeded"], 1)
+
+    def test_axi_environment_setting_selects_axi_on_a_terminal(self):
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "axi"}):
+            code, out, err, _ = self.run_generation([], terminal=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(parse_generation_toon(out)["summary"]["succeeded"], 1)
+
+    def test_output_flags_force_axi_with_human_setting(self):
+        for flag in ("--axi", "--json", "--min"):
+            with self.subTest(flag=flag), mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "human"}):
+                code, out, err, _ = self.run_generation([flag], terminal=True)
+                self.assertEqual(code, 0, err)
+                if flag == "--json":
+                    self.assertEqual(json.loads(out)["summary"]["succeeded"], 1)
+                elif flag == "--min":
+                    self.assertEqual(out.splitlines(), [str(self.temp_dir / "clip.srt")])
+                else:
+                    self.assertEqual(parse_generation_toon(out)["summary"]["succeeded"], 1)
+
+    def test_invalid_output_setting_is_a_usage_error_with_valid_values_hint(self):
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "yaml"}):
+            code, out, err, _ = self.run_generation([])
+        self.assertEqual(code, 2, out + err)
+        error = parse_error_toon(out)
+        self.assertEqual(error["code"], "usage")
+        self.assertIn("VIDEO_SUBTITLES_OUTPUT", error["message"])
+        for value in ("auto", "human", "axi"):
+            self.assertIn(value, error["hint"])
+
+
 class TestAXIErrorsAndFlags(AXICase):
     def test_abbreviated_axi_flag_is_a_terminal_usage_error(self):
         code, out, err = run_cli([str(self.video), "--ax"], terminal=True)
@@ -415,6 +477,12 @@ class TestAXIErrorsAndFlags(AXICase):
         self.assertEqual(code, 0, out + err)
         embed.assert_called_once()
         transcribe.assert_not_called()
+
+    def test_show_engines_prints_human_table_in_a_pipe(self):
+        code, out, err = run_cli(["--show-engines"])
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(out, "engines (built-in defaults)\n  default: whisper\n")
+        self.assertEqual(err, "")
 
     def test_inapplicable_output_flags_are_refused_not_ignored(self):
         cases = [
