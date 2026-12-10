@@ -6021,7 +6021,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     sub_language = target_lang
                 else:
                     sub_language = "en" if args.task == "translate" else args.language
-                sub_cues = parse_subtitle_file(sub_paths.get("srt") or sub_paths["vtt"])
+                if args.axi:
+                    sub_cues = parse_subtitle_file(sub_paths.get("srt") or sub_paths["vtt"])
 
             kept = [path.name for fmt, path in sub_paths.items() if fmt not in missing_formats]
             if kept and missing_formats:
