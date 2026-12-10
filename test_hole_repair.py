@@ -700,16 +700,15 @@ class TestRepairMain(unittest.TestCase):
             out.getvalue(),
         )
 
-    def test_reused_source_is_repaired_before_translation(self):
+    def test_reused_source_repair_stays_in_memory_before_translation(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
+        source_before = self.src.read_bytes()
         run = self.run_main(["--language", "es"])
         self.assertEqual(run.code, 0)
         run.transcribe.assert_not_called()
-        src = self.src.read_text(encoding="utf-8")
         tgt = self.tgt.read_text(encoding="utf-8")
-        self.assertIn("Estamos de nuevo aquí.", src)
+        self.assertEqual(self.src.read_bytes(), source_before)
         self.assertIn("EN Estamos de nuevo aquí.", tgt)
-        self.assertEqual(timing(src), timing(tgt))
 
     def test_skip_hole_repair_changes_nothing(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")

@@ -5714,7 +5714,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     pending_videos = []
     for video_path in video_files:
         sub_paths, embed_path = planned_outputs(video_path)
-        if not args.overwrite and not args.embed:
+        if not args.overwrite and not args.embed and not args.repair_only:
             existing = [path for path in sub_paths.values() if path in pre_existing]
             if existing:
                 for path in existing:
@@ -5726,7 +5726,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 continue
         missing_formats = [fmt for fmt, path in sub_paths.items() if args.overwrite or path not in pre_existing]
         needs_embed = args.embed and (embed_path is None or args.overwrite or embed_path not in pre_existing)
-        if not missing_formats and not needs_embed:
+        if not args.repair_only and not missing_formats and not needs_embed:
             logger.info(f"Skipping '{video_path.name}': outputs already exist (use --overwrite to reprocess).")
             skipped_count += 1
             continue
@@ -6063,7 +6063,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             # video unless --overwrite. In two-pass mode only the target files are final; an
             # existing source file is still reused to resume a failed translation. With --embed
             # an existing sidecar is reused as before, and --repair-only works on existing files.
-            if not args.overwrite and not args.embed:
+            if not args.overwrite and not args.embed and not args.repair_only:
                 existing = [path for path in sub_paths.values() if path in pre_existing]
                 if existing:
                     for path in existing:
