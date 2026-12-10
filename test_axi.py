@@ -4,6 +4,7 @@ import contextlib
 import csv
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -254,7 +255,49 @@ class TestGenerationOutput(AXICase):
         transcribe.assert_not_called()
 
 
+class TestTOONEncoder(unittest.TestCase):
+    def test_unpaired_surrogate_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "unpaired surrogate"):
+            video_subtitles.encode_toon({"message": "\ud800 "})
+
+    def test_non_finite_floats_become_null(self):
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                self.assertEqual(video_subtitles.encode_toon({"value": value}), "value: null")
+
+    def test_empty_dict_list_item_is_a_dash(self):
+        self.assertEqual(video_subtitles.encode_toon({"items": [{}]}), "items[1]:\n  -")
+
+    def test_nested_array_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "nested arrays"):
+            video_subtitles.encode_toon({"items": [[1, 2]]})
+
+
 class TestAXIErrorsAndFlags(AXICase):
+    def test_abbreviated_axi_flag_is_a_terminal_usage_error(self):
+        code, out, err = run_cli([str(self.video), "--ax"], terminal=True)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("unrecognized arguments: --ax", err)
+
+    def test_axi_path_after_separator_keeps_legacy_terminal_output(self):
+        video = self.temp_dir / "--axi"
+        video.write_bytes(b"video")
+        subtitle = self.temp_dir / "--axi.srt"
+        subtitle.write_text("hand edited", encoding="utf-8")
+        previous_cwd = os.getcwd()
+        self.addCleanup(os.chdir, previous_cwd)
+        os.chdir(self.temp_dir)
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+                mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")):
+            code, out, err = run_cli(["--", "--axi"], terminal=True)
+        self.assertEqual(code, 3, out + err)
+        self.assertEqual(
+            out,
+            f'subtitles for "the spoken language" already exist: {subtitle} '
+            "— use --overwrite to recreate subtitles in the spoken language\n",
+        )
+
     def assert_structured_error(self, argv, expected_code, expected_exit, patches, json_output):
         output_argv = [*argv, "--axi"]
         if json_output:
@@ -394,7 +437,16 @@ class TestCheckAXI(AXICase):
         self.assertEqual(set(data), {"version", "summary", "files"})
         self.assertEqual(data["version"], 1)
         self.assertEqual(data["summary"], {"error": 1, "warn": 0, "info": 0})
-        self.assertEqual(parse_check_toon(toon_out), data)
+        decoded = parse_check_toon(toon_out)
+        self.assertEqual(set(decoded), set(data))
+        self.assertEqual(decoded, data)
+
+    def test_check_toon_parser_rejects_unrecognized_lines(self):
+        fixture = Path(video_subtitles.__file__).resolve().parent / "fixtures" / "check" / "good.srt"
+        code, out, err = run_cli([str(fixture), "--check", "--language", "en", "--axi"])
+        self.assertEqual(code, 0, err)
+        with self.assertRaisesRegex(AssertionError, "unexpected TOON line"):
+            parse_check_toon(out.replace("summary:\n", "summary:\n  mystery: 1\n"))
 
     def test_check_usage_error_is_structured(self):
         code, out, err = run_cli([str(self.temp_dir / "missing.srt"), "--check", "--axi", "--json"])
