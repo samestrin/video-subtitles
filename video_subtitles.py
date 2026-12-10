@@ -194,6 +194,9 @@ EXIT_SUBTITLES_EXIST = 3
 # Upper bound in seconds for one ffprobe call (the same value as service/limits.py FFPROBE_TIMEOUT)
 FFPROBE_TIMEOUT = 30.0
 
+OUTPUT_ENV = "VIDEO_SUBTITLES_OUTPUT"
+OUTPUT_MODES = ("auto", "human", "axi")
+
 
 def load_env_file(path: Path = Path(__file__).resolve().parent / ".env") -> None:
     """
@@ -5216,13 +5219,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--min",
-        action="store_true",
+        action=_AXIModeAction,
         default=False,
         help="In AXI generation mode: print only the output file paths, one per line.",
     )
     parser.add_argument(
         "--json",
-        action="store_true",
+        action=_AXIModeAction,
         default=False,
         help="In AXI mode: print the result as JSON instead of TOON. With --check: print the report "
              f"as JSON (stable schema, version {CHECK_JSON_VERSION}; see docs/check-report.md).",
@@ -5473,21 +5476,30 @@ def _stdout_is_terminal() -> bool:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    parser.axi_mode = not _stdout_is_terminal()
+    terminal = _stdout_is_terminal()
+    output = os.environ.get(OUTPUT_ENV, "auto")
+    parser.axi_mode = output == "axi" or (output != "human" and not terminal)
     parser.axi_json = "--json" in raw_argv
     args = parser.parse_args(raw_argv)
-    args.axi = parser.axi_mode
+    if output not in OUTPUT_MODES:
+        message = f"invalid {OUTPUT_ENV} value {output!r}"
+        hint = f"Set {OUTPUT_ENV} to one of: {', '.join(OUTPUT_MODES)}."
+        if parser.axi_mode:
+            print_axi_error("usage", message, hint, parser.axi_json)
+        else:
+            print(f"{parser.prog}: error: {message}\n{hint}", file=sys.stderr)
+        return EXIT_USAGE
+    explicit_axi = args.axi
+    args.axi = parser.axi_mode or args.json or args.min
 
     logger.setLevel(logging.DEBUG if args.verbose else logging.WARNING if args.axi else logging.INFO)
 
-    if args.min and not args.axi:
-        parser.error("--min applies only to AXI output; add --axi or redirect stdout.")
     if args.min and args.json:
         parser.error("--min and --json are different output formats; use only one.")
 
     if args.show_engines:
-        if args.axi:
-            parser.error("--show-engines has no AXI schema; run it on a terminal without --axi.")
+        if explicit_axi:
+            parser.error("--show-engines has no AXI schema; remove --axi.")
         try:
             config = resolve_engines_config(str(args.engines_file) if args.engines_file else None)
         except EnginesError as e:

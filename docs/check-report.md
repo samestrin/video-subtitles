@@ -83,7 +83,7 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 
 ## AXI TOON report
 
-`--check --axi` prints this same version-1 object as TOON (specification 4.4), with no fields removed, renamed or truncated. `--check --axi --json` prints the JSON form above. AXI mode is also selected automatically when stdout is not a terminal, so a piped `--check` defaults to TOON unless `--json` is present. The report and its exit code do not change with the encoding. See [AXI output mode](axi.md).
+`--check --axi` prints this same version-1 object as TOON (specification 4.4), with no fields removed, renamed or truncated. `--check --axi --json` prints the JSON form above. AXI mode is also selected automatically when stdout is not a terminal, so a piped `--check` defaults to TOON unless `--json` is present or `VIDEO_SUBTITLES_OUTPUT=human` keeps the human report. The report and its exit code do not change with the encoding. See [AXI output mode](axi.md).
 
 ## Exit codes
 

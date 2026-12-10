@@ -333,7 +333,7 @@ class TestOutputSetting(AXICase):
     def test_output_flags_force_axi_with_human_setting(self):
         for flag in ("--axi", "--json", "--min"):
             with self.subTest(flag=flag), mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "human"}):
-                code, out, err, _ = self.run_generation([flag], terminal=True)
+                code, out, err, _ = self.run_generation([flag, "--overwrite"], terminal=True)
                 self.assertEqual(code, 0, err)
                 if flag == "--json":
                     self.assertEqual(json.loads(out)["summary"]["succeeded"], 1)
@@ -479,7 +479,10 @@ class TestAXIErrorsAndFlags(AXICase):
         transcribe.assert_not_called()
 
     def test_show_engines_prints_human_table_in_a_pipe(self):
-        code, out, err = run_cli(["--show-engines"])
+        with mock.patch.object(
+            video_subtitles, "resolve_engines_config", return_value=video_subtitles.BUILTIN_ENGINES_CONFIG
+        ):
+            code, out, err = run_cli(["--show-engines"])
         self.assertEqual(code, 0, out + err)
         self.assertEqual(out, "engines (built-in defaults)\n  default: whisper\n")
         self.assertEqual(err, "")
@@ -488,7 +491,6 @@ class TestAXIErrorsAndFlags(AXICase):
         cases = [
             [str(self.video), "--axi", "--json", "--min"],
             [str(self.video), "--axi", "--check", "--min"],
-            [str(self.video), "--min"],
         ]
         for argv in cases:
             with self.subTest(argv=argv):

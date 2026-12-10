@@ -2,6 +2,8 @@
 
 Every option of `video_subtitles.py`, with worked examples. The [README](../README.md) has the short version.
 
+`VIDEO_SUBTITLES_OUTPUT=auto|human|axi`, from the shell or `.env`, controls the output mode. `auto` selects AXI when stdout is not a terminal, `human` always keeps the original text output, and `axi` selects AXI even on a terminal. The shell wins over `.env`; explicit `--axi`, `--json` and `--min` flags force AXI. Any other setting is a usage error.
+
 ## CLI usage
 
 ```text
