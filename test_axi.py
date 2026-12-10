@@ -101,51 +101,69 @@ def parse_error_toon(text):
 
 
 def parse_check_toon(text):
-    """Decode the nested check-report shape used by the behavior fixture."""
+    """Decode the nested check-report shape, rejecting every unconsumed line."""
     lines = text.splitlines()
-    match = re.fullmatch(r"version: (\d+)", lines[0])
-    data = {"version": int(match.group(1))}
-    data["summary"] = {
-        key: toon_value(value) for key, value in re.findall(r"^  (error|warn|info): (.*)$", text, re.M)
-    }
-    if "files[1]:" not in lines:
-        raise AssertionError(f"not a one-file check TOON result: {text!r}")
-    file_match = re.search(r"^  - path: (.*)$", text, re.M)
+    if not lines:
+        raise AssertionError("empty check TOON result")
+    consumed = set()
+
+    def take(index, pattern):
+        match = re.fullmatch(pattern, lines[index])
+        if not match:
+            raise AssertionError(f"unexpected TOON line: {lines[index]!r}")
+        consumed.add(index)
+        return match
+
+    data = {"version": int(take(0, r"version: (\d+)").group(1))}
+    take(1, "summary:")
+    data["summary"] = {}
+    for i in range(2, 5):
+        match = take(i, r"  (error|warn|info): (.*)")
+        data["summary"][match.group(1)] = toon_value(match.group(2))
+    take(5, r"files\[1]:")
+    file_match = take(6, r"  - path: (.*)")
     report = {"path": toon_value(file_match.group(1))}
 
     report["findings"] = []
     skipped_at = lines.index("    skipped:")
     findings_header = next((i for i, line in enumerate(lines) if line.startswith("    findings[")), None)
     if findings_header is not None:
+        take(findings_header, r"    findings\[\d+]:")
         finding = {}
-        for line in lines[findings_header + 1:skipped_at]:
-            match = re.fullmatch(r" {6,8}(?:- )?([a-z]+)(?:\[(\d+)])?: (.*)", line)
-            if not match:
-                raise AssertionError(f"unexpected finding TOON line: {line!r}")
+        for i in range(findings_header + 1, skipped_at):
+            match = take(i, r" {6,8}(?:- )?([a-z]+)(?:\[(\d+)])?: (.*)")
             key, count, value = match.groups()
             finding[key] = [toon_value(cell) for cell in value.split(",")] if count else toon_value(value)
         report["findings"].append(finding)
+    elif "    findings: []" in lines:
+        take(lines.index("    findings: []"), r"    findings: \[]")
 
     suggestions_at = lines.index("    suggestions:")
+    take(skipped_at, "    skipped:")
+    take(suggestions_at, "    suggestions:")
     report["skipped"] = {}
-    for line in lines[skipped_at + 1:suggestions_at]:
-        match = re.fullmatch(r"      ([a-z_]+): (.*)", line)
-        if not match:
-            raise AssertionError(f"unexpected skipped TOON line: {line!r}")
+    for i in range(skipped_at + 1, suggestions_at):
+        match = take(i, r"      ([a-z_]+): (.*)")
         report["skipped"][match.group(1)] = toon_value(match.group(2))
 
     report["suggestions"] = {}
     for i, line in enumerate(lines[suggestions_at + 1:], suggestions_at + 1):
-        if line.startswith("        "):
+        if i in consumed:
             continue
-        match = re.fullmatch(r'      ("[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\[(\d+)]\{command,template}:', line)
-        if not match:
-            raise AssertionError(f"unexpected suggestions TOON line: {line!r}")
-        rows = lines[i + 1:i + 1 + int(match.group(2))]
-        report["suggestions"][toon_value(match.group(1))] = [
-            dict(zip(("command", "template"), map(toon_value, next(csv.reader([row[8:]], skipinitialspace=True)))))
-            for row in rows
-        ]
+        match = take(i, r'      ("[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\[(\d+)]\{command,template}:')
+        rows = range(i + 1, i + 1 + int(match.group(2)))
+        suggestions = []
+        for row_index in rows:
+            take(row_index, r"        .+")
+            row = next(csv.reader([lines[row_index][8:]], skipinitialspace=True, strict=True))
+            if len(row) != 2:
+                raise AssertionError(f"unexpected TOON suggestion row: {lines[row_index]!r}")
+            suggestions.append(dict(zip(("command", "template"), map(toon_value, row))))
+        report["suggestions"][toon_value(match.group(1))] = suggestions
+
+    for i, line in enumerate(lines):
+        if i not in consumed:
+            raise AssertionError(f"unexpected TOON line: {line!r}")
     data["files"] = [report]
     return data
 
@@ -294,7 +312,7 @@ class TestAXIErrorsAndFlags(AXICase):
         self.assertEqual(code, 3, out + err)
         self.assertEqual(
             out,
-            f'subtitles for "the spoken language" already exist: {subtitle} '
+            f'subtitles for "the spoken language" already exist: {subtitle.name} '
             "— use --overwrite to recreate subtitles in the spoken language\n",
         )
 

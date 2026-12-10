@@ -5130,6 +5130,15 @@ class _ArgumentParser(argparse.ArgumentParser):
         super().error(message)
 
 
+class _AXIModeAction(argparse.Action):
+    def __init__(self, option_strings, dest, **kwargs):
+        super().__init__(option_strings, dest, nargs=0, **kwargs)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, True)
+        parser.axi_mode = True
+
+
 class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     """Shows defaults in --help, except for secrets read from the environment."""
 
@@ -5149,6 +5158,7 @@ def build_parser() -> argparse.ArgumentParser:
             "using local Whisper inference (faster-whisper)."
         ),
         formatter_class=_HelpFormatter,
+        allow_abbrev=False,
     )
 
     parser.add_argument(
@@ -5199,7 +5209,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--axi",
-        action="store_true",
+        action=_AXIModeAction,
         default=False,
         help="Agent eXperience Interface output: TOON on stdout, short progress on stderr. "
              "Enabled automatically when stdout is not a terminal.",
@@ -5463,7 +5473,7 @@ def _stdout_is_terminal() -> bool:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    parser.axi_mode = "--axi" in raw_argv or not _stdout_is_terminal()
+    parser.axi_mode = not _stdout_is_terminal()
     parser.axi_json = "--json" in raw_argv
     args = parser.parse_args(raw_argv)
     args.axi = parser.axi_mode
