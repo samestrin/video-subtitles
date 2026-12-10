@@ -5745,7 +5745,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             logger.info(f"Skipping '{video_path.name}': outputs already exist (use --overwrite to reprocess).")
             skipped_count += 1
             continue
-        tracks = [] if args.overwrite else embedded_tracks_in_language(video_path, known_lang)
+        tracks = [] if args.overwrite or args.repair_only else embedded_tracks_in_language(video_path, known_lang)
         if tracks:
             for number in tracks:
                 message = embedded_track_message(known_lang, number, video_path)

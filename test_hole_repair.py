@@ -640,6 +640,13 @@ class TestRepairMain(unittest.TestCase):
         self.assertIn("00:00:04", report)
         self.assertIn("00:00:14", report)
 
+    def test_repair_only_ignores_an_embedded_target_track(self):
+        self.write_pair()
+        with mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[2]):
+            run = self.run_main(["--language", "es", "--repair-only"], regions=[])
+        self.assertEqual(run.code, 0)
+        run.transcribe.assert_not_called()
+
     def test_repair_only_needs_both_files(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
         run = self.run_main(["--language", "es", "--repair-only"])

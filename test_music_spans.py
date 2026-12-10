@@ -433,15 +433,16 @@ class TestMusicMain(unittest.TestCase):
         self.assertIn("♪ EN instrumental music ♪", tgt)
         self.assertIn("instrumental cue added", run.logs)
 
-    def test_min_music_gap_is_passed_on(self):
+    def test_reused_source_never_runs_music_gap_repair(self):
         self.src.write_text(video_subtitles.render_srt(self.SOURCE), encoding="utf-8")
-        with mock.patch.object(video_subtitles, "detect_music_spans", return_value=[]), \
-                mock.patch.object(video_subtitles, "repair_caption_holes",
-                                  side_effect=lambda cues, *a, **k: (list(cues), [])) as rep:
+        source_before = self.src.read_bytes()
+        with mock.patch.object(video_subtitles, "detect_music_spans") as detected, \
+                mock.patch.object(video_subtitles, "repair_caption_holes") as repair:
             run = self.run_main(["--language", "es", "--min-music-gap", "5"])
         self.assertEqual(run.code, 0)
-        self.assertEqual(rep.call_args.kwargs["min_music_gap"], 5.0)
-        self.assertEqual(rep.call_args.kwargs["music_spans"], [])
+        detected.assert_not_called()
+        repair.assert_not_called()
+        self.assertEqual(self.src.read_bytes(), source_before)
 
     def test_fresh_run_gets_min_music_gap(self):
         run = self.run_main(["--min-music-gap", "4.5"])

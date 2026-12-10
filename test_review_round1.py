@@ -105,11 +105,12 @@ class TestGenerationRegressions(ReviewCase):
     def test_min_noop_has_definitive_empty_state(self):
         (self.root / "clip.srt").write_text("done", encoding="utf-8")
         (self.root / "clip_subtitled.mp4").write_bytes(b"done")
-        code, out, err, mocks = self.generate(["--embed", "--min"])
+        code, out, err, mocks = self.generate(["--embed", "--min"], embedded_tracks_in_language=[2])
         self.assertEqual(code, 0)
         self.assertTrue(out.strip())
         self.assertIn("No output files", out)
         mocks["load_whisper_model"].assert_not_called()
+        mocks["embedded_tracks_in_language"].assert_not_called()
 
     def test_axi_suppresses_dependency_info_logs(self):
         root = logging.getLogger()
