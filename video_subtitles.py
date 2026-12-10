@@ -5478,8 +5478,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     terminal = _stdout_is_terminal()
     output = os.environ.get(OUTPUT_ENV, "auto")
-    parser.axi_mode = output == "axi" or (output != "human" and not terminal)
-    parser.axi_json = "--json" in raw_argv
+    option_argv = raw_argv[:raw_argv.index("--")] if "--" in raw_argv else raw_argv
+    parser.axi_mode = (
+        output == "axi"
+        or (output != "human" and not terminal)
+        or any(flag in option_argv for flag in ("--axi", "--json", "--min"))
+    )
+    parser.axi_json = "--json" in option_argv
     args = parser.parse_args(raw_argv)
     if output not in OUTPUT_MODES:
         message = f"invalid {OUTPUT_ENV} value {output!r}"

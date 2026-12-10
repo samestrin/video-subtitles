@@ -352,6 +352,15 @@ class TestOutputSetting(AXICase):
         for value in ("auto", "human", "axi"):
             self.assertIn(value, error["hint"])
 
+    def test_invalid_output_setting_is_a_human_terminal_usage_error(self):
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "yaml"}):
+            code, out, err = run_cli([str(self.video)], terminal=True)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("invalid VIDEO_SUBTITLES_OUTPUT value 'yaml'", err)
+        for value in ("auto", "human", "axi"):
+            self.assertIn(value, err)
+
 
 class TestAXIErrorsAndFlags(AXICase):
     def test_abbreviated_axi_flag_is_a_terminal_usage_error(self):
@@ -377,6 +386,28 @@ class TestAXIErrorsAndFlags(AXICase):
             f'subtitles for "the spoken language" already exist: {subtitle.name} '
             "— use --overwrite to recreate subtitles in the spoken language\n",
         )
+
+    def test_axi_parse_error_format_does_not_depend_on_flag_order(self):
+        for flag in ("--axi", "--json", "--min"):
+            for argv in (
+                [str(self.video), "--max-lines", "nope", flag],
+                [str(self.video), flag, "--max-lines", "nope"],
+            ):
+                with self.subTest(flag=flag, argv=argv):
+                    code, out, err = run_cli(argv, terminal=True)
+                    self.assertEqual(code, 2, out + err)
+                    self.assertEqual(err, "")
+                    error = json.loads(out)["error"] if flag == "--json" else parse_error_toon(out)
+                    self.assertEqual(error["code"], "usage")
+                    self.assertIn("--max-lines", error["message"])
+
+    def test_json_path_after_separator_does_not_select_json_errors(self):
+        code, out, err = run_cli(["--axi", "--repair-only", "--", "--json"], terminal=True)
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(err, "")
+        error = parse_error_toon(out)
+        self.assertEqual(error["code"], "usage")
+        self.assertIn("--repair-only", error["message"])
 
     def assert_structured_error(self, argv, expected_code, expected_exit, patches, json_output):
         output_argv = [*argv, "--axi"]

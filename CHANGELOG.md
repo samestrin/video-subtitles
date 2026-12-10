@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Progress is short and on stderr, with per-segment progress disabled.
 - Errors are structured on stdout with `code`, `message` and `hint`; exit codes 0/1/2/3 are preserved.
 - `--check --axi` encodes the unchanged version-1 JSON report as TOON.
-- Inapplicable flags (`--show-engines` under AXI, `--min` for a check or with `--json`) are usage errors.
+- Inapplicable flags (`--show-engines` with an explicit `--axi`, `--min` for a check or with `--json`) are usage errors.
 - The AXI schema, behavior, evidence and remaining gaps are documented in `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference.
 - `test_axi.py` exercises the real CLI behavior and parses its output.
 
