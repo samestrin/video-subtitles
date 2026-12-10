@@ -84,8 +84,8 @@ The check finds the loop in the bundled file and prints the settings to try:
 fixtures/check/loop.srt: 1 finding(s) (1 error, 0 warn, 0 info)
   repeated_cues (1):
     [error] repeated_cues 00:00:06,000 --> 00:00:29,800: cues 3-14 repeat "Thank you for watching."
-    try (template): video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
-    try (template): video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
+    try (template): python video_subtitles.py '<your-video-file>' --beam-size 1 --language en --overwrite --temperature 0.2
+    try (template): python video_subtitles.py '<your-video-file>' --language en --model large-v3 --overwrite
   past_media_end: skipped: no media duration
   speech_hole: skipped: no audio
   music_hole: skipped: no audio

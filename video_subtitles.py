@@ -4784,7 +4784,9 @@ def retry_command(
         flags[dest] = (flag, None if value is True else str(value))
     flags["overwrite"] = ("--overwrite", None)
     positional = str(media) if media is not None else TEMPLATE_VIDEO
-    parts = [parser.prog, shlex.quote(positional)]
+    # A console script is on PATH; a source-file invocation needs the same interpreter prefix.
+    prefix = ["python", parser.prog] if sys.argv[0].endswith(".py") else [parser.prog]
+    parts = [*prefix, shlex.quote(positional)]
     template = _is_template(positional)
     for dest in sorted(flags, key=lambda d: flags[d][0]):
         flag, value = flags[dest]
@@ -5134,7 +5136,12 @@ class _ArgumentParser(argparse.ArgumentParser):
         if unknown:
             flags = [option for action in self._actions for option in action.option_strings]
             candidates = []
-            for token in shlex.split(unknown.group(1)):
+            try:
+                tokens = shlex.split(unknown.group(1))
+            except ValueError:
+                # Preserve argparse's structured usage error even for unmatched shell quotes.
+                tokens = unknown.group(1).split()
+            for token in tokens:
                 candidates.extend(difflib.get_close_matches(token, flags, n=2, cutoff=0.6))
             if candidates:
                 message += f" Did you mean {', '.join(dict.fromkeys(candidates))}?"
@@ -5511,6 +5518,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"video-subtitles {version}")
         return 0
     args = parser.parse_args(raw_argv)
+    if args.version:
+        import importlib.metadata
+        try:
+            version = importlib.metadata.version("video-subtitles")
+        except importlib.metadata.PackageNotFoundError:
+            version = "unknown"
+        print(f"video-subtitles {version}")
+        return 0
     if output not in OUTPUT_MODES:
         message = f"invalid {OUTPUT_ENV} value {output!r}"
         hint = f"Set {OUTPUT_ENV} to one of: {', '.join(OUTPUT_MODES)}."
@@ -5530,7 +5545,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if args.min and args.json:
         parser.error("--min and --json are different output formats; use only one.")
-    if args.input is None and not args.show_engines:
+    if not raw_argv and args.input is None:
         print_axi_document({
             "bin": parser.prog,
             "description": parser.description,
@@ -5729,6 +5744,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not args.repair_only and not missing_formats and not needs_embed:
             logger.info(f"Skipping '{video_path.name}': outputs already exist (use --overwrite to reprocess).")
             skipped_count += 1
+            continue
+        tracks = [] if args.overwrite else embedded_tracks_in_language(video_path, known_lang)
+        if tracks:
+            for number in tracks:
+                message = embedded_track_message(known_lang, number, video_path)
+                refusal_messages.append(message)
+                if not args.axi:
+                    print(message)
+            refused.append((video_path, [f"embedded track #{number}" for number in tracks]))
             continue
         pending_videos.append(video_path)
     video_files = pending_videos
@@ -5948,28 +5972,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if existing:
                 logger.info(f"Reusing source subtitles '{existing[0].name}' (use --overwrite to transcribe again).")
                 source_cues = parse_subtitle_file(existing[0])
-                # Files from older runs may predate the minimum display time and hole repair. Apply
-                # both and write the source back, so the source and target files keep the same timecodes.
-                before = [(cue.start, cue.end, cue.text) for cue in source_cues]
-                extend_short_cues(source_cues)
-                if not args.skip_hole_repair:
-                    try:
-                        source_cues, holes = repair_existing(video_path, source_cues, source_lang)
-                        report_holes(video_path, source_lang, holes)
-                    except Exception as e:
-                        logger.warning(f"Hole repair failed, translating the subtitles as they are: {e}")
-                if [(cue.start, cue.end, cue.text) for cue in source_cues] != before and args.overwrite:
-                    reused = TranscriptionResult(video_path, source_lang, 1.0, 0.0, source_cues)
-                    for fmt, path in subtitle_paths(video_path, source_lang).items():
-                        if path in pre_existing:
-                            exported = export_subtitles(
-                                result=reused,
-                                output_format=fmt,
-                                output_dir=output_dir_for(video_path),
-                                lang_tag=source_lang,
-                            )
-                            record_axi_outputs(reused, exported)
-                    logger.info(f"Updated '{existing[0].name}' (minimum display time, caption holes).")
+                # Reused cues keep their original timing: repairing them only in memory would make
+                # the translated pair disagree with the source file, which must not be overwritten.
+                # Use --overwrite to transcribe and repair both sides, or --repair-only on a pair.
         if source_cues is None:
             result = transcribe(video_path)
             source_lang, source_cues, duration = result.language, result.cues, result.duration
@@ -6088,20 +6093,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 skipped_count += 1
                 continue
 
-            # Embedded-track guard (review follow-up): a subtitle track in the known language inside the
-            # input refuses the video unless --overwrite. With --embed --overwrite the new file keeps
-            # only the new track: embed_subtitles_into_container maps no source subtitle tracks.
-            if not args.overwrite:
-                tracks = embedded_tracks_in_language(video_path, known_lang)
-                if tracks:
-                    for number in tracks:
-                        message = embedded_track_message(known_lang, number, video_path)
-                        refusal_messages.append(message)
-                        if not args.axi:
-                            print(message)
-                    refused.append((video_path, [f"embedded track #{number}" for number in tracks]))
-                    continue
-
             if missing_formats and target_lang:
                 sub_language = target_lang
                 sub_cues, sub_duration = translate_video(video_path, missing_formats)
@@ -6163,7 +6154,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     failed_count = requested_count - successful_count - skipped_count - len(refused)
     if not args.axi:
         logger.info(
-            f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s)"
+            f"\nDone! Successfully processed {successful_count}/{requested_count} file(s)"
             + (f", skipped {skipped_count} already done" if skipped_count else "")
             + (f", refused {len(refused)} with existing subtitles" if refused else "")
             + f" in {elapsed:.1f}s."

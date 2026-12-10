@@ -53,12 +53,15 @@ class TestGenerationRegressions(ReviewCase):
         source = self.root / "clip.en.srt"
         source.write_text("1\n00:00:00,000 --> 00:00:00,010\nHello\n", encoding="utf-8")
         before = source.read_bytes()
-        with mock.patch.object(video_subtitles, "check_llm_api", return_value=False):
+        with mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
+                mock.patch.object(video_subtitles, "repair_caption_holes", side_effect=AssertionError("reused cues repaired")), \
+                mock.patch.object(video_subtitles, "translate_cues", side_effect=RuntimeError("translation failed")) as translate:
             code, out, err, mocks = self.generate([
                 "--language", "en", "--translate-to", "fr", "--llm-url", "http://llm", "--llm-model", "translator"
             ])
         self.assertNotEqual(code, 0)
         self.assertEqual(source.read_bytes(), before)
+        self.assertEqual(translate.call_args.args[0][0].end, 0.01)
         mocks["transcribe_video_file"].assert_not_called()
 
     def test_finished_video_refuses_before_engine_and_llm_setup(self):
@@ -75,6 +78,16 @@ class TestGenerationRegressions(ReviewCase):
             code, out, err, mocks = self.generate(["--api-url", "http://whisper"])
         self.assertEqual(code, 3)
         health.assert_not_called()
+
+    def test_finished_embedded_track_refuses_before_engine_setup(self):
+        code, out, err, mocks = self.generate(
+            ["--language", "en"], embedded_tracks_in_language=[2],
+            load_whisper_model=AssertionError("model loaded"),
+        )
+        self.assertEqual(code, 3)
+        self.assertIn("embedded track #2", out)
+        mocks["load_whisper_model"].assert_not_called()
+        mocks["transcribe_video_file"].assert_not_called()
 
     def test_embed_records_only_returned_paths(self):
         with mock.patch.object(video_subtitles, "embed_subtitles_into_container", return_value=None):
@@ -136,6 +149,20 @@ class TestGenerationRegressions(ReviewCase):
         self.assertEqual(code, 0, out + err)
         self.assertTrue(any("Ignoring" in line for line in logs.output))
 
+    def test_human_summary_counts_refused_videos_in_the_requested_total(self):
+        other = self.root / "other.mp4"
+        other.write_bytes(b"video")
+        (self.root / "clip.srt").write_text("done", encoding="utf-8")
+        (self.root / "other.srt").write_text("done", encoding="utf-8")
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+                mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[]), \
+                mock.patch.object(video_subtitles, "load_whisper_model") as load, \
+                self.assertLogs(video_subtitles.logger, level="INFO") as logs:
+            code, out, err = run_cli([str(self.root)], terminal=True)
+        self.assertEqual(code, 3)
+        self.assertIn("Successfully processed 0/2 file(s), refused 2", "\n".join(logs.output))
+        load.assert_not_called()
+
     def test_same_stem_batch_collision_is_usage_error(self):
         (self.root / "clip.mkv").write_bytes(b"video")
         code, out, err, mocks = self.generate(video=self.root)
@@ -169,11 +196,32 @@ class TestCliRegressions(ReviewCase):
         self.assertIn("description:", out)
         self.assertIn("next_commands", out)
 
+    def test_nonempty_invocation_without_input_is_a_usage_error(self):
+        for argv in (["--check"], ["--overwrite"], ["--embed"]):
+            with self.subTest(argv=argv):
+                code, out, err = run_cli(argv, terminal=False)
+                self.assertEqual(code, 2)
+                self.assertIn("input", out + err)
+
+    def test_version_after_an_input_does_not_transcribe(self):
+        with mock.patch.object(video_subtitles, "load_whisper_model") as load, \
+                mock.patch("importlib.metadata.version", return_value="9.8.7"):
+            code, out, err = run_cli([str(self.video), "--version"], terminal=True)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("9.8.7", out)
+        load.assert_not_called()
+
     def test_unknown_option_suggests_closest_flag(self):
         for argv in (["--overwrit"], ["--axi", "--overwrit"]):
             code, out, err = run_cli(argv, terminal="--axi" not in argv)
             self.assertEqual(code, 2)
             self.assertIn("--overwrite", out + err)
+
+    def test_unmatched_quote_in_unknown_option_is_a_structured_error(self):
+        code, out, err = run_cli(["--axi", "--bad'"], terminal=True)
+        self.assertEqual(code, 2)
+        self.assertIn("unrecognized arguments", out)
+        self.assertNotIn("Traceback", out + err)
 
     def test_program_name_comes_from_invocation(self):
         with mock.patch.object(__import__("sys"), "argv", ["/opt/bin/video-subtitles"]):
@@ -192,6 +240,16 @@ class TestCliRegressions(ReviewCase):
         self.assertTrue(commands)
         self.assertTrue(all(not c.startswith("python ") for c in commands), commands)
         self.assertTrue(all("--axi" not in c for c in commands), commands)
+
+    def test_source_check_suggestions_keep_the_interpreter_prefix(self):
+        args = video_subtitles.build_parser().parse_args([])
+        with mock.patch.object(__import__("sys"), "argv", ["video_subtitles.py"]), \
+                mock.patch.object(__import__("sys"), "executable", "/opt/python/bin/python"):
+            record = video_subtitles.retry_command({"beam_size": 1}, args, set(), self.video)
+        self.assertEqual(
+            record["command"],
+            f"python video_subtitles.py {self.video} --beam-size 1 --overwrite",
+        )
 
     def test_check_offline_sets_huggingface_offline_mode(self):
         subtitle = self.root / "clip.srt"

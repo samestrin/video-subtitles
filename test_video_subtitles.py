@@ -2330,7 +2330,7 @@ class TestTwoPassMain(unittest.TestCase):
         fake_transcribe.assert_not_called()
         self.assertTrue((self.temp_dir / "clip.en.srt").exists())
 
-    def test_reused_source_keeps_its_timing_while_target_gets_display_time_updates(self):
+    def test_reused_source_and_target_keep_the_original_timing(self):
         short = [SubtitleCue(1, 0.0, 0.3, ["Sì."]), SubtitleCue(2, 5.0, 6.5, ["Quale strada?"])]
         source_path = self.temp_dir / "clip.it.srt"
         source_path.write_text(render_srt(short), encoding="utf-8")
@@ -2340,8 +2340,8 @@ class TestTwoPassMain(unittest.TestCase):
         timing = lambda s: re.findall(r".* --> .*", s)  # noqa: E731
         source = source_path.read_text(encoding="utf-8")
         self.assertEqual(source, render_srt(short))
-        self.assertNotEqual(timing(source), timing(target))
-        self.assertIn("00:00:00,000 --> 00:00:01,000", target)
+        self.assertEqual(timing(source), timing(target))
+        self.assertIn("00:00:00,000 --> 00:00:00,300", target)
 
     def test_overwrite_transcribes_again(self):
         (self.temp_dir / "clip.it.srt").write_text(render_srt(self.source_cues), encoding="utf-8")
