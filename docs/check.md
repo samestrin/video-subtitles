@@ -15,7 +15,7 @@ python video_subtitles.py episode.es.srt --check --against episode.en.srt --lang
 
 For a video, the files are found by the export naming: `<name>.srt`/`<name>.vtt`, or `<name>.<language>.srt`/`.vtt` when `--language` and `--translate-to` are given, in `--output-dir` when one is set. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
 
-Only read-only options can be combined with `--check` (`--language`, `--translate-to`, `--max-line-len`, `--max-lines`, `--min-hole`, `--output-dir`, `--output-format`, `--verbose`, `--api-url`, `--llm-url`, `--llm-model`, `--fill-gaps*` and their keys). An option that would write files is a usage error, so checking can never overwrite a good file.
+Only read-only options can be combined with `--check` (`--language`, `--translate-to`, `--max-line-len`, `--max-lines`, `--min-hole`, `--output-dir`, `--output-format`, `--verbose`, `--axi`, `--json`, `--api-url`, `--llm-url`, `--llm-model`, `--fill-gaps*` and their keys). An option that would write files is a usage error, so checking can never overwrite a good file. `--axi` gives the same report as TOON; `--min` has no check form and is refused.
 
 ## What each check means
 

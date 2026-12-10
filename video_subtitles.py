@@ -3912,7 +3912,7 @@ SUBTITLE_EXTENSIONS = (".srt", ".vtt")
 # Options --check accepts: the path, lookup-only options and settings retries are built from.
 # Every other option makes or changes files and is a usage error with --check.
 CHECK_OPTIONS = {
-    "input", "check", "against", "json", "verbose",
+    "input", "check", "against", "json", "verbose", "axi",
     "language", "translate_to", "max_line_len", "max_lines", "min_hole",
     "api_url", "api_key", "llm_url", "llm_model", "llm_api_key",
     "fill_gaps", "fill_gaps_url", "fill_gaps_model",
@@ -4931,7 +4931,13 @@ def run_check(
             against = []
         loaded = [(path, load_check_cues(path), path in against) for path in files + against]
     except CheckUsageError as e:
-        print(f"{parser.prog}: error: {e}", file=sys.stderr)
+        if args.axi:
+            print_axi_error(
+                "usage", str(e), "Pass an existing video, SRT or VTT path; see 'video_subtitles.py --help'.",
+                args.json,
+            )
+        else:
+            print(f"{parser.prog}: error: {e}", file=sys.stderr)
         return EXIT_USAGE
 
     if video is not None:
@@ -4975,12 +4981,15 @@ def run_check(
         severity: sum(f["severity"] == severity for report, *_ in reports for f in report.findings)
         for severity in CHECK_SEVERITIES
     }
+    report_data = {
+        "version": CHECK_JSON_VERSION,
+        "summary": summary,
+        "files": [dict(report.to_dict(), suggestions=s) for (report, *_), s in zip(reports, suggestions)],
+    }
     if args.json:
-        files = [dict(report.to_dict(), suggestions=s) for (report, *_), s in zip(reports, suggestions)]
-        print(json.dumps(
-            {"version": CHECK_JSON_VERSION, "summary": summary, "files": files},
-            ensure_ascii=False, indent=2,
-        ))
+        print(json.dumps(report_data, ensure_ascii=False, indent=2))
+    elif args.axi:
+        print(encode_toon(report_data))
     else:
         for (report, *_), s in zip(reports, suggestions):
             for line in check_report_lines(report, s):
@@ -4991,6 +5000,135 @@ def run_check(
 # ----------------------------------------------------------------------
 # CLI Interface
 # ----------------------------------------------------------------------
+
+_TOON_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*$")
+_TOON_NUMBER = re.compile(r"^[+-]?[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?$", re.IGNORECASE)
+
+
+def _toon_quote(value: str) -> str:
+    escaped = []
+    for char in value:
+        if 0xD800 <= ord(char) <= 0xDFFF:
+            raise ValueError("TOON cannot encode an unpaired surrogate")
+        escaped.append({
+            "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r", "\t": "\\t",
+        }.get(char, f"\\u{ord(char):04x}" if ord(char) < 0x20 else char))
+    return '"' + "".join(escaped) + '"'
+
+
+def _toon_key(value: str) -> str:
+    return value if _TOON_KEY.fullmatch(value) else _toon_quote(value)
+
+
+def _toon_scalar(value: Any) -> str:
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return "null"
+        return json.dumps(value, ensure_ascii=False, allow_nan=False)
+    text = str(value)
+    if (
+        not text
+        or text != text.strip(" \t")
+        or text in ("true", "false", "null")
+        or _TOON_NUMBER.fullmatch(text)
+        or any(char in text for char in ':",\\[]{}')
+        or any(ord(char) < 0x20 for char in text)
+        or text.startswith(("-", "#"))
+    ):
+        return _toon_quote(text)
+    return text
+
+
+def _toon_tabular(value: List[Any]) -> bool:
+    return bool(value) and all(isinstance(row, dict) and row for row in value) and all(
+        set(row) == set(value[0]) and all(not isinstance(cell, (dict, list)) for cell in row.values())
+        for row in value
+    )
+
+
+def _toon_field(key: str, value: Any, depth: int, list_item: bool = False) -> List[str]:
+    indent = "  " * depth
+    prefix = indent + "- " if list_item else indent
+    child_depth = depth + 2 if list_item else depth + 1
+    encoded_key = _toon_key(key)
+    if isinstance(value, dict):
+        lines = [f"{prefix}{encoded_key}:"]
+        for child_key, child in value.items():
+            lines.extend(_toon_field(child_key, child, child_depth))
+        return lines
+    if isinstance(value, list):
+        if not value:
+            return [f"{prefix}{encoded_key}: []"]
+        if all(not isinstance(item, (dict, list)) for item in value):
+            cells = ",".join(_toon_scalar(item) for item in value)
+            return [f"{prefix}{encoded_key}[{len(value)}]: {cells}"]
+        if _toon_tabular(value):
+            fields = list(value[0])
+            header = ",".join(_toon_key(field) for field in fields)
+            lines = [f"{prefix}{encoded_key}[{len(value)}]{{{header}}}:"]
+            for row in value:
+                cells = ",".join(_toon_scalar(row[field]) for field in fields)
+                lines.append("  " * child_depth + cells)
+            return lines
+        lines = [f"{prefix}{encoded_key}[{len(value)}]:"]
+        for item in value:
+            if isinstance(item, dict):
+                if not item:
+                    lines.append("  " * child_depth + "-")
+                    continue
+                first, *rest = item.items()
+                lines.extend(_toon_field(first[0], first[1], child_depth, list_item=True))
+                for child_key, child in rest:
+                    lines.extend(_toon_field(child_key, child, child_depth + 1))
+            elif isinstance(item, list):
+                raise ValueError("The CLI TOON schema does not contain nested arrays")
+            else:
+                lines.append("  " * child_depth + "- " + _toon_scalar(item))
+        return lines
+    return [f"{prefix}{encoded_key}: {_toon_scalar(value)}"]
+
+
+def encode_toon(value: Dict[str, Any]) -> str:
+    """Encode the CLI's JSON-compatible result as TOON specification 4.4."""
+    lines: List[str] = []
+    for key, child in value.items():
+        lines.extend(_toon_field(key, child, 0))
+    return "\n".join(lines)
+
+
+def print_axi_document(document: Dict[str, Any], json_output: bool, min_output: bool = False) -> None:
+    if min_output and "error" not in document:
+        for output in document["files"]:
+            print(output["path"])
+    elif json_output:
+        print(json.dumps(document, ensure_ascii=False, indent=2))
+    else:
+        print(encode_toon(document))
+
+
+def print_axi_error(code: str, message: str, hint: str, json_output: bool = False) -> None:
+    print_axi_document(
+        {"error": {"code": code, "message": message, "hint": hint}},
+        json_output,
+    )
+
+
+class _ArgumentParser(argparse.ArgumentParser):
+    axi_mode = False
+    axi_json = False
+
+    def error(self, message: str) -> None:
+        if self.axi_mode:
+            print_axi_error("usage", message, f"Run '{self.prog} --help' for valid options.", self.axi_json)
+            self.exit(2)
+        super().error(message)
+
 
 class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     """Shows defaults in --help, except for secrets read from the environment."""
@@ -5004,7 +5142,7 @@ class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _ArgumentParser(
         prog="video_subtitles.py",
         description=(
             "Extract audio from video files and generate accurate SRT/VTT subtitle files "
@@ -5060,11 +5198,24 @@ def build_parser() -> argparse.ArgumentParser:
              "PATH cue by cue.",
     )
     parser.add_argument(
+        "--axi",
+        action="store_true",
+        default=False,
+        help="Agent eXperience Interface output: TOON on stdout, short progress on stderr. "
+             "Enabled automatically when stdout is not a terminal.",
+    )
+    parser.add_argument(
+        "--min",
+        action="store_true",
+        default=False,
+        help="In AXI generation mode: print only the output file paths, one per line.",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         default=False,
-        help=f"With --check: print the report as JSON (stable schema, version {CHECK_JSON_VERSION}; "
-             "see docs/check-report.md).",
+        help="In AXI mode: print the result as JSON instead of TOON. With --check: print the report "
+             f"as JSON (stable schema, version {CHECK_JSON_VERSION}; see docs/check-report.md).",
     )
     parser.add_argument(
         "--model",
@@ -5305,14 +5456,28 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def _stdout_is_terminal() -> bool:
+    return sys.stdout.isatty()
 
-    if args.verbose:
-        logger.setLevel(logging.DEBUG)
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    parser.axi_mode = "--axi" in raw_argv or not _stdout_is_terminal()
+    parser.axi_json = "--json" in raw_argv
+    args = parser.parse_args(raw_argv)
+    args.axi = parser.axi_mode
+
+    logger.setLevel(logging.DEBUG if args.verbose else logging.WARNING if args.axi else logging.INFO)
+
+    if args.min and not args.axi:
+        parser.error("--min applies only to AXI output; add --axi or redirect stdout.")
+    if args.min and args.json:
+        parser.error("--min and --json are different output formats; use only one.")
 
     if args.show_engines:
+        if args.axi:
+            parser.error("--show-engines has no AXI schema; run it on a terminal without --axi.")
         try:
             config = resolve_engines_config(str(args.engines_file) if args.engines_file else None)
         except EnginesError as e:
@@ -5339,8 +5504,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if not value > 0:
             parser.error(f"{name} must be greater than 0 (got {value}).")
     if args.check:
-        return run_check(parser, args, argv)
-    if args.against is not None or args.json:
+        return run_check(parser, args, raw_argv)
+    if args.against is not None or (args.json and not args.axi):
         parser.error("--against and --json work only with --check.")
     if args.repair_only:
         if not args.translate_to or not args.language:
@@ -5370,7 +5535,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 str(args.engines_file) if args.engines_file else None
             )
         except EnginesError as e:
-            print(f"{parser.prog}: error: {e}", file=sys.stderr)
+            if args.axi:
+                print_axi_error("usage", str(e), "Fix --engines-file or remove it to use the built-in defaults.", args.json)
+            else:
+                print(f"{parser.prog}: error: {e}", file=sys.stderr)
             return EXIT_USAGE
         if engines_config is not BUILTIN_ENGINES_CONFIG:
             engine_runtime = EngineRuntime(
@@ -5380,26 +5548,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 api_timeout=args.api_timeout,
             )
 
+    def runtime_error(code: str, message: str, hint: str) -> int:
+        if args.axi:
+            print_axi_error(code, message, hint, args.json)
+        else:
+            logger.error(message)
+        return 1
+
     # 1. System prerequisites check
     try:
         ensure_ffmpeg()
     except RuntimeError as e:
-        logger.error(str(e))
-        return 1
+        return runtime_error("ffmpeg_unavailable", str(e), "Install FFmpeg and ensure it is on PATH.")
 
     # 2. Discover video targets
     try:
         video_files = discover_video_files(args.input)
     except FileNotFoundError as e:
-        logger.error(str(e))
-        return 1
+        return runtime_error("input_not_found", str(e), "Pass an existing video file or directory.")
 
     if not video_files:
-        logger.error(
+        return runtime_error(
+            "no_videos_found",
             f"No compatible video files found at '{args.input}'. "
-            f"Supported extensions: {', '.join(sorted(VIDEO_EXTENSIONS))}"
+            f"Supported extensions: {', '.join(sorted(VIDEO_EXTENSIONS))}",
+            "Pass a video file or a directory containing a supported video.",
         )
-        return 1
 
     logger.info(f"Discovered {len(video_files)} video file(s) to process.")
 
@@ -5461,11 +5635,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.api_url:
             logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
             if not check_remote_api_health(args.api_url, api_key=args.api_key):
-                logger.error(
+                return runtime_error(
+                    "speech_to_text_unavailable",
                     f"Failed to connect to remote Whisper server at '{args.api_url}'. "
-                    "Please verify the host, port, and that faster-whisper-server is running."
+                    "Please verify the host, port, and that faster-whisper-server is running.",
+                    "Check --api-url and that the speech-to-text server is running.",
                 )
-                return 1
             logger.info(
                 f"Successfully connected to remote Whisper server: {args.api_url} (model: {model_size})"
             )
@@ -5478,15 +5653,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     compute_type=args.compute_type,
                 )
             except Exception as e:
-                logger.error(f"Failed to load Whisper model: {e}")
-                return 1
+                return runtime_error(
+                    "model_load_failed", f"Failed to load Whisper model: {e}",
+                    "Check --model, --device and --compute-type.",
+                )
 
     if target_lang and not check_llm_api(args.llm_url, api_key=args.llm_api_key):
-        logger.error(
+        return runtime_error(
+            "translation_api_unavailable",
             f"Failed to reach the chat API at '{args.llm_url}' (GET /v1/models). "
-            "Check --llm-url and --llm-api-key."
+            "Check --llm-url and --llm-api-key.",
+            "Check --llm-url and --llm-api-key.",
         )
-        return 1
 
     # 4. Process each video file
     def transcribe(video_path: Path) -> TranscriptionResult:
@@ -5502,7 +5680,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             temperature=args.temperature,
             max_line_len=args.max_line_len,
             max_lines=args.max_lines,
-            show_progress=True,
+            show_progress=not args.axi,
             remote_model=model_size,
             api_timeout=args.api_timeout,
             api_key=args.api_key,
@@ -5589,10 +5767,28 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         log_holes(holes, video_path.name)
         return repaired, holes
 
+    axi_files: List[Dict[str, Any]] = []
+
+    def record_axi_outputs(result: TranscriptionResult, exported: dict[str, Path]) -> None:
+        if not args.axi:
+            return
+        engine = engine_runtime.current.spec.name if engine_runtime is not None and engine_runtime.current else model_size
+        for path in exported.values():
+            axi_files.append({
+                "path": str(path),
+                "language": result.language,
+                "cues": len(result.cues),
+                "duration": round(result.duration, 3),
+                "engine": engine,
+            })
+
     def write_cues(video_path: Path, tag: str, cues: List[SubtitleCue]) -> None:
         result = TranscriptionResult(video_path, tag, 1.0, 0.0, cues)
         for fmt in subtitle_formats:
-            export_subtitles(result=result, output_format=fmt, output_dir=output_dir_for(video_path), lang_tag=tag)
+            exported = export_subtitles(
+                result=result, output_format=fmt, output_dir=output_dir_for(video_path), lang_tag=tag
+            )
+            record_axi_outputs(result, exported)
 
     def repair_pair(video_path: Path) -> None:
         """--repair-only: repairs the source file's holes and translates only the new cues into the target file."""
@@ -5655,28 +5851,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     reused = TranscriptionResult(video_path, source_lang, 1.0, 0.0, source_cues)
                     for fmt, path in subtitle_paths(video_path, source_lang).items():
                         if path in pre_existing:
-                            export_subtitles(
+                            exported = export_subtitles(
                                 result=reused,
                                 output_format=fmt,
                                 output_dir=output_dir_for(video_path),
                                 lang_tag=source_lang,
                             )
+                            record_axi_outputs(reused, exported)
                     logger.info(f"Updated '{existing[0].name}' (minimum display time, caption holes).")
         if source_cues is None:
             result = transcribe(video_path)
             source_lang, source_cues, duration = result.language, result.cues, result.duration
             for fmt, path in subtitle_paths(video_path, source_lang).items():
                 if args.overwrite or path not in pre_existing:
-                    export_subtitles(
+                    exported = export_subtitles(
                         result=result,
                         output_format=fmt,
                         output_dir=output_dir_for(video_path),
                         lang_tag=source_lang,
                     )
+                    record_axi_outputs(result, exported)
             report_holes(video_path, source_lang, result.holes)
         if source_lang == target_lang:
             logger.info(f"Source language is already '{target_lang}'. No translation needed.")
-            return
+            return source_cues, duration
 
         runs = detect_repeated_cue_runs(source_cues, min_run=CHECK_LOOP_MIN_RUN)
         loops = [r for r in runs if r[1] - r[0] + 1 >= LOOP_GATE_MIN_RUN]
@@ -5723,16 +5921,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         translated_result = TranscriptionResult(video_path, target_lang, 1.0, duration, translated)
         for fmt in missing_formats:
-            export_subtitles(
+            exported = export_subtitles(
                 result=translated_result,
                 output_format=fmt,
                 output_dir=output_dir_for(video_path),
                 lang_tag=target_lang,
             )
+            record_axi_outputs(translated_result, exported)
+        return translated, duration
 
     successful_count = 0
     skipped_count = 0
     refused: List[Tuple[Path, List[str]]] = []
+    refusal_messages: List[str] = []
+    failures: List[str] = []
     # The guard names the language the user asked for, not the detected one
     guard_lang = args.sub_lang_tag or args.language or "the spoken language"
     # The language of the subtitles this run makes, when known before transcribing
@@ -5741,7 +5943,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     for idx, video_path in enumerate(video_files, start=1):
         action_name = "Translating" if args.task == "translate" else "Transcribing"
-        logger.info(f"\n[{idx}/{len(video_files)}] {action_name} '{video_path.name}'...")
+        if args.axi:
+            print(f"[{idx}/{len(video_files)}] {video_path.name}", file=sys.stderr)
+        else:
+            logger.info(f"\n[{idx}/{len(video_files)}] {action_name} '{video_path.name}'...")
+        sub_cues: List[SubtitleCue] = []
+        sub_duration = 0.0
         try:
             if args.repair_only:
                 repair_pair(video_path)
@@ -5757,7 +5964,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 existing = [path for path in sub_paths.values() if path in pre_existing]
                 if existing:
                     for path in existing:
-                        print(existing_subtitles_message(guard_lang, path))
+                        message = existing_subtitles_message(guard_lang, path)
+                        refusal_messages.append(message)
+                        if not args.axi:
+                            print(message)
                     refused.append((video_path, [str(path) for path in existing]))
                     continue
             # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
@@ -5782,30 +5992,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 tracks = embedded_tracks_in_language(video_path, known_lang)
                 if tracks:
                     for number in tracks:
-                        print(embedded_track_message(known_lang, number, video_path))
+                        message = embedded_track_message(known_lang, number, video_path)
+                        refusal_messages.append(message)
+                        if not args.axi:
+                            print(message)
                     refused.append((video_path, [f"embedded track #{number}" for number in tracks]))
                     continue
 
             if missing_formats and target_lang:
                 sub_language = target_lang
-                translate_video(video_path, missing_formats)
+                sub_cues, sub_duration = translate_video(video_path, missing_formats)
             elif missing_formats:
                 result = transcribe(video_path)
                 for fmt in missing_formats:
-                    export_subtitles(
+                    exported = export_subtitles(
                         result=result,
                         output_format=fmt,
                         output_dir=output_dir_for(video_path),
                         lang_tag=args.sub_lang_tag,
                     )
+                    record_axi_outputs(result, exported)
                 report_holes(video_path, args.sub_lang_tag, result.holes)
                 sub_language = result.language
+                sub_cues, sub_duration = result.cues, result.duration
             else:
                 logger.info(f"Reusing existing subtitle file(s) for '{video_path.name}'.")
                 if target_lang:
                     sub_language = target_lang
                 else:
                     sub_language = "en" if args.task == "translate" else args.language
+                if args.axi:
+                    sub_cues = parse_subtitle_file(sub_paths.get("srt") or sub_paths["vtt"])
 
             kept = [path.name for fmt, path in sub_paths.items() if fmt not in missing_formats]
             if kept and missing_formats:
@@ -5819,31 +6036,67 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     language=sub_language,
                     timeout=args.api_timeout,
                 )
+                if args.axi:
+                    engine = (
+                        engine_runtime.current.spec.name
+                        if engine_runtime is not None and engine_runtime.current else model_size
+                    )
+                    axi_files.append({
+                        "path": str(embed_path), "language": sub_language or "und",
+                        "cues": len(sub_cues), "duration": round(sub_duration, 3), "engine": engine,
+                    })
 
             successful_count += 1
         except Exception as e:
             safe_error = engine_runtime.redact_error(e) if engine_runtime is not None else e
-            logger.error(
-                f"Error processing '{video_path.name}': {safe_error}",
-                exc_info=args.verbose and safe_error is e,
-            )
+            message = f"Error processing '{video_path.name}': {safe_error}"
+            if args.axi:
+                failures.append(message)
+            else:
+                logger.error(message, exc_info=args.verbose and safe_error is e)
 
     elapsed = time.time() - start_time
-    logger.info(
-        f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s)"
-        + (f", skipped {skipped_count} already done" if skipped_count else "")
-        + (f", refused {len(refused)} with existing subtitles" if refused else "")
-        + f" in {elapsed:.1f}s."
-    )
-    if refused and args.input.is_dir():
+    failed_count = len(video_files) - successful_count - skipped_count - len(refused)
+    if not args.axi:
+        logger.info(
+            f"\nDone! Successfully processed {successful_count}/{len(video_files)} file(s)"
+            + (f", skipped {skipped_count} already done" if skipped_count else "")
+            + (f", refused {len(refused)} with existing subtitles" if refused else "")
+            + f" in {elapsed:.1f}s."
+        )
+    if refused and args.input.is_dir() and not args.axi:
         # Batch mode: one summary listing every refused video and file
         print(f"Refused {len(refused)} video(s) with existing subtitles (use --overwrite to recreate):")
         for video_path, paths in refused:
             for path in paths:
                 print(f"  {video_path}: {path}")
-    if successful_count + skipped_count + len(refused) != len(video_files):
-        return 1
-    return EXIT_SUBTITLES_EXIST if refused else 0
+
+    exit_code = 1 if failed_count else EXIT_SUBTITLES_EXIST if refused else 0
+    if args.axi:
+        document: Dict[str, Any] = {
+            "files": axi_files,
+            "summary": {
+                "videos": len(video_files),
+                "succeeded": successful_count,
+                "skipped": skipped_count,
+                "refused": len(refused),
+                "failed": failed_count,
+            },
+        }
+        if failed_count:
+            document["error"] = {
+                "code": "processing_failed",
+                "message": "; ".join(failures),
+                "hint": "Check the input and engine settings, then retry the failed video(s).",
+            }
+        elif refused:
+            document["error"] = {
+                "code": "subtitles_exist",
+                "message": "; ".join(refusal_messages),
+                "hint": "Use --overwrite to recreate the existing subtitles.",
+            }
+        print_axi_document(document, args.json, args.min)
+    return exit_code
 
 
 if __name__ == "__main__":

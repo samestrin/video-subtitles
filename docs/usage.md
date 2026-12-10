@@ -6,8 +6,8 @@ Every option of `video_subtitles.py`, with worked examples. The [README](../READ
 
 ```text
 usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
-                          [--no-engine-fallback]
-                          [--check] [--against TRANSLATED] [--json]
+                          [--no-engine-fallback] [--check]
+                          [--against TRANSLATED] [--axi] [--min] [--json]
                           [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
@@ -43,7 +43,9 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--no-engine-fallback` | Do not re-transcribe spans of 10 or more identical cues with the remaining engines in the language's list. By default, each looping span is retried in order until an engine returns cues without a 10-cue loop; the repaired span and repairing engine are logged. If none succeeds, the original cues stay and a warning is logged. | `False` (fallback on) |
 | `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](check.md). | `False` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
-| `--json` | With `--check`: print the report as JSON instead of text (stable schema, version 1; see [check-report.md](check-report.md)). | `False` |
+| `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
+| `--min` | In AXI generation mode, print only written output paths, one per line. Not valid for `--check` or with `--json`. | `False` |
+| `--json` | In AXI mode, print the result as JSON instead of TOON. With `--check`, this is the stable version-1 schema in [check-report.md](check-report.md); AXI check JSON uses that same schema. Generation on a terminal requires `--axi`. | `False` |
 | `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` (local) / `large-v3` (remote) |
 | `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |

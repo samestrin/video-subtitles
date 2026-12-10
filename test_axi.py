@@ -1,0 +1,421 @@
+"""Behavior tests for the main CLI's AXI output mode (EST-11343)."""
+
+import contextlib
+import csv
+import io
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import video_subtitles
+from video_subtitles import SubtitleCue
+
+
+class OutputCapture(io.StringIO):
+    def __init__(self, terminal=False):
+        super().__init__()
+        self.terminal = terminal
+
+    def isatty(self):
+        return self.terminal
+
+
+def run_cli(argv, terminal=False):
+    out, err = OutputCapture(terminal), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = video_subtitles.main(argv)
+        except SystemExit as e:
+            code = e.code
+    return code, out.getvalue(), err.getvalue()
+
+
+def toon_value(token):
+    token = token.strip()
+    if token.startswith('"'):
+        return json.loads(token)
+    if token == "null":
+        return None
+    if token == "true":
+        return True
+    if token == "false":
+        return False
+    if re.fullmatch(r"-?\d+", token):
+        return int(token)
+    if re.fullmatch(r"-?(?:\d+\.\d*|\d*\.\d+)(?:e[+-]?\d+)?", token, re.I):
+        return float(token)
+    return token
+
+
+def parse_generation_toon(text):
+    """Decode the generation result's tabular files and nested summary."""
+    lines = text.splitlines()
+    if not lines or not (lines[0].startswith("files[") or lines[0] == "files: []"):
+        raise AssertionError(f"not a generation TOON result: {text!r}")
+    if lines[0] == "files: []":
+        count = 0
+    else:
+        match = re.fullmatch(r"files\[(\d+)]\{path,language,cues,duration,engine}:", lines[0])
+        if not match:
+            raise AssertionError(f"unexpected files header: {lines[0]!r}")
+        count = int(match.group(1))
+    files = []
+    for line in lines[1:count + 1]:
+        if not line.startswith("  "):
+            raise AssertionError(f"bad TOON row indentation: {line!r}")
+        row = next(csv.reader([line[2:]], skipinitialspace=True))
+        if len(row) != 5:
+            raise AssertionError(f"bad TOON row width: {line!r}")
+        files.append(dict(zip(("path", "language", "cues", "duration", "engine"), map(toon_value, row))))
+    if lines[count + 1] != "summary:":
+        raise AssertionError(f"missing summary: {text!r}")
+    summary = {}
+    for line in lines[count + 2:]:
+        if line == "error:":
+            break
+        match = re.fullmatch(r"  ([a-z]+): (.*)", line)
+        if not match:
+            raise AssertionError(f"unexpected TOON summary line: {line!r}")
+        summary[match.group(1)] = toon_value(match.group(2))
+    return {"files": files, "summary": summary}
+
+
+def parse_error_toon(text):
+    lines = text.splitlines()
+    if not lines or lines[0] != "error:":
+        raise AssertionError(f"not a TOON error: {text!r}")
+    error = {}
+    for line in lines[1:]:
+        match = re.fullmatch(r"  (code|message|hint): (.*)", line)
+        if not match:
+            raise AssertionError(f"unexpected TOON error line: {line!r}")
+        error[match.group(1)] = toon_value(match.group(2))
+    return error
+
+
+def parse_check_toon(text):
+    """Decode the nested check-report shape used by the behavior fixture."""
+    lines = text.splitlines()
+    match = re.fullmatch(r"version: (\d+)", lines[0])
+    data = {"version": int(match.group(1))}
+    data["summary"] = {
+        key: toon_value(value) for key, value in re.findall(r"^  (error|warn|info): (.*)$", text, re.M)
+    }
+    if "files[1]:" not in lines:
+        raise AssertionError(f"not a one-file check TOON result: {text!r}")
+    file_match = re.search(r"^  - path: (.*)$", text, re.M)
+    report = {"path": toon_value(file_match.group(1))}
+
+    report["findings"] = []
+    skipped_at = lines.index("    skipped:")
+    findings_header = next((i for i, line in enumerate(lines) if line.startswith("    findings[")), None)
+    if findings_header is not None:
+        finding = {}
+        for line in lines[findings_header + 1:skipped_at]:
+            match = re.fullmatch(r" {6,8}(?:- )?([a-z]+)(?:\[(\d+)])?: (.*)", line)
+            if not match:
+                raise AssertionError(f"unexpected finding TOON line: {line!r}")
+            key, count, value = match.groups()
+            finding[key] = [toon_value(cell) for cell in value.split(",")] if count else toon_value(value)
+        report["findings"].append(finding)
+
+    suggestions_at = lines.index("    suggestions:")
+    report["skipped"] = {}
+    for line in lines[skipped_at + 1:suggestions_at]:
+        match = re.fullmatch(r"      ([a-z_]+): (.*)", line)
+        if not match:
+            raise AssertionError(f"unexpected skipped TOON line: {line!r}")
+        report["skipped"][match.group(1)] = toon_value(match.group(2))
+
+    report["suggestions"] = {}
+    for i, line in enumerate(lines[suggestions_at + 1:], suggestions_at + 1):
+        if line.startswith("        "):
+            continue
+        match = re.fullmatch(r'      ("[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\[(\d+)]\{command,template}:', line)
+        if not match:
+            raise AssertionError(f"unexpected suggestions TOON line: {line!r}")
+        rows = lines[i + 1:i + 1 + int(match.group(2))]
+        report["suggestions"][toon_value(match.group(1))] = [
+            dict(zip(("command", "template"), map(toon_value, next(csv.reader([row[8:]], skipinitialspace=True)))))
+            for row in rows
+        ]
+    data["files"] = [report]
+    return data
+
+
+class AXICase(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_axi_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, True)
+        self.video = self.temp_dir / "clip.mp4"
+        self.video.write_bytes(b"video")
+
+    def fake_result(self, video_path, **kwargs):
+        return video_subtitles.TranscriptionResult(
+            video_path,
+            "en",
+            0.99,
+            12.5,
+            [SubtitleCue(1, 0.0, 2.0, ["Hello"]), SubtitleCue(2, 2.0, 4.0, ["World"])],
+        )
+
+    def run_generation(self, extra, transcribe=None, terminal=False):
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+                mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[]), \
+                mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")), \
+                mock.patch.object(
+                    video_subtitles, "transcribe_video_file", side_effect=transcribe or self.fake_result
+                ) as transcribe_mock:
+            code, out, err = run_cli([str(self.video), *extra], terminal=terminal)
+        return code, out, err, transcribe_mock
+
+
+class TestGenerationOutput(AXICase):
+    def test_axi_toon_lists_each_output_and_summary(self):
+        code, out, err, transcribe = self.run_generation(["--axi", "--output-format", "both"])
+        self.assertEqual(code, 0, err)
+        data = parse_generation_toon(out)
+        self.assertEqual(data, {
+            "files": [
+                {"path": str(self.temp_dir / "clip.srt"), "language": "en", "cues": 2,
+                 "duration": 12.5, "engine": "medium"},
+                {"path": str(self.temp_dir / "clip.vtt"), "language": "en", "cues": 2,
+                 "duration": 12.5, "engine": "medium"},
+            ],
+            "summary": {"videos": 1, "succeeded": 1, "skipped": 0, "refused": 0, "failed": 0},
+        })
+        self.assertFalse(transcribe.call_args.kwargs["show_progress"])
+        self.assertNotIn("Hello", err)
+        self.assertNotIn("World", err)
+        self.assertLessEqual(len(err.splitlines()), 2)
+
+    def test_json_is_the_same_data_as_toon(self):
+        code, toon_out, _, _ = self.run_generation(["--axi"])
+        self.assertEqual(code, 0)
+        code, json_out, _, _ = self.run_generation(["--axi", "--json", "--overwrite"])
+        self.assertEqual(code, 0)
+        self.assertEqual(parse_generation_toon(toon_out), json.loads(json_out))
+
+    def test_min_prints_only_output_paths(self):
+        code, out, _, _ = self.run_generation(["--axi", "--min", "--output-format", "both"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.splitlines(), [str(self.temp_dir / "clip.srt"), str(self.temp_dir / "clip.vtt")])
+
+    def test_non_terminal_stdout_selects_axi_automatically(self):
+        code, out, _, _ = self.run_generation([])
+        self.assertEqual(code, 0)
+        self.assertEqual(parse_generation_toon(out)["files"][0]["path"], str(self.temp_dir / "clip.srt"))
+
+    def test_explicit_model_is_the_reported_engine(self):
+        code, out, _, _ = self.run_generation(["--axi", "--model", "small"])
+        self.assertEqual(code, 0)
+        self.assertEqual(parse_generation_toon(out)["files"][0]["engine"], "small")
+
+    def test_translation_lists_source_and_target_outputs(self):
+        translated = [SubtitleCue(1, 0.0, 2.0, ["Bonjour"]), SubtitleCue(2, 2.0, 4.0, ["Monde"])]
+        with mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
+                mock.patch.object(video_subtitles, "translate_cues", return_value=translated):
+            code, out, _, _ = self.run_generation([
+                "--axi", "--language", "en", "--translate-to", "fr",
+                "--llm-url", "http://llm", "--llm-model", "translator",
+            ])
+        self.assertEqual(code, 0)
+        files = parse_generation_toon(out)["files"]
+        self.assertEqual([row["path"] for row in files], [
+            str(self.temp_dir / "clip.en.srt"), str(self.temp_dir / "clip.fr.srt"),
+        ])
+        self.assertEqual([row["language"] for row in files], ["en", "fr"])
+        self.assertTrue(all(row["cues"] == 2 and row["duration"] == 12.5 for row in files))
+
+    def test_embed_lists_the_subtitle_and_video_outputs(self):
+        with mock.patch.object(video_subtitles, "embed_subtitles_into_container") as embed:
+            code, out, _, _ = self.run_generation(["--axi", "--embed"])
+        self.assertEqual(code, 0)
+        embed.assert_called_once()
+        self.assertEqual([row["path"] for row in parse_generation_toon(out)["files"]], [
+            str(self.temp_dir / "clip.srt"), str(self.temp_dir / "clip_subtitled.mp4"),
+        ])
+
+    def test_already_done_is_a_definitive_empty_result(self):
+        (self.temp_dir / "clip.srt").write_text("existing", encoding="utf-8")
+        (self.temp_dir / "clip_subtitled.mp4").write_text("existing", encoding="utf-8")
+        code, out, _, transcribe = self.run_generation(["--axi", "--embed"])
+        self.assertEqual(code, 0)
+        self.assertEqual(parse_generation_toon(out), {
+            "files": [],
+            "summary": {"videos": 1, "succeeded": 0, "skipped": 1, "refused": 0, "failed": 0},
+        })
+        transcribe.assert_not_called()
+
+
+class TestAXIErrorsAndFlags(AXICase):
+    def assert_structured_error(self, argv, expected_code, expected_exit, patches, json_output):
+        output_argv = [*argv, "--axi"]
+        if json_output:
+            output_argv.append("--json")
+        with contextlib.ExitStack() as stack:
+            for target, kwargs in patches:
+                stack.enter_context(mock.patch.object(video_subtitles, target, **kwargs))
+            code, out, err = run_cli(output_argv)
+        self.assertEqual(code, expected_exit, out + err)
+        error = json.loads(out)["error"] if json_output else parse_error_toon(out)
+        self.assertEqual(error["code"], expected_code)
+        self.assertTrue(error["message"])
+        self.assertTrue(error["hint"])
+
+    def test_every_runtime_error_is_structured_in_toon_and_json(self):
+        video = str(self.video)
+        empty = self.temp_dir / "empty"
+        empty.mkdir()
+        ensure_ffmpeg = ("ensure_ffmpeg", {})
+        load_model = ("load_whisper_model", {"return_value": (None, "cpu", "int8")})
+        cases = [
+            ("ffmpeg_unavailable", [video], [("ensure_ffmpeg", {"side_effect": RuntimeError("missing ffmpeg")})]),
+            ("input_not_found", [str(self.temp_dir / "missing.mp4")], [ensure_ffmpeg, load_model]),
+            ("no_videos_found", [str(empty)], [ensure_ffmpeg, load_model]),
+            ("model_load_failed", [video], [ensure_ffmpeg, ("load_whisper_model", {"side_effect": RuntimeError("bad model")})]),
+            ("speech_to_text_unavailable", [video, "--api-url", "http://whisper"],
+             [ensure_ffmpeg, ("check_remote_api_health", {"return_value": False})]),
+            ("translation_api_unavailable", [video, "--language", "en", "--translate-to", "fr",
+             "--llm-url", "http://llm", "--llm-model", "translator"],
+             [ensure_ffmpeg, load_model, ("check_llm_api", {"return_value": False})]),
+        ]
+        for code, argv, patches in cases:
+            for json_output in (False, True):
+                with self.subTest(code=code, json=json_output):
+                    self.assert_structured_error(argv, code, 1, patches, json_output)
+
+    def test_bad_engines_file_is_a_structured_usage_error(self):
+        bad_engines = self.temp_dir / "bad.yaml"
+        bad_engines.write_text("not: [valid", encoding="utf-8")
+        for json_output in (False, True):
+            with self.subTest(json=json_output):
+                self.assert_structured_error(
+                    [str(self.video), "--engines-file", str(bad_engines)], "usage", 2, [], json_output,
+                )
+
+    def test_min_error_remains_structured(self):
+        code, out, err = run_cli([str(self.temp_dir / "missing.mp4"), "--axi", "--min"])
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(parse_error_toon(out)["code"], "input_not_found")
+
+    def test_runtime_error_is_structured_and_exits_one(self):
+        code, out, err, _ = self.run_generation(
+            ["--axi", "--json"], transcribe=RuntimeError("decoder failed")
+        )
+        self.assertEqual(code, 1)
+        error = json.loads(out)["error"]
+        self.assertEqual(error["code"], "processing_failed")
+        self.assertIn("decoder failed", error["message"])
+        self.assertTrue(error["hint"])
+        self.assertNotIn("Traceback", out + err)
+
+    def test_existing_subtitles_error_is_structured_and_exits_three(self):
+        subtitle = self.temp_dir / "clip.srt"
+        subtitle.write_text("hand edited", encoding="utf-8")
+        code, out, _, transcribe = self.run_generation(["--axi"])
+        self.assertEqual(code, 3)
+        data = parse_generation_toon(out)
+        self.assertEqual(data["files"], [])
+        self.assertEqual(data["summary"]["refused"], 1)
+        error = parse_error_toon(out[out.index("error:"):])
+        self.assertEqual(error["code"], "subtitles_exist")
+        self.assertIn(str(subtitle), error["message"])
+        self.assertIn("--overwrite", error["hint"])
+        transcribe.assert_not_called()
+
+    def test_usage_error_is_structured_and_exits_two(self):
+        code, out, err = run_cli([str(self.video), "--axi", "--show-engines"])
+        self.assertEqual(code, 2)
+        error = parse_error_toon(out)
+        self.assertEqual(error["code"], "usage")
+        self.assertIn("--show-engines", error["message"])
+        self.assertTrue(error["hint"])
+        self.assertEqual(err, "")
+
+    def test_json_usage_error_is_structured_even_before_validation(self):
+        code, out, err = run_cli([str(self.video), "--axi", "--json", "--not-a-flag"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["code"], "usage")
+        self.assertIn("--not-a-flag", json.loads(out)["error"]["message"])
+        self.assertEqual(err, "")
+
+    def test_non_axi_embed_does_not_parse_existing_sidecar(self):
+        subtitle = self.temp_dir / "clip.srt"
+        subtitle.write_bytes("1\r\n00:00:00,000 --> 00:00:01,000\r\nCafé\r\n".encode("cp1252"))
+        with mock.patch.object(video_subtitles, "embed_subtitles_into_container") as embed:
+            code, out, err, transcribe = self.run_generation(["--embed"], terminal=True)
+        self.assertEqual(code, 0, out + err)
+        embed.assert_called_once()
+        transcribe.assert_not_called()
+
+    def test_inapplicable_output_flags_are_refused_not_ignored(self):
+        cases = [
+            [str(self.video), "--axi", "--json", "--min"],
+            [str(self.video), "--axi", "--check", "--min"],
+            [str(self.video), "--min"],
+        ]
+        for argv in cases:
+            with self.subTest(argv=argv):
+                code, out, err = run_cli(argv, terminal=argv[-1] == "--min")
+                self.assertEqual(code, 2)
+                if argv[-1] == "--min" and "--axi" not in argv:
+                    self.assertTrue(err)
+                else:
+                    self.assertIn("usage", out)
+                    self.assertTrue(out)
+
+
+class TestCheckAXI(AXICase):
+    def test_real_entry_point_defaults_to_toon_when_stdout_is_a_pipe(self):
+        root = Path(video_subtitles.__file__).resolve().parent
+        proc = subprocess.run(
+            [sys.executable, str(root / "video_subtitles.py"), "fixtures/check/good.srt", "--check", "--language", "en"],
+            cwd=root, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(proc.stdout.startswith("version: 1\nsummary:\n"), proc.stdout)
+        self.assertIn("files[1]:", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+
+    def test_check_json_schema_is_unchanged_and_default_axi_is_toon(self):
+        fixture = Path(video_subtitles.__file__).resolve().parent / "fixtures" / "check" / "loop.srt"
+        argv = [str(fixture), "--check", "--language", "en"]
+        json_code, json_out, json_err = run_cli([*argv, "--axi", "--json"])
+        toon_code, toon_out, toon_err = run_cli([*argv, "--axi"])
+        self.assertEqual((json_code, toon_code), (1, 1), json_err + toon_err)
+        data = json.loads(json_out)
+        self.assertEqual(set(data), {"version", "summary", "files"})
+        self.assertEqual(data["version"], 1)
+        self.assertEqual(data["summary"], {"error": 1, "warn": 0, "info": 0})
+        self.assertEqual(parse_check_toon(toon_out), data)
+
+    def test_check_usage_error_is_structured(self):
+        code, out, err = run_cli([str(self.temp_dir / "missing.srt"), "--check", "--axi", "--json"])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(out)["error"]["code"], "usage")
+        self.assertTrue(json.loads(out)["error"]["hint"])
+        self.assertEqual(err, "")
+
+
+class TestTerminalCompatibility(AXICase):
+    def test_existing_subtitles_output_is_unchanged_on_a_terminal(self):
+        subtitle = self.temp_dir / "clip.srt"
+        subtitle.write_text("hand edited", encoding="utf-8")
+        code, out, _, _ = self.run_generation([], terminal=True)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            out,
+            f'subtitles for "the spoken language" already exist: {subtitle} '
+            "— use --overwrite to recreate subtitles in the spoken language\n",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
