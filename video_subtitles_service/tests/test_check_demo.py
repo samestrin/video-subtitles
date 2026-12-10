@@ -1,5 +1,5 @@
 """
-service/tests/test_check_demo.py - the operator check script (epic 04 T6).
+video_subtitles_service/tests/test_check_demo.py - the operator check script (epic 04 T6).
 
 scripts/check_demo.py is run through main() against a fake host: a local HTTP
 server answering POST /v1/subtitles with a canned status and body (the same
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from service.errors import ERROR_MESSAGES
+from video_subtitles_service.errors import ERROR_MESSAGES
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "check_demo.py"
@@ -63,7 +63,7 @@ class FakeHost:
     Answers POST /v1/subtitles with a canned status and body (raw_body, when
     given, is sent verbatim instead of the JSON reply) and records every
     request: the X-Demo-Code header and the multipart `audio` part, parsed the
-    same way as service/tests/fake_stt.py parses uploads.
+    same way as video_subtitles_service/tests/fake_stt.py parses uploads.
     """
 
     def __init__(self, status=200, reply=None, raw_body=None):

@@ -1,4 +1,4 @@
-"""Behavior tests for the main CLI's AXI output mode (EST-11343)."""
+"""Behavior tests for the main CLI's AXI output mode (review follow-up)."""
 
 import contextlib
 import csv
@@ -441,9 +441,10 @@ class TestAXIErrorsAndFlags(AXICase):
              [ensure_ffmpeg, load_model, ("check_llm_api", {"return_value": False})]),
         ]
         for code, argv, patches in cases:
+            expected_exit = 2 if code in ("input_not_found", "no_videos_found") else 1
             for json_output in (False, True):
                 with self.subTest(code=code, json=json_output):
-                    self.assert_structured_error(argv, code, 1, patches, json_output)
+                    self.assert_structured_error(argv, code, expected_exit, patches, json_output)
 
     def test_bad_engines_file_is_a_structured_usage_error(self):
         bad_engines = self.temp_dir / "bad.yaml"
@@ -456,7 +457,7 @@ class TestAXIErrorsAndFlags(AXICase):
 
     def test_min_error_remains_structured(self):
         code, out, err = run_cli([str(self.temp_dir / "missing.mp4"), "--axi", "--min"])
-        self.assertEqual(code, 1, out + err)
+        self.assertEqual(code, 2, out + err)
         self.assertEqual(parse_error_toon(out)["code"], "input_not_found")
 
     def test_runtime_error_is_structured_and_exits_one(self):

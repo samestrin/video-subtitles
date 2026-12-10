@@ -8,7 +8,7 @@ The repo also ships the HTTP service the web page uses: audio in, cues and SRT/V
 
 ```bash
 uv sync --extra service
-uv run uvicorn service.main:app
+uv run uvicorn video_subtitles_service.main:app
 ```
 
 `POST /v1/subtitles` is the route; [api.md](api.md) has the headers, the multipart fields, the response fields and the error table, and it is checked against the service's OpenAPI document by the tests. Interactive docs are served at `/docs`.

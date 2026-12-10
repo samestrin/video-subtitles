@@ -277,7 +277,7 @@ class TestRetryCommand(unittest.TestCase):
             for settings in suggestions_for(check, language="es", target="en"):
                 record = retry_command(settings, args, supplied, MEDIA)
                 self.assertIn("--overwrite", record["command"])
-                parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
+                parsed = build_parser().parse_args(shlex.split(record["command"])[1:])
                 self.assertTrue(parsed.overwrite)
 
     def test_suggested_setting_overrides_the_supplied_value_once(self):
@@ -298,7 +298,7 @@ class TestRetryCommand(unittest.TestCase):
         media = Path("my clips/holiday film.mp4")
         record = retry_command({"no_vad": True}, args, supplied, media)
         self.assertIn("'my clips/holiday film.mp4'", record["command"])
-        parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
+        parsed = build_parser().parse_args(shlex.split(record["command"])[1:])
         self.assertEqual(parsed.input, media)
 
     def test_supplied_keys_become_labelled_templates(self):
@@ -345,7 +345,7 @@ class TestRetryCommand(unittest.TestCase):
                         continue
                     with self.subTest(check=check, command=record["command"]):
                         self.assertEqual(placeholders(record["command"]), [])
-                        parsed = build_parser().parse_args(shlex.split(record["command"])[2:])
+                        parsed = build_parser().parse_args(shlex.split(record["command"])[1:])
                         self.assertTrue(parsed.overwrite)
                         self.assertFalse(parsed.check)
                         self.assertIsNone(parsed.against)
@@ -366,7 +366,7 @@ class TestRetryCommand(unittest.TestCase):
                                 record["command"])
                 with self.subTest(check=check, command=filled):
                     self.assertEqual(placeholders(filled), [])
-                    parsed = build_parser().parse_args(shlex.split(filled)[2:])
+                    parsed = build_parser().parse_args(shlex.split(filled)[1:])
                     self.assertTrue(parsed.overwrite)
 
     def test_every_template_is_quoted_and_labelled(self):

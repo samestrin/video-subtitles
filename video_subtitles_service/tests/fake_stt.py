@@ -1,5 +1,5 @@
 """
-service/tests/fake_stt.py - a local OpenAI-compatible speech-to-text server.
+video_subtitles_service/tests/fake_stt.py - a local OpenAI-compatible speech-to-text server.
 
 Like FakeSTTServer in test_video_subtitles.py, it answers
 POST /v1/audio/transcriptions on a free port and records what was uploaded and

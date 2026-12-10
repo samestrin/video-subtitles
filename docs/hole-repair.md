@@ -50,6 +50,6 @@ python video_subtitles.py /path/to/spanish_show/ \
   --llm-model your-model-name
 ```
 
-On a 49-minute Mexican Spanish episode, measured against the human subtitles in the file, Whisper alone missed 10% of the lines. With `--fill-gaps` it missed 4%, and added 7 short lines (such as "¡Salud!") with no human line at that time. It took about 1 minute more.
+On a 49-minute Mexican Spanish episode (single-maintainer measurement documented 2026-12-09, Whisper large-v3 on an RTX 3090), measured against the human subtitles in the file, Whisper alone missed 10% of the lines. With `--fill-gaps` it missed 4%, and added 7 short lines (such as "¡Salud!") with no human line at that time. It took about 1 minute more.
 
 When `--api-url` points at a Parakeet server, set `--fill-gaps-url` to a Whisper server. Gap filling works only for `--task transcribe`.

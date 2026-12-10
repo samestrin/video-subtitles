@@ -1,5 +1,5 @@
 """
-service/credentials.py - per-request credentials for every model route.
+video_subtitles_service/credentials.py - per-request credentials for every model route.
 
 A model route never runs on a key from the server's environment. It depends on
 `require_credentials`, which reads two ways in, from the headers only:
@@ -25,8 +25,8 @@ from urllib.parse import urlsplit
 
 from fastapi import Header
 
-from service.errors import ERROR_MESSAGES
-from service.limits import LimitError, duration_cap_for
+from video_subtitles_service.errors import ERROR_MESSAGES
+from video_subtitles_service.limits import LimitError, duration_cap_for
 
 PRESETS_PATH = Path(__file__).with_name("presets.json")
 GATEWAY_ENV = "DEMO_GATEWAY_URL"

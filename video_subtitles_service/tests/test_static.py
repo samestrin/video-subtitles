@@ -5,7 +5,7 @@ import sys
 
 from fastapi.testclient import TestClient
 
-import service.main as main
+import video_subtitles_service.main as main
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -31,8 +31,8 @@ def test_service_imports_without_checkout_web_directory(tmp_path):
     package_root = tmp_path / "installed"
     package_root.mkdir()
     shutil.copytree(
-        REPO_ROOT / "service",
-        package_root / "service",
+        REPO_ROOT / "video_subtitles_service",
+        package_root / "video_subtitles_service",
         ignore=shutil.ignore_patterns("tests", "__pycache__"),
     )
     shutil.copy2(REPO_ROOT / "video_subtitles.py", package_root / "video_subtitles.py")
@@ -42,7 +42,7 @@ def test_service_imports_without_checkout_web_directory(tmp_path):
             sys.executable,
             "-c",
             "from fastapi.testclient import TestClient\n"
-            "from service.main import app\n"
+            "from video_subtitles_service.main import app\n"
             "response = TestClient(app).get('/healthz')\n"
             "assert response.status_code == 200, response.text\n",
         ],

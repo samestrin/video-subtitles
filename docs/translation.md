@@ -16,7 +16,7 @@ python video_subtitles.py /path/to/italian_show/ \
 Each video gets `<name>.it.srt` and `<name>.en.srt`. How it works:
 
 - Cues go to the LLM in batches of 40, with the 5 cues before each batch as context.
-- Code checks each reply: every cue ID must come back, in order, with text. A bad reply is sent again, then split in half.
+- Code checks each reply: every cue ID must come back, in order, with text. A bad reply is retried twice, then split in half.
 - A translation that is too long is shortened once. If it is still too long, it uses extra lines, so no words are dropped.
 - If the source subtitles repeat the same cue 10 or more times in a row (a Whisper loop), the file stops before translation. The error lists every such run — cue range, timecodes and the repeated text, worst first, up to 20 runs plus a count of the rest — and shorter runs (3–9 identical cues) are logged as one warning line.
 - If more than 10% of the source cues are in another language, the file stops before translation. See [Language check](#language-check).
@@ -28,7 +28,7 @@ Before translation, the source subtitles also go through [hole repair](hole-repa
 
 ## Choosing a translation model
 
-Any chat model behind an OpenAI-compatible API works. These are the results of one test, German to English: the FSFE's own German subtitles of the animated film "[Ada & Zangemann](https://commons.wikimedia.org/wiki/File:Ada-zangemann-ein-maerchen-ueber-software-skateboards-und-himbeereis.webm)" (856 cues, made by people, CC BY-SA 4.0) were translated with this tool's own `translate_cues`, and scored against the FSFE's English subtitles of the same film (783 cues). The two subtitle files split the text differently, so both were grouped into 30-second windows by time before scoring.
+Any chat model behind an OpenAI-compatible API works. These are single-maintainer measurements, documented 2026-12-08; each row names its hardware. These are the results of one test, German to English: the FSFE's own German subtitles of the animated film "[Ada & Zangemann](https://commons.wikimedia.org/wiki/File:Ada-zangemann-ein-maerchen-ueber-software-skateboards-und-himbeereis.webm)" (856 cues, made by people, CC BY-SA 4.0) were translated with this tool's own `translate_cues`, and scored against the FSFE's English subtitles of the same film (783 cues). The two subtitle files split the text differently, so both were grouped into 30-second windows by time before scoring.
 
 | Model | Build | Hardware | BLEU | chrF | Time, 856 cues | Failed replies |
 |---|---|---|---|---|---|---|

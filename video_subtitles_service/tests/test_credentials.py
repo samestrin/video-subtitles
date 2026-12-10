@@ -1,5 +1,5 @@
 """
-service/tests/test_credentials.py - credentials and presets (epic 02 T3).
+video_subtitles_service/tests/test_credentials.py - credentials and presets (epic 02 T3).
 
 The key comes from the request headers only, the base URL from the presets
 file only, and a planted key never leaves in a response, an error or a log.
@@ -14,12 +14,12 @@ from fastapi import FastAPI
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-import service.credentials as credentials
-import service.limits as limits
-import service.main as main
-from service.credentials import Credentials, require_credentials
-from service.limits import BODY_SIZE_CAP, DEMO_DURATION_CAP, LimitError, VISITOR_DURATION_CAP
-from service.tests.conftest import GATEWAY_URL
+import video_subtitles_service.credentials as credentials
+import video_subtitles_service.limits as limits
+import video_subtitles_service.main as main
+from video_subtitles_service.credentials import Credentials, require_credentials
+from video_subtitles_service.limits import BODY_SIZE_CAP, DEMO_DURATION_CAP, LimitError, VISITOR_DURATION_CAP
+from video_subtitles_service.tests.conftest import GATEWAY_URL
 
 KEY = "sk-planted-FAKE-key-7f3a9c1e5b"
 CODE = "sk-planted-FAKE-demo-code-42d8"

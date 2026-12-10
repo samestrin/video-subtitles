@@ -99,6 +99,14 @@ VIDEO_OVERLAP_REPORT = (
     "  language_drift: skipped: language unknown\n"
 )
 
+# Suggested commands use the current invocation name at both development and installed runtimes.
+PROG = video_subtitles.build_parser().prog
+OVERLAP_REPORT = OVERLAP_REPORT.replace("python video_subtitles.py", PROG)
+LOOP_IT_REPORT = LOOP_IT_REPORT.replace("python video_subtitles.py", PROG)
+PAIR_REPORT = PAIR_REPORT.replace("python video_subtitles.py", PROG)
+WRONG_LANGUAGE_PAIR_REPORT = WRONG_LANGUAGE_PAIR_REPORT.replace("python video_subtitles.py", PROG)
+VIDEO_OVERLAP_REPORT = VIDEO_OVERLAP_REPORT.replace("python video_subtitles.py", PROG)
+
 
 class ReportCase(unittest.TestCase):
     """Runs --check in a temp dir on copied fixtures, so report paths are plain file names."""
@@ -167,8 +175,8 @@ class TestTextReportSnapshots(ReportCase):
         self.assertEqual(finding["check"], "language_drift")
         commands = [record["command"] for record in own["suggestions"][finding["id"]]]
         self.assertEqual(commands, [
-            "python video_subtitles.py clip.mp4 --language es --llm-model '<another-llm-model>' --overwrite --translate-to en",
-            "python video_subtitles.py clip.mp4 --language es --llm-model '<another-llm-model>' "
+            f"{PROG} clip.mp4 --language es --llm-model '<another-llm-model>' --overwrite --translate-to en",
+            f"{PROG} clip.mp4 --language es --llm-model '<another-llm-model>' "
             "--llm-url '<another-llm-url>' --overwrite --translate-to en",
         ])
 
@@ -218,8 +226,8 @@ class TestJsonSchema(ReportCase):
         self.assertNotIn("source", file_report)
         self.assertEqual(file_report["path"], "overlap.srt")
         self.assertEqual(file_report["suggestions"]["overlap:2"], [
-            {"command": "python video_subtitles.py '<your-video-file>' --max-line-len 36 --overwrite", "template": True},
-            {"command": "python video_subtitles.py '<your-video-file>' --max-lines 1 --overwrite", "template": True},
+            {"command": f"{PROG} '<your-video-file>' --max-line-len 36 --overwrite", "template": True},
+            {"command": f"{PROG} '<your-video-file>' --max-lines 1 --overwrite", "template": True},
         ])
 
     def test_schema_clean_file(self):

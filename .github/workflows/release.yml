@@ -77,3 +77,9 @@ jobs:
           file: Dockerfile
           push: true
           tags: ghcr.io/samestrin/video-subtitles:${{ steps.version.outputs.version }}
+      - name: Verify the published image is publicly readable
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/anonymous-docker-config
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          docker manifest inspect ghcr.io/samestrin/video-subtitles:${{ steps.version.outputs.version }} >/dev/null

@@ -38,7 +38,7 @@ if str(REPO_ROOT) not in sys.path:
     # The service's wording table, when the package is not installed.
     sys.path.insert(0, str(REPO_ROOT))
 
-from service.errors import ERROR_CODES, ERROR_MESSAGES  # noqa: E402  (path set above)
+from video_subtitles_service.errors import ERROR_CODES, ERROR_MESSAGES  # noqa: E402  (path set above)
 
 HOST_ENV = "DEMO_HOST_URL"
 CODE_ENV = "DEMO_CODE"

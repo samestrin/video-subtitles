@@ -71,7 +71,7 @@ summary:
   failed: 0
 ```
 
-An empty successful result is explicit: `files: []` and zero counts, or `skipped: 1` for an already-complete output. `--min` prints only `files[].path` on success, with no summary. Errors remain structured in TOON even when `--min` was requested.
+An empty successful result is explicit: `files: []` and zero counts, or `skipped: 1` for an already-complete `--embed` run. A plain rerun instead reports `refused: 1` with `subtitles_exist` and exit 3. No discoverable videos is a `no_videos_found` usage error, not an empty successful result. `--min` prints only `files[].path` on success, with no summary; a successful no-op prints `No output files written.`. Errors remain structured in TOON even when `--min` was requested.
 
 ## Check report
 
@@ -85,6 +85,8 @@ AXI errors go to stdout in the selected TOON or JSON format. The error object ha
 
 ```json
 {
+  "files": [],
+  "summary": {"videos": 1, "succeeded": 0, "skipped": 0, "refused": 1, "failed": 0},
   "error": {
     "code": "subtitles_exist",
     "message": "subtitles for \"en\" already exist: /videos/clip.srt — use --overwrite to recreate subtitles in en",
@@ -101,8 +103,10 @@ An error before video processing starts prints this object alone. A completed ba
 | `subtitles_exist` | 3 | One or more videos were refused. Use `--overwrite` if replacement is intended. |
 | `processing_failed` | 1 | At least one video failed during processing. Successful outputs remain listed in `files`. |
 | `ffmpeg_unavailable` | 1 | Install FFmpeg and put it on `PATH`. |
-| `input_not_found` | 1 | Pass an existing video or directory. |
-| `no_videos_found` | 1 | Pass a supported video or a directory containing one. |
+| `input_not_found` | 2 | Pass an existing video or directory. |
+| `no_videos_found` | 2 | Pass a supported video or a directory containing one. |
+| `input_unreadable` | 2 | Check directory permissions. |
+| `output_collision` | 2 | Give same-named videos distinct output paths. |
 | `model_load_failed` | 1 | Check `--model`, `--device`, and `--compute-type`. |
 | `speech_to_text_unavailable` | 1 | Check `--api-url` and the remote server. |
 | `translation_api_unavailable` | 1 | Check `--llm-url` and `--llm-api-key`. |
@@ -118,8 +122,8 @@ Progress is a short per-video line on stderr. The interactive per-segment progre
 | 2 | Usage error. | Usage error or a path that cannot be checked. |
 | 3 | At least one video was refused because its subtitles exist. | Not used. |
 
-Flags are never silently ignored. These combinations are usage errors:
+Flags are never silently ignored: inapplicable combinations are usage errors and an engines file overridden by `--model`/`--api-url` or `--task translate` produces a warning. These combinations are usage errors:
 
 - `--axi --show-engines`: the engine-description view has no AXI schema; remove `--axi`. Automatic AXI selection alone prints the normal table.
-- `--axi --check --min`: a check has no generated paths-only form.
 - `--json --min`: choose one output format.
+- `--check --show-engines`: choose either the read-only check or engine-description view.

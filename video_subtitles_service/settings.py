@@ -1,5 +1,5 @@
 """
-service/settings.py - service-wide settings, read from the environment.
+video_subtitles_service/settings.py - service-wide settings, read from the environment.
 
 MAX_CONCURRENT_JOBS caps how many subtitle jobs may run at once. It must be a
 positive integer; the default is 2. An unset or unreadable value (missing,

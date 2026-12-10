@@ -1,7 +1,7 @@
 """
-service/tests/test_concurrency.py - the MAX_CONCURRENT_JOBS cap (epic 04 T1).
+video_subtitles_service/tests/test_concurrency.py - the MAX_CONCURRENT_JOBS cap (epic 04 T1).
 
-The cap is a positive integer (default 2) read by service/settings.py; a bad or
+The cap is a positive integer (default 2) read by video_subtitles_service/settings.py; a bad or
 unset value falls back to the default. When that many jobs are running, a new
 request is refused with 429 and a Retry-After header, and a job's slot is
 freed when it finishes — after success and after failure alike.
@@ -14,10 +14,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import service.main as main
-from service.errors import ERROR_MESSAGES
-from service.settings import DEFAULT_MAX_CONCURRENT_JOBS, max_concurrent_jobs
-from service.tests.fake_stt import FakeSTT
+import video_subtitles_service.main as main
+from video_subtitles_service.errors import ERROR_MESSAGES
+from video_subtitles_service.settings import DEFAULT_MAX_CONCURRENT_JOBS, max_concurrent_jobs
+from video_subtitles_service.tests.fake_stt import FakeSTT
 
 DEMO = {"X-Demo-Code": "sk-demo-PLANTED-0123456789"}
 STT_REPLY = {

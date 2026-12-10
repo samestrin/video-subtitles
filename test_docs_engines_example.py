@@ -1,8 +1,8 @@
-"""Regression checks for the per-language engine documentation (epic 08 T4, EST-9804).
+"""Regression checks for the per-language engine documentation (epic 08 T4, review follow-up).
 
 `engines.example.yaml` must load and validate with the real epic 08 loader, resolving the
 owner's table (es -> whisper, it -> parakeet). The "Choose the engine per language" page,
-docs/engines.md (moved from the README, EST-10797), shows the file itself, so its example
+docs/engines.md (moved from the README, review follow-up), shows the file itself, so its example
 must match it byte for byte, and its `--show-engines` example must be what `describe_engines` prints — the
 documentation cannot drift from the file or the code in either direction.
 """

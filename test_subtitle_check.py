@@ -866,7 +866,7 @@ class TestCheckModeAudioAndLanguage(unittest.TestCase):
         with no_network():
             code, out, _ = run_main([str(CHECK_FIXTURES / "good.srt"), "--check", "--json", "--language", "en",
                                      "--translate-to", "es", "--against", str(against)])
-        # The two unrelated fixtures do not line up, so the cue-by-cue translation report (EST-9478) has
+        # The two unrelated fixtures do not line up, so the cue-by-cue translation report (review follow-up) has
         # findings; the files' own checks have none, and the --against file is checked as Spanish
         self.assertEqual(code, 1, out)
         own, translated, pair = json.loads(out)["files"]

@@ -1,5 +1,5 @@
 """
-service/tests/fake_chat.py - a local OpenAI-compatible chat server.
+video_subtitles_service/tests/fake_chat.py - a local OpenAI-compatible chat server.
 
 It answers POST /v1/chat/completions on a free port and records each request's
 JSON body and Authorization header. `respond(cues, request_no)` returns the

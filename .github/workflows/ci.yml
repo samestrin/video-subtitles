@@ -12,7 +12,7 @@ permissions:
 #   VIDEO_SUBTITLES_TEST_LLM_MODEL), which are not set here.
 # - FFmpeg tests run: ffmpeg is installed below, so the audio-extraction and
 #   container-embedding tests are not skipped.
-# - service/tests/ runs on both legs: the `service` extra installs FastAPI,
+# - video_subtitles_service/tests/ runs on both legs: the `service` extra installs FastAPI,
 #   and its size/duration tests need the ffmpeg and ffprobe installed below.
 # - uv installs everything from uv.lock (`uv sync --locked` fails if the lock
 #   is stale) and setup-uv puts the matrix Python on the runner.
@@ -46,12 +46,12 @@ jobs:
         run: uv run ruff check .
       - name: Tests with coverage
         # fail_under and precision come from [tool.coverage.report] in pyproject.toml.
-        run: uv run pytest --cov=video_subtitles --cov=service --cov-report=term-missing
+        run: uv run pytest --cov=video_subtitles --cov=video_subtitles_service --cov-report=term-missing
 
   web:
     # The web page's tests: Vitest for logic, Playwright on Chromium and Firefox
     # against web/ served as static files, the service answered from
-    # web/tests/fixtures/subtitles/ (service/tests/test_web_fixtures.py keeps
+    # web/tests/fixtures/subtitles/ (video_subtitles_service/tests/test_web_fixtures.py keeps
     # those in step with the API on the Python legs above).
     runs-on: ubuntu-latest
     defaults:

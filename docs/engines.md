@@ -28,7 +28,7 @@ engines:
     api_key_env: PARAKEET_API_KEY   # the NAME of an env var that holds the key; a key is never written in this file
 
 languages:
-  # The owner's table: Whisper works for Spanish, Parakeet for Italian
+  # Measured on real shows: Whisper works for Spanish, Parakeet for Italian
   # (Whisper loops on Italian). First is used; the next ones are fallbacks.
   es: [whisper, parakeet]
   it: [parakeet, whisper]
@@ -45,7 +45,7 @@ The engines table is `engines.yaml` or `engines.json` (the same schema). With no
 3. `~/.config/video-subtitles/engines.yaml|json`
 4. built-in defaults: one local Whisper engine for every language, so a user with no file sees no change.
 
-An explicit `--model` or `--api-url` on the command line always wins for that run, overriding the file. Direct `--task translate` ignores the file (Parakeet cannot translate; one log line says the file is ignored), while `--translate-to` is not affected and still uses it. Per video, the language is `--language` when given; otherwise, when the first `default` engine is local, one 30-second local Whisper probe on the extracted audio detects it (no full transcription, no network call). An unknown or unlisted language uses `default`, and the log says the source language is unknown.
+An explicit `--model` or `--api-url` on the command line always wins for that run, overriding the file (a warning says the file is ignored). Direct `--task translate` ignores the file with a warning, while `--translate-to` is not affected and still uses it. Per video, the language is `--language` when given; otherwise, when the first `default` engine is local, one 30-second local Whisper probe on the extracted audio detects it (no full transcription, no network call). An unknown or unlisted language uses `default`, and the log says the source language is unknown.
 
 A file that cannot be read or does not validate stops the run with a plain message and exit code 2: an unknown engine name in `languages` or `default`, an unknown `type` (only `local` or `api`), a missing `url` on an `api` engine, an `api` engine whose `api_key_env` variable is not set, or two language keys that normalise to the same code (`Spanish` and `es`).
 
@@ -61,7 +61,7 @@ engines (engines.example.yaml)
   default: whisper
 ```
 
-With no file at all, `--show-engines` reports the built-in defaults instead.
+With no file at all, `--show-engines` reports the built-in defaults instead. It prints the same human-readable table when stdout is piped; an explicit `--axi` is refused because this view has no AXI schema.
 
 ## Fallback on loops
 

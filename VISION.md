@@ -8,7 +8,7 @@ optional soft-embedding into the video container. It exists so anyone can
 subtitle their own videos on their own hardware, without uploading media to a
 third party or paying for a transcription service.
 
-A public demo of the tool is planned: a small web page where a visitor can try
+A public demo of the tool exists: a small web page where a visitor can try
 the subtitle generator on a video and see the result, showcasing what the tool
 does. The demo runs the same open-source module; it is a showcase, not a
 product.

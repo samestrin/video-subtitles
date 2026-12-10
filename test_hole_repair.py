@@ -1,5 +1,5 @@
 """
-test_hole_repair.py - Caption hole repair (EST-8834).
+test_hole_repair.py - Caption hole repair (review follow-up).
 
 Every fixture is generated here: cue lists, fake transcribers that return fixed text,
 and WAV files made with FFmpeg from silence or a tone. No show audio or text.
@@ -640,6 +640,13 @@ class TestRepairMain(unittest.TestCase):
         self.assertIn("00:00:04", report)
         self.assertIn("00:00:14", report)
 
+    def test_repair_only_ignores_an_embedded_target_track(self):
+        self.write_pair()
+        with mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[2]):
+            run = self.run_main(["--language", "es", "--repair-only"], regions=[])
+        self.assertEqual(run.code, 0)
+        run.transcribe.assert_not_called()
+
     def test_repair_only_needs_both_files(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
         run = self.run_main(["--language", "es", "--repair-only"])
@@ -682,7 +689,7 @@ class TestRepairMain(unittest.TestCase):
         self.assertEqual(sent, [c.text for c in self.SOURCE])
 
     def test_existing_pair_without_repair_only_is_refused(self):
-        # EST-9216: the target file exists, so a normal run refuses it; --repair-only above still works
+        # review follow-up: the target file exists, so a normal run refuses it; --repair-only above still works
         self.write_pair()
         tgt_before = self.tgt.read_bytes()
         src_before = self.src.read_bytes()
@@ -700,16 +707,16 @@ class TestRepairMain(unittest.TestCase):
             out.getvalue(),
         )
 
-    def test_reused_source_is_repaired_before_translation(self):
+    def test_reused_source_is_translated_without_changing_its_cues(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
+        source_before = self.src.read_bytes()
         run = self.run_main(["--language", "es"])
         self.assertEqual(run.code, 0)
         run.transcribe.assert_not_called()
-        src = self.src.read_text(encoding="utf-8")
         tgt = self.tgt.read_text(encoding="utf-8")
-        self.assertIn("Estamos de nuevo aquí.", src)
-        self.assertIn("EN Estamos de nuevo aquí.", tgt)
-        self.assertEqual(timing(src), timing(tgt))
+        self.assertEqual(self.src.read_bytes(), source_before)
+        self.assertNotIn("EN Estamos de nuevo aquí.", tgt)
+        self.assertEqual(timing(source_before.decode()), timing(tgt))
 
     def test_skip_hole_repair_changes_nothing(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
@@ -725,20 +732,14 @@ class TestRepairMain(unittest.TestCase):
         self.assertEqual(run.code, 0)
         self.assertFalse(run.transcribe.call_args.kwargs["repair_holes"])
 
-    def test_min_hole_and_min_gap_are_passed_on(self):
+    def test_reused_source_never_runs_hole_repair(self):
         self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
-        with mock.patch.object(video_subtitles, "repair_caption_holes",
-                               side_effect=lambda cues, *a, **k: (list(cues), [])) as rep:
+        source_before = self.src.read_bytes()
+        with mock.patch.object(video_subtitles, "repair_caption_holes") as repair:
             run = self.run_main(["--language", "es", "--min-hole", "3", "--min-gap", "25"])
         self.assertEqual(run.code, 0)
-        self.assertEqual((rep.call_args.kwargs["min_hole"], rep.call_args.kwargs["min_gap"]), (3.0, 25.0))
-
-    def test_repair_failure_on_a_reused_source_still_translates(self):
-        self.src.write_text(render_srt(self.SOURCE), encoding="utf-8")
-        with mock.patch.object(video_subtitles, "repair_caption_holes", side_effect=RuntimeError("boom")):
-            run = self.run_main(["--language", "es"])
-        self.assertEqual(run.code, 0)
-        self.assertIn("Hole repair failed", run.logs)
+        repair.assert_not_called()
+        self.assertEqual(self.src.read_bytes(), source_before)
         self.assertTrue(self.tgt.exists())
 
     def test_fresh_run_writes_the_sidecar(self):

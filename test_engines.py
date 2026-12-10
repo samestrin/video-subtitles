@@ -353,12 +353,13 @@ class TestShowEngines(unittest.TestCase):
         self.assertNotIn("s3cret", stderr.getvalue())
         self.assertNotIn("http://user", stderr.getvalue())
 
-    def test_missing_input_is_a_usage_error(self):
-        stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as cm:
-            main([])
-        self.assertEqual(cm.exception.code, 2)
-        self.assertIn("the following arguments are required: input", stderr.getvalue())
+    def test_missing_input_shows_the_home_view(self):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = main([])
+        self.assertEqual(code, 0)
+        self.assertIn("bin:", stdout.getvalue())
+        self.assertIn("next_commands[3]:", stdout.getvalue())
 
     def test_input_is_now_optional_in_the_parser(self):
         args = build_parser().parse_args(["--show-engines"])

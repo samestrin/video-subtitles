@@ -1,5 +1,5 @@
 """
-service/tests/test_main.py - service skeleton tests (epic 02 T2).
+video_subtitles_service/tests/test_main.py - service skeleton tests (epic 02 T2).
 
 Covers the upload intake of POST /v1/subtitles: the streaming size cap, the
 ffprobe duration cap, the request-scoped temp dir and the catch-all error
@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-import service.limits as limits
-import service.main as main
-from service.limits import (
+import video_subtitles_service.limits as limits
+import video_subtitles_service.main as main
+from video_subtitles_service.limits import (
     AUDIO_SIZE_CAP,
     BODY_SIZE_CAP,
     DEMO_DURATION_CAP,
@@ -52,7 +52,7 @@ def job_root(tmp_path, monkeypatch):
 def intake_only(monkeypatch):
     """These tests cover the intake; the real job (T4) would call the preset's
     STT provider over the network, so it is replaced by T2's placeholder.
-    service/tests/test_subtitles.py runs the real job against a fake server."""
+    video_subtitles_service/tests/test_subtitles.py runs the real job against a fake server."""
     monkeypatch.setattr(main, "run_job", lambda job: {"duration": round(job.duration, 3)})
 
 
