@@ -471,11 +471,11 @@ class TestCheckMode(unittest.TestCase):
         self.assertEqual(code, 0)
 
     def test_check_only_flags_need_check(self):
-        for extra in (["--json"], ["--against", str(CHECK_FIXTURES / "good.srt")]):
-            with self.subTest(extra=extra):
-                code, _, err = run_main([str(CHECK_FIXTURES / "good.srt"), *extra])
-                self.assertEqual(code, 2)
-                self.assertIn("--check", err)
+        code, _, err = run_main([
+            str(CHECK_FIXTURES / "good.srt"), "--against", str(CHECK_FIXTURES / "good.srt")
+        ])
+        self.assertEqual(code, 2)
+        self.assertIn("--check", err)
 
     def test_unknown_translate_to_is_a_usage_error(self):
         code, _, err = run_main([str(CHECK_FIXTURES / "good.srt"), "--check", "--translate-to", "xx"])

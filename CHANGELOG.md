@@ -8,10 +8,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- AXI output mode in the main `video-subtitles` CLI (EST-11343, v0.5.0): `--axi` selects TOON output, and AXI turns on automatically when stdout is not a terminal while interactive terminal output stays unchanged. Generation prints one result containing every written subtitle/embedded-video path with its language, cue count, duration and engine, plus succeeded/skipped/refused/failed totals; `--json` prints the same data as JSON and `--min` prints written paths only. Progress is short and on stderr with per-segment progress disabled, errors are structured on stdout with `code`, `message` and `hint`, and existing exit codes 0/1/2/3 are preserved. `--check --axi` encodes the unchanged version-1 JSON report as TOON. Inapplicable flags (`--show-engines` under AXI, `--min` for a check or with `--json`) are usage errors instead of being ignored. `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference document the schema, behavior, evidence and remaining AXI gaps; `test_axi.py` runs the real CLI behavior and parses its output.
+- AXI output mode in the main `video-subtitles` CLI (EST-11343, v0.5.0).
+- `--axi` selects TOON output; redirected stdout selects AXI automatically.
+- Interactive terminal output stays unchanged.
+- Generation reports each written subtitle or embedded-video path with its language, cue count, duration and engine.
+- Generation totals report succeeded, skipped, refused and failed videos.
+- `--json` prints the same data as JSON; `--min` prints written paths only.
+- Progress is short and on stderr, with per-segment progress disabled.
+- Errors are structured on stdout with `code`, `message` and `hint`; exit codes 0/1/2/3 are preserved.
+- `--check --axi` encodes the unchanged version-1 JSON report as TOON.
+- Inapplicable flags (`--show-engines` with an explicit `--axi`, `--min` for a check or with `--json`) are usage errors.
+- The AXI schema, behavior, evidence and remaining gaps are documented in `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference.
+- `test_axi.py` exercises the real CLI behavior and parses its output.
+
+### Fixed
+
+- AXI mode follows the parsed `--axi` option: abbreviated flags are usage errors, and a path named `--axi` after `--` keeps legacy terminal output (EST-11763).
 
 ### Changed
 
+- Output is now AXI (TOON) when stdout is not a terminal. This changes what scripts and pipes receive; set `VIDEO_SUBTITLES_OUTPUT=human` to keep the old output (EST-11343, EST-11763).
 - Docs: the speed row of the Parakeet/Whisper table in `docs/choosing-a-setup.md` now compares both engines on the same GPU and the same clip (an RTX 3090, the 3-minute "Ada & Zangemann" clip): about 0.75 s for Parakeet and about 8 s for Whisper `large-v3`. The old row gave Whisper's time with no GPU and on a different file. In `docs/translation.md`, the model table notes say times compare only on the same machine, Hy-MT3 is called the slower of the two Mac runs (not the slowest of all four), and the thinking-on score is explained.
 - Docs: `docs/translation.md` has a new section, "Choosing a translation model": Qwen4-35B-A3B (thinking on and off), Qwen3.6-35B-A3B and Tencent's Hy-MT3-30B-A3B, scored on the FSFE's German subtitles of "Ada & Zangemann" against its English subtitles, with times and failed replies. It notes that `mlx_lm.server` cuts replies at 512 tokens unless it is started with `--max-tokens 4096`, and that Hy-MT3 works best as Tencent's official GGUF on llama.cpp.
 - Docs: the real show titles in `docs/choosing-a-setup.md`, this changelog, `test_hallucinations.py` and a code comment are replaced with plain descriptions (a French TV drama, a Mexican TV drama, an Italian TV drama). The results and numbers stay the same.

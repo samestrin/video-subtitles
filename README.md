@@ -151,6 +151,7 @@ The command-line tool reads these environment variables, from your shell or from
 
 | Name | Default | Meaning |
 |---|---|---|
+| `VIDEO_SUBTITLES_OUTPUT` | `auto` | Output mode: `auto` selects AXI when stdout is not a terminal, `human` always keeps the original text output, and `axi` selects AXI even on a terminal. Explicit `--axi`, `--json` and `--min` flags force AXI. |
 | `VIDEO_SUBTITLES_API_KEY` | unset | Secret. Bearer token for the `--api-url` server; the default for `--api-key`. |
 | `VIDEO_SUBTITLES_LLM_URL` | unset | OpenAI-compatible chat API for `--translate-to`; the default for `--llm-url`. |
 | `VIDEO_SUBTITLES_LLM_MODEL` | unset | Model name for `--translate-to`; the default for `--llm-model`. |
@@ -202,7 +203,7 @@ The tool never overwrites subtitles you already have: see [Existing subtitles](d
 
 ## AXI mode for agents
 
-Pass `--axi` for a short, structured result suitable for an agent. AXI mode also turns on automatically when stdout is not a terminal; a person at a terminal keeps the output above unchanged.
+Pass `--axi` for a short, structured result suitable for an agent. AXI mode also turns on automatically when stdout is not a terminal; a person at a terminal keeps the output above unchanged. Set `VIDEO_SUBTITLES_OUTPUT=human` to keep the original output in pipes and cron, or `VIDEO_SUBTITLES_OUTPUT=axi` to select AXI everywhere.
 
 ```bash
 video-subtitles lecture.mp4 --language en --axi          # TOON result
@@ -213,7 +214,7 @@ video-subtitles lecture.srt --check --axi                # TOON check report
 
 A generation result lists every subtitle or embedded-video file written with its language, cue count, duration and engine, followed by totals for succeeded, skipped, refused and failed videos. Progress is short and goes to stderr, with no per-segment transcript chatter. Errors are structured on stdout with a code, message and next-step hint, and keep the exit codes above. `--check --axi` is TOON of the same version-1 report as `--check --json`.
 
-Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with AXI. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
+Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with an explicit `--axi`. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
 
 ## How it works
 

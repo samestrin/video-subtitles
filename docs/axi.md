@@ -11,9 +11,13 @@ AXI (Agent eXperience Interface) mode gives agents one structured result on stdo
 | `video-subtitles VIDEO --axi --min` | Written output paths only, one per line. |
 | `video-subtitles FILE --check --axi` | TOON of the stable version-1 check report. |
 | `video-subtitles FILE --check --axi --json` | JSON of that same check report. |
-| Any command with stdout redirected or piped | AXI mode is selected automatically; add `--json` for JSON. |
+| Any command with stdout redirected or piped | With the default `auto` setting, AXI mode is selected automatically; add `--json` for JSON. |
+| `VIDEO_SUBTITLES_OUTPUT=human` | Original human-readable output everywhere, including pipes and cron. |
+| `VIDEO_SUBTITLES_OUTPUT=axi` | AXI mode everywhere, including a terminal. |
 
-A person at a terminal keeps the original text output unless they pass `--axi`. In particular, redirecting a command selects AXI automatically, so pass an output format flag when consuming a pipe. `--help` remains ordinary help text.
+The default `VIDEO_SUBTITLES_OUTPUT=auto` keeps the original text output for a person at a terminal and selects AXI off a terminal. Set `VIDEO_SUBTITLES_OUTPUT=human` to preserve the old input when scripts call the CLI. Set it to `axi` to force AXI even on a terminal. The setting can come from the shell or `.env`; the shell wins. Explicit `--axi`, `--json` and `--min` flags always force AXI. Any other setting value is a usage error with exit 2. `--help` remains ordinary help text.
+
+`--show-engines` always prints its human-readable table unless `--axi` is explicit. Automatic AXI selection does not block it.
 
 ## Generation result
 
@@ -116,8 +120,6 @@ Progress is a short per-video line on stderr. The interactive per-segment progre
 
 Flags are never silently ignored. These combinations are usage errors:
 
-- `--axi --show-engines`: the engine-description view has no AXI schema; run it on a terminal without `--axi`.
+- `--axi --show-engines`: the engine-description view has no AXI schema; remove `--axi`. Automatic AXI selection alone prints the normal table.
 - `--axi --check --min`: a check has no generated paths-only form.
 - `--json --min`: choose one output format.
-- `--min` on a terminal without `--axi`: add `--axi` or redirect stdout.
-- Generation with `--json` on a terminal without `--axi`: add `--axi`; the previous rule that generation `--json` is invalid otherwise remains.
