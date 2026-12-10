@@ -311,7 +311,6 @@ class TestExitCodes(ReportCase):
             "missing path": ["missing.srt", "--check"],
             "directory": [".", "--check"],
             "generation flag": ["good.srt", "--check", "--overwrite"],
-            "json without check": ["good.srt", "--json"],
         }
         for name, argv in cases.items():
             with self.subTest(name=name):

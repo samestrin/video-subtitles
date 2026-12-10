@@ -5527,8 +5527,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(f"{name} must be greater than 0 (got {value}).")
     if args.check:
         return run_check(parser, args, raw_argv)
-    if args.against is not None or (args.json and not args.axi):
-        parser.error("--against and --json work only with --check.")
+    if args.against is not None:
+        parser.error("--against works only with --check.")
     if args.repair_only:
         if not args.translate_to or not args.language:
             parser.error("--repair-only works on an existing pair: it needs --translate-to and --language.")
