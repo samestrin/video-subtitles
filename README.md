@@ -217,6 +217,10 @@ A generation result lists every subtitle or embedded-video file written with its
 
 Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with an explicit `--axi`. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
 
+## Use with agents
+
+An agent skill for this tool is in [skills/video-subtitles/SKILL.md](skills/video-subtitles/SKILL.md). It lists the commands the tool prints when run with no arguments, how to read the `--axi` output and the exit codes. Copy that folder into your agent's skills folder to use it. Running `video-subtitles` with no arguments prints the same commands.
+
 ## How it works
 
 1. FFmpeg extracts the main audio track to a temporary 16 kHz mono WAV file, removed when the video is done.

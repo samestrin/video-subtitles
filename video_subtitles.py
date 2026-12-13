@@ -5253,6 +5253,15 @@ class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
             return action.help or ""
         return super()._get_help_string(action)
 
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        # Keep the line breaks of the description and the examples epilog
+        fill = super()._fill_text
+        # Indented lines are examples and stay as written
+        return "\n".join(
+            indent + line if line.startswith(" ") else fill(line, width, indent) if line.strip() else ""
+            for line in text.splitlines()
+        )
+
 
 def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
     parser = _ArgumentParser(
@@ -5260,6 +5269,12 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
         description=(
             "Extract audio from video files and generate accurate SRT/VTT subtitle files "
             "using local Whisper inference (faster-whisper)."
+        ),
+        epilog=(
+            "examples:\n"
+            "  video-subtitles lecture.mp4 --language en   write lecture.srt next to the video\n"
+            "  video-subtitles lecture.srt --check         find problems in existing subtitles\n"
+            "  video-subtitles lecture.mp4 --axi --json    print the result as JSON for an agent"
         ),
         formatter_class=_HelpFormatter,
         allow_abbrev=False,

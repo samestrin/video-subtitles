@@ -210,5 +210,31 @@ class TestInputAndFlagValidation(AXICase):
         load.assert_not_called()
 
 
+class TestAgentSkill(unittest.TestCase):
+    SKILL = ROOT / "skills" / "video-subtitles" / "SKILL.md"
+
+    def test_skill_commands_match_the_home_view(self):
+        text = self.SKILL.read_text(encoding="utf-8")
+        block = text.split("## Commands", 1)[1].split("```text\n", 1)[1].split("```", 1)[0]
+        home = video_subtitles.home_document("video-subtitles", "")["next_commands"]
+        self.assertEqual(block.strip().splitlines(), home)
+
+    def test_skill_has_a_trigger_shaped_header_and_the_exit_codes(self):
+        text = self.SKILL.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\nname: video-subtitles\ndescription: Use when "))
+        for code in ("| 0 |", "| 1 |", "| 2 |", "| 3 |"):
+            self.assertIn(code, text)
+        for flag in ("--axi", "--json", "--check"):
+            self.assertIn(flag, text)
+
+    def test_readme_points_to_the_skill(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Use with agents", readme)
+        self.assertIn("skills/video-subtitles/SKILL.md", readme)
+
+    def test_help_has_usage_examples(self):
+        self.assertIn("examples:", video_subtitles.build_parser().format_help())
+
+
 if __name__ == "__main__":
     unittest.main()
