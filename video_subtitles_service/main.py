@@ -335,6 +335,7 @@ async def subtitles(request: Request, creds: Credentials = Depends(require_crede
         _release_job_slot()
 
 
-web_root = Path(__file__).resolve().parent.parent / "web"
+# The image sets VIDEO_SUBTITLES_WEB_ROOT, so the page does not depend on where the package is installed
+web_root = Path(os.environ.get("VIDEO_SUBTITLES_WEB_ROOT") or Path(__file__).resolve().parent.parent / "web")
 if web_root.is_dir():
     app.mount("/", StaticFiles(directory=web_root, html=True), name="web")

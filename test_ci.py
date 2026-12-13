@@ -303,6 +303,11 @@ class TestImageJob(unittest.TestCase):
         self.assertIn("docker run", runs)
         self.assertRegex(runs, r"curl[^\n]*(?:--fail|-f)[^\n]*/healthz")
         self.assertIn("--retry-all-errors", runs)
+        self.assertRegex(runs, r'curl[^\n]*(?:--fail|-f)[^\n]*:\$\{port\}/"')
+
+    def test_dockerfile_sets_the_web_root_explicitly(self):
+        dockerfile = (Path(__file__).resolve().parent / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("VIDEO_SUBTITLES_WEB_ROOT=/app/web", dockerfile)
 
     def test_image_job_builds_and_checks_healthz(self):
         job = load_workflow()["jobs"].get("image")
