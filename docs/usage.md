@@ -10,7 +10,7 @@ Every option of `video_subtitles.py`, with worked examples. The [README](../READ
 usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
                           [--version] [--no-engine-fallback] [--check]
                           [--against TRANSLATED] [--axi] [--min] [--json]
-                          [--model MODEL] [--device {auto,cuda,cpu}]
+                          [--full] [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
@@ -49,6 +49,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
 | `--min` | Select AXI generation mode and print only written output paths, one per line. Not valid for `--check` or with `--json`. | `False` |
 | `--json` | Select AXI mode and print the result as JSON instead of TOON. With `--check`, this is the stable version-1 schema in [check-report.md](check-report.md); AXI check JSON uses that same schema. | `False` |
+| `--full` | With `--check` in TOON output: list every finding. TOON lists at most 50 findings per file and prints `shown: 50 of N` with a hint; `--json` always lists all of them. | `False` |
 | `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` (local) / `large-v3` (remote) |
 | `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |
