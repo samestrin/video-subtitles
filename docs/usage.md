@@ -2,7 +2,7 @@
 
 Every option of `video_subtitles.py`, with worked examples. The [README](../README.md) has the short version.
 
-`VIDEO_SUBTITLES_OUTPUT=auto|human|axi`, from the shell or `.env`, controls the output mode. `auto` selects AXI when stdout is not a terminal, `human` always keeps the original text output, and `axi` selects AXI even on a terminal. The shell wins over `.env`; explicit `--axi`, `--json` and `--min` flags force AXI. Any other setting is a usage error.
+`VIDEO_SUBTITLES_OUTPUT=auto|human|axi`, from the shell (or `.env` in a source checkout), controls the output mode. `auto` selects AXI when stdout is not a terminal, `human` always keeps the original text output, and `axi` selects AXI even on a terminal. The shell wins over `.env`; explicit `--axi`, `--json` and `--min` flags force AXI. Any other setting is a usage error.
 
 ## CLI usage
 
@@ -46,7 +46,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--no-engine-fallback` | Do not re-transcribe spans of 10 or more identical cues with the remaining engines in the language's list. By default, each looping span is retried in order until an engine returns cues without a 10-cue loop; the repaired span and repairing engine are logged. If none succeeds, the original cues stay and a warning is logged. | `False` (fallback on) |
 | `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](check.md). | `False` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
-| `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
+| `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal; `VIDEO_SUBTITLES_OUTPUT` overrides that rule. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
 | `--min` | Select AXI generation mode and print only written output paths, one per line. Not valid for `--check` or with `--json`. | `False` |
 | `--json` | Select AXI mode and print the result as JSON instead of TOON. With `--check`, this is the stable version-1 schema in [check-report.md](check-report.md); AXI check JSON uses that same schema. | `False` |
 | `--full` | With `--check` in TOON output: list every finding. TOON lists at most 50 findings per file and prints `shown: 50 of N` with a hint; `--json` always lists all of them. | `False` |

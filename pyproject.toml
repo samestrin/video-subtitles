@@ -4,12 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-subtitles"
-version = "0.4.0"
-description = "Extract audio from video files and generate accurate SRT/VTT subtitle files using local Whisper inference (faster-whisper)."
+version = "0.5.0"
+description = "Generate SRT/VTT subtitles from video with local Whisper or Parakeet speech-to-text, optional translation, and TOON/JSON output for agents."
 readme = "README.md"
 license = "MIT"
 authors = [{name = "Sam Estrin"}]
 requires-python = ">=3.9,<3.14"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Video",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
 dependencies = [
     # Python 3.14 lacks a lingua-language-detector wheel; the tested matrix is 3.9 and 3.12.
     "faster-whisper==1.2.1",
@@ -39,6 +52,8 @@ dev = ["pytest", "pytest-cov", "ruff", "pyyaml", "tomli", "build"]
 
 [project.urls]
 Repository = "https://github.com/samestrin/video-subtitles"
+Changelog = "https://github.com/samestrin/video-subtitles/blob/main/CHANGELOG.md"
+Issues = "https://github.com/samestrin/video-subtitles/issues"
 
 [project.scripts]
 video-subtitles = "video_subtitles:main"

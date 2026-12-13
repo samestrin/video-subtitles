@@ -58,8 +58,8 @@ def installed_metadata():
 class TestInstalledDistribution(unittest.TestCase):
     """The installed package must carry the metadata the epic asks for."""
 
-    def test_version_is_0_3_0(self):
-        self.assertEqual(installed_metadata()["Version"], "0.4.0")
+    def test_version_is_0_5_0(self):
+        self.assertEqual(installed_metadata()["Version"], "0.5.0")
 
     def test_requires_python(self):
         from packaging.specifiers import SpecifierSet
@@ -199,7 +199,7 @@ class TestPyprojectShape(unittest.TestCase):
     def test_project_metadata(self):
         project = self.config["project"]
         self.assertEqual(project["name"], DIST_NAME)
-        self.assertEqual(project["version"], "0.4.0")
+        self.assertEqual(project["version"], "0.5.0")
         self.assertEqual(project["requires-python"], ">=3.9,<3.14")
         self.assertEqual(project["license"], "MIT")
 

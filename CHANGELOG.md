@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
 ### Added
 
-- AXI output mode in the main `video-subtitles` CLI (unreleased, planned 0.5.0).
+- AXI output mode in the main `video-subtitles` CLI.
 - `--axi` selects TOON output; redirected stdout selects AXI automatically.
 - Interactive terminal output stays unchanged.
 - Generation reports each written subtitle or embedded-video path with its language, cue count, duration and engine.
@@ -20,12 +22,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Inapplicable flags (`--show-engines` with an explicit `--axi`, `--min` for a check or with `--json`) are usage errors.
 - The AXI schema, behavior, evidence and remaining gaps are documented in `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference.
 - `test_axi.py` exercises the real CLI behavior and parses its output.
+- `--check` TOON output shows at most 50 findings per file with a `shown` count and a hint; `--full` prints all of them. Suggestions are deduplicated.
+- An agent skill in `skills/video-subtitles/SKILL.md`, a README section "Use with agents", and worked examples in `--help`; a test keeps the skill commands equal to the home view.
+- The release workflow checks the tag against the `pyproject.toml` version and runs the tests before building or publishing.
+- Package metadata: classifiers, Changelog and Issues links, and a description that covers Whisper, Parakeet, translation and AXI output.
 
 ### Fixed
 
-- Review fixes: reused source subtitles remain in memory without `--overwrite`; completed work is refused before engine setup; embed output rows name only files actually written; AXI stderr suppresses dependency INFO logs; checks force Hugging Face offline mode; paths-only no-ops are explicit; suggestions use the console-script name and omit `--axi`; unknown flags suggest close matches; unreadable inputs and output-name collisions are usage errors; dependency and OS error details are sanitized; overridden engine files warn; `--version`/`-V` and the no-argument home view are available; empty TOON arrays are verified with the official TOON 4.4 decoder.
+- `--version` answers without importing the speech-to-text libraries (about 0.2 s instead of 0.26 s).
+- The home view prints the absolute `bin` path and honors human mode.
+- The program name in usage text is not taken from `argv` under pytest.
+- Usage hints are concrete, a successful result carries a `next` step, and "Did you mean" suggests the fixed flag.
+- `--verbose` in AXI mode shows diagnostics.
+- A single-file input must have a video extension.
+- `--json` or `--min` with `--show-engines` is a usage error.
+- `--api-timeout` and `--temperature` must be finite numbers.
+- The output-name collision message suggests renaming an input only.
+- `--embed` with an existing sidecar subtitle no longer loads the model.
+- Speech-to-text error text no longer names `faster-whisper-server`.
+- The image CI job fetches the web page (`/`) as well as `/healthz`, and the Docker image sets the web root explicitly with `VIDEO_SUBTITLES_WEB_ROOT`.
+- The changelog no longer claims that checks force Hugging Face offline mode; the code has no such toggle.
+- Docs: `VIDEO_SUBTITLES_OUTPUT` overrides the terminal rule, `.env` applies only in a source checkout, duration is 0 with `--repair-only`, `--check` may write the runtime's own cache, one Python recommendation (3.12), and the README pins the install to `v0.5.0` and the Docker image to `0.5.0`.
+- `docs/axi-audit.md` is rewritten against the fixed behavior, with each exception justified.
+- Review fixes: reused source subtitles remain in memory without `--overwrite`; completed work is refused before engine setup; embed output rows name only files actually written; AXI stderr suppresses dependency INFO logs; paths-only no-ops are explicit; suggestions use the console-script name and omit `--axi`; unknown flags suggest close matches; unreadable inputs and output-name collisions are usage errors; dependency and OS error details are sanitized; overridden engine files warn; `--version`/`-V` and the no-argument home view are available; empty TOON arrays are verified with the official TOON 4.4 decoder.
 - Install metadata restricts Python to `>=3.9,<3.14`; installation documents Python 3.12 and `uv tool upgrade`; the service package is named `video_subtitles_service`; release publishing anonymously verifies the public GHCR manifest.
-
 - AXI mode follows the parsed `--axi` option: abbreviated flags are usage errors, and a path named `--axi` after `--` keeps legacy terminal output (review follow-up).
 
 ### Changed
@@ -167,7 +187,8 @@ First MVP release.
 - Progress bar for local transcription.
 - Unit test suite (94 tests, 97% line coverage) and an end-to-end verification script (`verify_video_subtitles.py`).
 
-[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/samestrin/video-subtitles/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...v0.2.0
