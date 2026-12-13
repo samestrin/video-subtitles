@@ -226,6 +226,20 @@ class TestAgentSkill(unittest.TestCase):
         for flag in ("--axi", "--json", "--check"):
             self.assertIn(flag, text)
 
+    def test_skill_names_only_real_flags(self):
+        import re
+
+        text = self.SKILL.read_text(encoding="utf-8")
+        named = set(re.findall(r"(?<![\w-])--[a-z][a-z0-9-]*", text))
+        real = {o for a in video_subtitles.build_parser()._actions for o in a.option_strings}
+        self.assertEqual(named - real, set())
+
+    def test_skill_covers_both_stages(self):
+        text = self.SKILL.read_text(encoding="utf-8")
+        for flag in ("--api-url", "--translate-to", "--llm-url", "--llm-model", "--llm-api-key"):
+            self.assertIn(flag, text)
+        self.assertIn("translation_api_unavailable", text)
+
     def test_readme_points_to_the_skill(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("## Use with agents", readme)
