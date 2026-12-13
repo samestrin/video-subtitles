@@ -5617,7 +5617,7 @@ def home_bin(prog: str) -> str:
     if not run_as_script() and Path(argv0).name != CONSOLE_SCRIPT:
         # Embedded or run through another tool (python -m pytest): name the console script
         argv0 = CONSOLE_SCRIPT
-    path = shutil.which(argv0) or str(Path(argv0).resolve())
+    path = os.path.abspath(shutil.which(argv0) or argv0)
     home = str(Path.home())
     if path == home or path.startswith(home + os.sep):
         path = "~" + path[len(home):]
