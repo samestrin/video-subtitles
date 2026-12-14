@@ -3210,7 +3210,8 @@ def extract_subtitle_track(video_path: Path, stream_index: int, timeout: float =
     --from-subs: the cues of the input's text subtitle stream stream_index (ffprobe's absolute index),
     written by ffmpeg to a temporary .srt and read with read_source_subtitles. The command is an
     argument list on the resolved absolute path. The temporary file is deleted on every path.
-    Raises RuntimeError when ffmpeg is missing, fails or times out.
+    Raises RuntimeError when ffmpeg is missing, fails or times out, and ValueError or OSError when the
+    extracted file cannot be parsed or read.
     """
     fd, temp_name = tempfile.mkstemp(prefix="from-subs-", suffix=".srt")
     os.close(fd)
@@ -7023,15 +7024,19 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         if codec in IMAGE_SUBTITLE_CODECS:
             logger.info(image_track_message(lang, number, codec))
             return None
-        if codec not in TEXT_SUBTITLE_CODECS or not isinstance(stream.get("index"), int):
+        if codec not in TEXT_SUBTITLE_CODECS:
             logger.info(
                 f'the "{lang}" subtitle track #{number} has codec {codec}, which is not a text subtitle codec; '
                 "not used as a source."
             )
             return None
+        if not isinstance(stream.get("index"), int):
+            logger.info(f'the "{lang}" subtitle track #{number} has no stream index; not used as a source.')
+            return None
         try:
             return extract_subtitle_track(video_path, stream["index"])
-        except RuntimeError as e:
+        except (RuntimeError, ValueError, OSError) as e:
+            # ffmpeg failing, an extracted file that cannot be parsed or read: never fails the video
             logger.warning(
                 f"Could not extract the \"{lang}\" subtitle track #{number} from '{video_path.name}' ({e}); "
                 "trying the next candidate."
