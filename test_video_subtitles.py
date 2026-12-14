@@ -2042,8 +2042,9 @@ class TestReadSourceSubtitles(unittest.TestCase):
     def test_utf8_file_logs_no_warning(self):
         path = self.temp_dir / "ep.sv.srt"
         path.write_text(self.CP1252_SRT, encoding="utf-8")
-        with self.assertNoLogs("video_subtitles", level="WARNING"):
+        with mock.patch.object(video_subtitles.logger, "warning") as warning:
             cues = video_subtitles.read_source_subtitles(path)
+        warning.assert_not_called()
         self.assertEqual(cues[0].lines, ["Café – “déjà vu”"])
 
     def test_parse_subtitle_file_still_refuses_cp1252(self):

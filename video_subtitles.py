@@ -23,7 +23,7 @@ import sys
 import tempfile
 import textwrap
 import time
-from typing import Any, Dict, Generator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 # Third-party dependencies
@@ -3388,8 +3388,38 @@ def parse_subtitle_file(path: Path) -> List[SubtitleCue]:
     Reads an SRT or WebVTT file written by this tool (or edited by hand) back into cues.
     Cues are renumbered from 1. Blocks without a timing line (such as the WEBVTT header) are skipped.
     """
-    content = path.read_text(encoding="utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-    is_vtt = path.suffix.lower() == ".vtt"
+    return _parse_subtitle_text(path.read_text(encoding="utf-8-sig"), is_vtt=path.suffix.lower() == ".vtt")
+
+
+# Styling that third-party subtitles carry: ASS override blocks such as {\an8} and the HTML tags SRT players honour
+_SOURCE_STYLING_RE = re.compile(r"\{\\[^}]*\}|</?(?:i|b|u)>|</?font(?:\s[^>]*)?>", re.IGNORECASE)
+
+
+def read_source_subtitles(path: Path) -> List[SubtitleCue]:
+    """
+    Reads a third-party SRT or WebVTT file used as a translation source (--from-subs).
+    Unlike parse_subtitle_file, a file that is not UTF-8 is read as cp1252 with a warning,
+    and styling tags are stripped from the cue text. Lines left empty by the stripping are dropped.
+    """
+    raw = path.read_bytes()
+    try:
+        content = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        logger.warning(f"'{path}' is not UTF-8; reading it as cp1252")
+        content = raw.decode("cp1252", errors="replace")
+
+    def clean(lines: List[str]) -> List[str]:
+        stripped = (_SOURCE_STYLING_RE.sub("", line).strip() for line in lines)
+        return [line for line in stripped if line]
+
+    return _parse_subtitle_text(content, is_vtt=path.suffix.lower() == ".vtt", clean=clean)
+
+
+def _parse_subtitle_text(
+    content: str, is_vtt: bool, clean: Optional[Callable[[List[str]], List[str]]] = None
+) -> List[SubtitleCue]:
+    """Splits SRT or WebVTT text into cues. `clean` sees each cue's raw lines, before WebVTT entities are unescaped."""
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
     cues: List[SubtitleCue] = []
     for block in re.split(r"\n\s*\n", content):
         lines = block.strip("\n").split("\n")
@@ -3400,6 +3430,8 @@ def parse_subtitle_file(path: Path) -> List[SubtitleCue]:
         # WebVTT may add cue settings after the end time (e.g. "align:start")
         end_str = end_str.strip().split()[0] if end_str.strip() else end_str
         text_lines = lines[timing_idx + 1 :]
+        if clean is not None:
+            text_lines = clean(text_lines)
         if is_vtt:
             text_lines = [
                 line.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") for line in text_lines
