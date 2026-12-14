@@ -332,12 +332,16 @@ def ensure_ffmpeg() -> None:
 
 @contextlib.contextmanager
 def extract_audio_track(
-    video_path: Path, timeout: float = 600.0, temp_dir: Optional[Path] = None
+    video_path: Path,
+    timeout: float = 600.0,
+    temp_dir: Optional[Path] = None,
+    duration: Optional[float] = None,
 ) -> Generator[Path, None, None]:
     """
     Extracts the primary audio track from video_path into a temporary 16kHz mono WAV file.
     Cleans up the temporary audio file automatically via context manager.
     temp_dir: where the WAV is written (the system temp dir when None).
+    duration: keep only the first this many seconds (the whole track when None).
     """
     ensure_ffmpeg()
     if not video_path.is_file():
@@ -363,6 +367,7 @@ def extract_audio_track(
             "16000",
             "-ac",
             "1",
+            *(["-t", f"{duration:g}"] if duration is not None else []),
             str(temp_wav),
         ]
         try:
@@ -2119,6 +2124,21 @@ class LoadedEngine:
         return None
 
 
+# Seconds of audio the language probe listens to
+LANGUAGE_PROBE_SECONDS = 30
+
+
+def detect_spoken_language(model: Any, wav_path: Path) -> Optional[str]:
+    """
+    The 30-second language probe (one home for EngineRuntime.select and spoken_language): the
+    first LANGUAGE_PROBE_SECONDS of a 16kHz WAV through a local Whisper model's detect_language.
+    Returns the normalised code; raises whatever reading the WAV or the model raises.
+    """
+    audio = _read_wav_16k(wav_path)[:LANGUAGE_PROBE_SECONDS * 16000]
+    detected = model.detect_language(audio=audio, language_detection_segments=1)
+    return normalize_language_code(detected[0])
+
+
 class EngineRuntime:
     """Resolves each video's language and lazily initializes the selected engine."""
 
@@ -2175,12 +2195,7 @@ class EngineRuntime:
             if default_spec.type == "local":
                 default_engine = self._load(default_spec.name)
                 try:
-                    audio = _read_wav_16k(wav_path)[:30 * 16000]
-                    detected = default_engine.model.detect_language(
-                        audio=audio,
-                        language_detection_segments=1,
-                    )
-                    source_language = normalize_language_code(detected[0])
+                    source_language = detect_spoken_language(default_engine.model, wav_path)
                 except Exception as e:
                     logger.warning(f"Language probe failed: {e}")
             if source_language is None:
@@ -3142,14 +3157,85 @@ def probe_subtitle_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -
     argument list on the resolved absolute path, never a shell string. Raises RuntimeError when
     ffprobe is missing, fails, times out or prints something other than the expected JSON.
     """
+    return _probe_streams(video_path, "s", "stream=index:stream_tags", timeout)
+
+
+def probe_audio_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -> List[Dict[str, Any]]:
+    """The input's audio streams with their tags and disposition, as probe_subtitle_streams does it."""
+    return _probe_streams(video_path, "a", "stream=index:stream_tags:stream_disposition", timeout)
+
+
+# Audio language tags that name no spoken language: undetermined, no linguistic content, uncoded
+_NO_LANGUAGE_TAGS = {"", "und", "zxx", "mis"}
+
+
+def audio_track_language(streams: List[Dict[str, Any]]) -> Optional[str]:
+    """
+    Whisper code of the default audio stream's language tag (disposition.default == 1, else the
+    first stream). None when there is no stream, the tag is und, zxx, mis or empty, or it does not map.
+    """
+    if not streams:
+        return None
+    stream = next(
+        (s for s in streams if isinstance(s.get("disposition"), dict) and s["disposition"].get("default") == 1),
+        streams[0],
+    )
+    tags = stream.get("tags")
+    tags = {str(key).lower(): str(value) for key, value in tags.items()} if isinstance(tags, dict) else {}
+    tag = tags.get("language", "").strip()
+    if tag.lower() in _NO_LANGUAGE_TAGS:
+        return None
+    return subtitle_track_language({"language": tag})
+
+
+def spoken_language(
+    video_path: Path,
+    language: Optional[str] = None,
+    model_loader: Optional[Callable[[], Any]] = None,
+    timeout: float = FFPROBE_TIMEOUT,
+) -> Tuple[Optional[str], str]:
+    """
+    The video's spoken language and where it came from: "--language" (language, when set), else
+    "audio track" (the default audio stream's tag), else "detected" (the 30-second probe, only when
+    model_loader is given: it returns a local Whisper model and is called only here), else
+    (None, "unknown"). A failed or timed-out probe logs a warning and moves on; it never raises.
+    """
+    code: Optional[str] = None
+    source = "unknown"
+    if language:
+        code, source = normalize_language_code(language), "--language"
+    if code is None:
+        try:
+            code = audio_track_language(probe_audio_streams(video_path, timeout=timeout))
+        except RuntimeError as e:
+            logger.warning(f"Could not read the audio tracks of '{video_path.name}' ({e}); trying the next step.")
+        if code is not None:
+            source = "audio track"
+    if code is None and model_loader is not None:
+        try:
+            with extract_audio_track(video_path, duration=LANGUAGE_PROBE_SECONDS) as wav_path:
+                code = detect_spoken_language(model_loader(), wav_path)
+        except Exception as e:
+            logger.warning(f"Language probe failed for '{video_path.name}': {e}")
+        if code is not None:
+            source = "detected"
+    if code is None:
+        logger.info("spoken language: unknown")
+        return None, "unknown"
+    logger.info(f"spoken language: {code} (from {source})")
+    return code, source
+
+
+def _probe_streams(video_path: Path, select: str, entries: str, timeout: float) -> List[Dict[str, Any]]:
+    """ffprobe -select_streams select -show_entries entries as JSON; see probe_subtitle_streams."""
     cmd = [
         "ffprobe",
         "-v",
         "error",
         "-select_streams",
-        "s",
+        select,
         "-show_entries",
-        "stream=index:stream_tags",
+        entries,
         "-of",
         "json",
         str(video_path.resolve()),
