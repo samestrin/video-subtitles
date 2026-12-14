@@ -24,20 +24,15 @@ import sys
 import tempfile
 import textwrap
 import time
-from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
-# Third-party dependencies
-try:
-    import ctranslate2
+if TYPE_CHECKING:
     from faster_whisper import WhisperModel
-except ImportError:
-    print(
-        "Error: 'faster-whisper' or 'ctranslate2' is not installed.\n"
-        "Install the project's dependencies with: uv sync",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+
+# Third-party dependencies. faster-whisper and ctranslate2 are heavy (numpy, PyAV), so they load on
+# first use, and `--version` and the home view never load them. `video_subtitles.WhisperModel` and
+# `video_subtitles.ctranslate2` still resolve as module attributes (see __getattr__ below).
 
 try:
     from tqdm import tqdm
@@ -48,6 +43,31 @@ try:
     import httpx
 except ImportError:
     httpx = None
+
+
+def __getattr__(name: str) -> Any:
+    """Imports faster-whisper's WhisperModel or ctranslate2 on first use and caches it."""
+    if name not in ("ctranslate2", "WhisperModel"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    try:
+        if name == "ctranslate2":
+            import ctranslate2 as dependency
+        else:
+            from faster_whisper import WhisperModel as dependency
+    except ImportError:
+        print(
+            "Error: 'faster-whisper' or 'ctranslate2' is not installed.\n"
+            "Install the project's dependencies with: uv sync",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    globals()[name] = dependency
+    return dependency
+
+
+def _dep(name: str) -> Any:
+    """A lazily imported dependency by module attribute name (a test may have patched it)."""
+    return getattr(sys.modules[__name__], name)
 
 
 
@@ -740,7 +760,7 @@ def _transcribe_clip(
     wav_path: Path,
     start: float,
     length: float,
-    model: Optional[WhisperModel] = None,
+    model: Optional["WhisperModel"] = None,
     api_url: Optional[str] = None,
     remote_model: str = "large-v3",
     language: Optional[str] = None,
@@ -799,7 +819,7 @@ def fill_transcript_gaps(
     wav_path: Path,
     segments: Sequence[Any],
     duration: float,
-    model: Optional[WhisperModel] = None,
+    model: Optional["WhisperModel"] = None,
     api_url: Optional[str] = None,
     remote_model: str = "large-v3",
     language: Optional[str] = None,
@@ -1573,7 +1593,7 @@ def repair_caption_holes(
 
 def make_slice_transcriber(
     wav_path: Path,
-    model: Optional[WhisperModel] = None,
+    model: Optional["WhisperModel"] = None,
     api_url: Optional[str] = None,
     remote_model: str = "large-v3",
     language: Optional[str] = None,
@@ -1896,7 +1916,7 @@ def detect_device_and_compute_type(
     if not device_arg or device_arg.lower() == "auto":
         has_cuda = False
         try:
-            has_cuda = ctranslate2.get_cuda_device_count() > 0
+            has_cuda = _dep("ctranslate2").get_cuda_device_count() > 0
         except Exception:
             has_cuda = False
         device = "cuda" if has_cuda else "cpu"
@@ -1920,7 +1940,7 @@ def load_whisper_model(
     device: Optional[str] = None,
     compute_type: Optional[str] = None,
     download_root: Optional[str] = None,
-) -> Tuple[WhisperModel, str, str]:
+) -> Tuple["WhisperModel", str, str]:
     """
     Loads WhisperModel with automatic fallback for compute types
     (e.g. float16 -> float32/int8) and CUDA failure fallback to CPU.
@@ -1945,7 +1965,7 @@ def load_whisper_model(
             logger.info(
                 f"Loading Whisper model '{model_size}' on {target_device} (compute_type: {ct})..."
             )
-            model = WhisperModel(
+            model = _dep("WhisperModel")(
                 model_size,
                 device=target_device,
                 compute_type=ct,
@@ -1991,7 +2011,7 @@ def load_whisper_model(
 
 
 # ----------------------------------------------------------------------
-# Remote API Integration (OpenAI-compatible / faster-whisper-server)
+# Remote API Integration (OpenAI-compatible speech-to-text server)
 # ----------------------------------------------------------------------
 
 def normalize_api_url(url: str) -> str:
@@ -2048,7 +2068,7 @@ def request_remote_inference(
     content_type: str = "audio/wav",
 ) -> dict:
     """
-    Sends audio to remote faster-whisper-server for transcription or translation.
+    Sends audio to a remote OpenAI-compatible speech-to-text server for transcription or translation.
     The file goes up under its own name and content_type, so a compressed upload
     (mp3, m4a, ...) is not mislabelled as WAV.
     """
@@ -2106,7 +2126,7 @@ class LoadedEngine:
     """One initialized engine, cached by name for the rest of a CLI batch."""
 
     spec: EngineSpec
-    model: Optional[WhisperModel] = None
+    model: Optional["WhisperModel"] = None
     device: Optional[str] = None
     compute_type: Optional[str] = None
 
@@ -2176,7 +2196,7 @@ class EngineRuntime:
             if not check_remote_api_health(spec.url, timeout=self.api_timeout, api_key=api_key):
                 raise RuntimeError(
                     f"Failed to connect to remote Whisper server at '{spec.url}'. "
-                    "Please verify the host, port, and that faster-whisper-server is running."
+                    "Check the host and port, and start a speech-to-text server there that offers the OpenAI /v1/audio/transcriptions endpoint."
                 )
             loaded = LoadedEngine(spec=spec)
             logger.info(
@@ -2656,7 +2676,7 @@ def _repair_looping_spans(
 
 def transcribe_video_file(
     video_path: Path,
-    model: Optional[WhisperModel] = None,
+    model: Optional["WhisperModel"] = None,
     api_url: Optional[str] = None,
     task: str = "transcribe",
     language: Optional[str] = None,
@@ -2741,7 +2761,7 @@ def build_cues(
     *,
     stt_audio_path: Optional[Path] = None,
     stt_content_type: Optional[str] = None,
-    model: Optional[WhisperModel] = None,
+    model: Optional["WhisperModel"] = None,
     api_url: Optional[str] = None,
     task: str = "transcribe",
     language: Optional[str] = None,
@@ -4001,9 +4021,10 @@ def discover_video_files(input_target: Path) -> List[Path]:
         raise FileNotFoundError(f"Input path does not exist: {input_target}")
 
     if input_target.is_file():
-        if input_target.name.startswith("._") or input_target.name.startswith("."):
+        if input_target.name.startswith("."):
             return []
-        return [input_target]
+        # The same extension rule as directory mode: a stray file is not a video
+        return [input_target] if input_target.suffix.lower() in VIDEO_EXTENSIONS else []
 
     if input_target.is_dir():
         found = [
@@ -4053,8 +4074,11 @@ CHECK_OPTIONS = {
     "language", "translate_to", "max_line_len", "max_lines", "min_hole",
     "api_url", "api_key", "llm_url", "llm_model", "llm_api_key",
     "fill_gaps", "fill_gaps_url", "fill_gaps_model",
-    "output_dir", "output_format",
+    "output_dir", "output_format", "full",
 }
+
+# --check in TOON output lists at most this many findings per file unless --full is given
+CHECK_TOON_FINDING_CAP = 50
 
 MEDIA_END_CHECK = "past_media_end"
 NO_MEDIA_DURATION = "skipped: no media duration"
@@ -4722,6 +4746,29 @@ def load_check_cues(path: Path) -> List[SubtitleCue]:
     return cues
 
 
+CONSOLE_SCRIPT = "video-subtitles"
+
+
+def run_as_script() -> bool:
+    """True only when this very file is the program being run (python video_subtitles.py)."""
+    argv0 = sys.argv[0] if sys.argv else ""
+    try:
+        return bool(argv0) and Path(argv0).resolve() == Path(__file__).resolve()
+    except OSError:
+        return False
+
+
+def program_name() -> str:
+    """The name to print in commands: the script file when run as one, else the console script."""
+    return Path(__file__).name if run_as_script() else CONSOLE_SCRIPT
+
+
+def command_prefix(prog: Optional[str] = None) -> List[str]:
+    """How to start this program from a shell: a source-file run needs the interpreter."""
+    prog = prog or program_name()
+    return ["python", prog] if run_as_script() else [prog]
+
+
 def check_targets(
     path: Path,
     output_dir: Optional[Path] = None,
@@ -4901,7 +4948,7 @@ def retry_command(
     parser = build_parser()
     actions = {a.dest: a for a in parser._actions if a.option_strings}
     flags: Dict[str, Tuple[str, Optional[str]]] = {}
-    for dest in sorted(supplied - {"check", "against", "json", "axi", "input"}):
+    for dest in sorted(supplied - {"check", "against", "json", "axi", "input", "full"}):
         action = actions[dest]
         value = getattr(args, dest)
         flag = max(action.option_strings, key=len)
@@ -4918,8 +4965,7 @@ def retry_command(
     flags["overwrite"] = ("--overwrite", None)
     positional = str(media) if media is not None else TEMPLATE_VIDEO
     # A console script is on PATH; a source-file invocation needs the same interpreter prefix.
-    prefix = ["python", parser.prog] if sys.argv[0].endswith(".py") else [parser.prog]
-    parts = [*prefix, shlex.quote(positional)]
+    parts = [*command_prefix(parser.prog), shlex.quote(positional)]
     template = _is_template(positional)
     for dest in sorted(flags, key=lambda d: flags[d][0]):
         flag, value = flags[dest]
@@ -5033,6 +5079,35 @@ def check_report_lines(report: CheckReport, suggestions: Dict[str, List[Dict[str
     return lines
 
 
+def toon_check_report(report_data: Dict[str, Any], full: bool = False) -> Dict[str, Any]:
+    """
+    The version-1 report as it is printed in TOON, which is sized for an agent's context: at most
+    CHECK_TOON_FINDING_CAP findings per file (all with full) with a shown line and a hint when
+    findings were left out, and each check's suggested commands once, keyed by check type,
+    where the JSON report repeats them for every finding. The JSON report is not changed.
+    """
+    files = []
+    for file in report_data["files"]:
+        findings = file["findings"]
+        shown = findings if full else findings[:CHECK_TOON_FINDING_CAP]
+        by_check: Dict[str, Any] = {}
+        for finding in shown:
+            by_check.setdefault(finding["check"], file["suggestions"].get(finding["id"], []))
+        entry: Dict[str, Any] = {}
+        for key, value in file.items():
+            if key == "findings":
+                entry[key] = list(shown)
+                if len(shown) < len(findings):
+                    entry["shown"] = f"{len(shown)} of {len(findings)}"
+                    entry["hint"] = f"Pass --full to list all {len(findings)} findings."
+            elif key == "suggestions":
+                entry[key] = by_check
+            else:
+                entry[key] = value
+        files.append(entry)
+    return dict(report_data, files=files)
+
+
 def run_check(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> int:
@@ -5072,7 +5147,8 @@ def run_check(
     except CheckUsageError as e:
         if args.axi:
             print_axi_error(
-                "usage", str(e), "Pass an existing video, SRT or VTT path; see 'video_subtitles.py --help'.",
+                "usage", str(e),
+                f"Pass an existing video, SRT or VTT path, for example: {' '.join(command_prefix(parser.prog))} movie.srt --check",
                 args.json,
             )
         else:
@@ -5128,7 +5204,7 @@ def run_check(
     if args.json:
         print(json.dumps(report_data, ensure_ascii=False, indent=2))
     elif args.axi:
-        print(encode_toon(report_data))
+        print(encode_toon(toon_check_report(report_data, args.full)))
     else:
         for (report, *_), s in zip(reports, suggestions):
             for line in check_report_lines(report, s):
@@ -5816,12 +5892,19 @@ class _ArgumentParser(argparse.ArgumentParser):
             except ValueError:
                 # Preserve argparse's structured usage error even for unmatched shell quotes.
                 tokens = unknown.group(1).split()
+            if "--" in tokens:
+                # Everything after -- is a path, never a flag
+                tokens = tokens[:tokens.index("--")]
             for token in tokens:
-                candidates.extend(difflib.get_close_matches(token, flags, n=2, cutoff=0.6))
+                if token.startswith("-"):
+                    candidates.extend(
+                        match for match in difflib.get_close_matches(token, flags, n=2, cutoff=0.75)
+                        if match != token
+                    )
             if candidates:
-                message += f" Did you mean {', '.join(dict.fromkeys(candidates))}?"
+                message += f". Did you mean {', '.join(dict.fromkeys(candidates))}?"
         if self.axi_mode:
-            print_axi_error("usage", message, f"Run '{self.prog} --help' for valid options.", self.axi_json)
+            print_axi_error("usage", message, f"Example: {' '.join(command_prefix(self.prog))} VIDEO --language en", self.axi_json)
             self.exit(2)
         super().error(message)
 
@@ -5845,13 +5928,28 @@ class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
             return action.help or ""
         return super()._get_help_string(action)
 
+    def _fill_text(self, text: str, width: int, indent: str) -> str:
+        # Keep the line breaks of the description and the examples epilog
+        fill = super()._fill_text
+        # Indented lines are examples and stay as written
+        return "\n".join(
+            indent + line if line.startswith(" ") else fill(line, width, indent) if line.strip() else ""
+            for line in text.splitlines()
+        )
 
-def build_parser() -> argparse.ArgumentParser:
+
+def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
     parser = _ArgumentParser(
-        prog=Path(sys.argv[0]).name,
+        prog=prog or program_name(),
         description=(
             "Extract audio from video files and generate accurate SRT/VTT subtitle files "
             "using local Whisper inference (faster-whisper)."
+        ),
+        epilog=(
+            "examples:\n"
+            "  video-subtitles lecture.mp4 --language en   write lecture.srt next to the video\n"
+            "  video-subtitles lecture.srt --check         find problems in existing subtitles\n"
+            "  video-subtitles lecture.mp4 --axi --json    print the result as JSON for an agent"
         ),
         formatter_class=_HelpFormatter,
         allow_abbrev=False,
@@ -5957,6 +6055,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="In AXI mode: print the result as JSON instead of TOON. With --check: print the report "
              f"as JSON (stable schema, version {CHECK_JSON_VERSION}; see docs/check-report.md).",
+    )
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        default=False,
+        help="With --check in AXI TOON output: list every finding of each file. By default TOON shows "
+             f"the first {CHECK_TOON_FINDING_CAP} per file and says how many were left out.",
     )
     parser.add_argument(
         "--model",
@@ -6201,9 +6306,49 @@ def _stdout_is_terminal() -> bool:
     return sys.stdout.isatty()
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def installed_version() -> str:
+    """The installed package version, or "unknown" when run from an uninstalled source file."""
+    import importlib.metadata
+    try:
+        return importlib.metadata.version("video-subtitles")
+    except importlib.metadata.PackageNotFoundError:
+        return "unknown"
+
+
+def home_bin(prog: str) -> str:
+    """Where this program runs from: an absolute path with the home folder shown as ~."""
+    argv0 = sys.argv[0] if sys.argv else prog
+    if not run_as_script() and Path(argv0).name != CONSOLE_SCRIPT:
+        # Embedded or run through another tool (python -m pytest): name the console script
+        argv0 = CONSOLE_SCRIPT
+    path = os.path.abspath(shutil.which(argv0) or argv0)
+    home = str(Path.home())
+    if path == home or path.startswith(home + os.sep):
+        path = "~" + path[len(home):]
+    return path
+
+
+def home_document(prog: str, description: str) -> Dict[str, Any]:
+    """The no-argument home view: static and read-only, the same commands as skills/video-subtitles/SKILL.md."""
+    command = " ".join(command_prefix(prog))
+    return {
+        "bin": home_bin(prog),
+        "description": description,
+        "next_commands": [
+            f"{command} VIDEO",
+            f"{command} SUBTITLE --check",
+            f"{command} --help",
+        ],
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    parser = build_parser()
+    if raw_argv in (["--version"], ["-V"]):
+        # Before the parser is built and before any dependency loads
+        print(installed_version())
+        return 0
+    parser = build_parser(prog)
     terminal = _stdout_is_terminal()
     output = os.environ.get(OUTPUT_ENV, "auto")
     option_argv = raw_argv[:raw_argv.index("--")] if "--" in raw_argv else raw_argv
@@ -6213,22 +6358,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         or any(flag in option_argv for flag in ("--axi", "--json", "--min"))
     )
     parser.axi_json = "--json" in option_argv
-    if raw_argv in (["--version"], ["-V"]):
-        import importlib.metadata
-        try:
-            version = importlib.metadata.version("video-subtitles")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
-        print(f"video-subtitles {version}")
-        return 0
     args = parser.parse_args(raw_argv)
     if args.version:
-        import importlib.metadata
-        try:
-            version = importlib.metadata.version("video-subtitles")
-        except importlib.metadata.PackageNotFoundError:
-            version = "unknown"
-        print(f"video-subtitles {version}")
+        print(installed_version())
         return 0
     if output not in OUTPUT_MODES:
         message = f"invalid {OUTPUT_ENV} value {output!r}"
@@ -6242,7 +6374,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args.axi = parser.axi_mode or args.json or args.min
 
     logger.setLevel(logging.DEBUG if args.verbose else logging.WARNING if args.axi else logging.INFO)
-    if args.axi:
+    if args.axi and not args.verbose:
+        # --verbose keeps the dependencies' diagnostics on stderr
         logging.getLogger().setLevel(logging.WARNING)
         for handler in logging.getLogger().handlers:
             handler.setLevel(logging.WARNING)
@@ -6250,11 +6383,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.min and args.json:
         parser.error("--min and --json are different output formats; use only one.")
     if not raw_argv and args.input is None:
-        print_axi_document({
-            "bin": parser.prog,
-            "description": parser.description,
-            "next_commands": [f"{parser.prog} VIDEO", f"{parser.prog} SUBTITLE --check", f"{parser.prog} --help"],
-        }, args.json)
+        home = home_document(parser.prog, parser.description)
+        if args.axi:
+            print_axi_document(home, args.json)
+        else:
+            print(f"{home['bin']}: {home['description']}")
+            print("Next:")
+            for command in home["next_commands"]:
+                print(f"  {command}")
         return 0
     if args.show_engines:
         if args.check:
@@ -6263,8 +6399,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error("--recommend cannot be combined with --show-engines.")
         if args.engines is not None:
             parser.error("--engines works only with --recommend.")
-        if explicit_axi:
-            parser.error("--show-engines has no AXI schema; remove --axi.")
+        refused_flags = [flag for flag, given in (("--axi", explicit_axi), ("--json", args.json), ("--min", args.min)) if given]
+        if refused_flags:
+            parser.error(f"--show-engines has no AXI schema; remove {', '.join(refused_flags)}.")
         try:
             config = resolve_engines_config(str(args.engines_file) if args.engines_file else None)
         except EnginesError as e:
@@ -6282,8 +6419,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ):
         if value < 1:
             parser.error(f"{name} must be at least 1 (got {value}).")
-    if args.api_timeout <= 0:
-        parser.error(f"--api-timeout must be greater than 0 (got {args.api_timeout}).")
+    if not math.isfinite(args.api_timeout) or args.api_timeout <= 0:
+        parser.error(f"--api-timeout must be a finite number greater than 0 (got {args.api_timeout}).")
+    if not math.isfinite(args.temperature) or not 0.0 <= args.temperature <= 1.0:
+        parser.error(f"--temperature must be between 0 and 1 (got {args.temperature}).")
+    if args.full and (not args.check or args.json):
+        parser.error("--full applies to --check output in TOON; --json always lists every finding.")
     if not 0.0 <= args.lang_check_threshold <= 1.0:
         parser.error(f"--lang-check-threshold must be between 0 and 1 (got {args.lang_check_threshold}).")
     for name, value in (("--min-hole", args.min_hole), ("--min-gap", args.min_gap),
@@ -6293,15 +6434,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.recommend is not None:
         return run_recommend(parser, args, raw_argv)
     if args.check:
-        previous_offline = os.environ.get("HF_HUB_OFFLINE")
-        os.environ["HF_HUB_OFFLINE"] = "1"
-        try:
-            return run_check(parser, args, raw_argv)
-        finally:
-            if previous_offline is None:
-                os.environ.pop("HF_HUB_OFFLINE", None)
-            else:
-                os.environ["HF_HUB_OFFLINE"] = previous_offline
+        return run_check(parser, args, raw_argv)
     if args.against is not None:
         parser.error("--against works only with --check.")
     if {"sample_clips", "sample_seconds"} & supplied_options(raw_argv):
@@ -6424,7 +6557,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         outputs_by_name.setdefault((output_dir_for(vp) or vp.parent, vp.stem), []).append(vp.name)
     for (out_dir, stem), names in outputs_by_name.items():
         if len(names) > 1:
-            message = f"{', '.join(names)} share the output name '{stem}' in '{out_dir}'. Choose --output-dir or rename an input."
+            message = f"{', '.join(names)} share the output name '{stem}' in '{out_dir}'. Rename one of the inputs."
             if args.axi:
                 print_axi_error("output_collision", message, "Give each video a unique output name.", args.json)
             else:
@@ -6480,14 +6613,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     model = None
     active_device: Optional[str] = None
-    if engine_runtime is None and video_files:
+
+    # A video whose subtitle files all exist (--embed reusing a sidecar) needs no speech-to-text
+    # engine, no model load and no translation server check.
+    needs_engine = args.repair_only or any(
+        args.overwrite or path not in pre_existing
+        for video_path in video_files
+        for path in planned_outputs(video_path)[0].values()
+    )
+    if engine_runtime is None and video_files and needs_engine:
         if args.api_url:
             logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
             if not check_remote_api_health(args.api_url, api_key=args.api_key):
                 return runtime_error(
                     "speech_to_text_unavailable",
                     f"Failed to connect to remote Whisper server at '{args.api_url}'. "
-                    "Please verify the host, port, and that faster-whisper-server is running.",
+                    "Check the host and port, and start a speech-to-text server there that offers the OpenAI /v1/audio/transcriptions endpoint.",
                     "Check --api-url and that the speech-to-text server is running.",
                 )
             logger.info(
@@ -6507,7 +6648,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     "Check --model, --device and --compute-type.",
                 )
 
-    if video_files and target_lang and not check_llm_api(args.llm_url, api_key=args.llm_api_key):
+    if video_files and needs_engine and target_lang and not check_llm_api(args.llm_url, api_key=args.llm_api_key):
         return runtime_error(
             "translation_api_unavailable",
             f"Failed to reach the chat API at '{args.llm_url}' (GET /v1/models). "
@@ -6892,6 +7033,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "failed": failed_count,
             },
         }
+        command = " ".join(command_prefix(parser.prog))
         if failed_count:
             document["error"] = {
                 "code": "processing_failed",
@@ -6902,8 +7044,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             document["error"] = {
                 "code": "subtitles_exist",
                 "message": "; ".join(refusal_messages),
-                "hint": "Use --overwrite to recreate the existing subtitles.",
+                "hint": f"To recreate the subtitles, run: {command} {shlex.quote(str(args.input))} --overwrite",
             }
+        else:
+            written = [f["path"] for f in axi_files if Path(f["path"]).suffix.lower() in SUBTITLE_EXTENSIONS]
+            if written:
+                document["next"] = f"{command} {shlex.quote(written[0])} --check"
         print_axi_document(document, args.json, args.min)
     return exit_code
 

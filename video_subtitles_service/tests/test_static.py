@@ -51,3 +51,26 @@ def test_service_imports_without_checkout_web_directory(tmp_path):
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_web_root_can_be_set_without_the_checkout_layout(tmp_path):
+    package_root = tmp_path / "installed"
+    package_root.mkdir()
+    shutil.copytree(
+        REPO_ROOT / "video_subtitles_service",
+        package_root / "video_subtitles_service",
+        ignore=shutil.ignore_patterns("tests", "__pycache__"),
+    )
+    shutil.copy2(REPO_ROOT / "video_subtitles.py", package_root / "video_subtitles.py")
+    web = tmp_path / "elsewhere"
+    web.mkdir()
+    (web / "index.html").write_text("<html>page</html>", encoding="utf-8")
+    code = (
+        "from fastapi.testclient import TestClient\n"
+        "import video_subtitles_service.main as m\n"
+        "print(TestClient(m.app).get('/').text)\n"
+    )
+    env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "VIDEO_SUBTITLES_WEB_ROOT": str(web)}
+    result = subprocess.run([sys.executable, "-c", code], cwd=package_root, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert "<html>page</html>" in result.stdout

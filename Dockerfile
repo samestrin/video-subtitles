@@ -21,7 +21,7 @@ COPY video_subtitles_service ./video_subtitles_service
 # /app/.venv with the image's own Python.
 ENV UV_PYTHON_DOWNLOADS=never UV_COMPILE_BYTECODE=1
 RUN uv sync --locked --no-dev --no-editable --no-cache --extra service
-ENV PATH="/app/.venv/bin:$PATH"
+ENV PATH="/app/.venv/bin:$PATH" VIDEO_SUBTITLES_WEB_ROOT=/app/web
 
 COPY web/index.html web/THIRD_PARTY.md ./web/
 COPY web/src ./web/src

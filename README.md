@@ -38,6 +38,12 @@ You need [FFmpeg](https://ffmpeg.org/) on your `PATH` and Python 3.9 through 3.1
 Install the `video-subtitles` command with [uv](https://docs.astral.sh/uv/) (tested on Python 3.9 and 3.12; Python 3.13 also installs and works):
 
 ```bash
+uv tool install --python 3.12 git+https://github.com/samestrin/video-subtitles.git@v0.5.0
+```
+
+To follow the main branch instead, leave off the tag:
+
+```bash
 uv tool install --python 3.12 git+https://github.com/samestrin/video-subtitles.git
 uv tool upgrade video-subtitles
 video-subtitles --help
@@ -48,7 +54,7 @@ video-subtitles --help
 Each release publishes the web demo and its subtitle API as one image. It serves the page and the API on port 8000; it does not run the command-line tool.
 
 ```bash
-docker run --rm --publish 8000:8000 ghcr.io/samestrin/video-subtitles:0.4.0
+docker run --rm --publish 8000:8000 ghcr.io/samestrin/video-subtitles:0.5.0
 ```
 
 Then open <http://127.0.0.1:8000>. The tag is the release version with no leading `v`. [Hosting the demo](docs/hosting.md) covers the settings and limits.
@@ -63,7 +69,7 @@ source .venv/bin/activate
 cp .env.example .env   # optional: API keys and server URLs
 ```
 
-`uv sync` installs the package and its locked dependencies into `.venv`. Python 3.11 or 3.12 is recommended. A source checkout reads `.env` from its own folder; variables already set in your shell take priority.
+`uv sync` installs the package and its locked dependencies into `.venv`. Python 3.12 is recommended. A source checkout reads `.env` from its own folder; variables already set in your shell take priority.
 
 ## Quick start
 
@@ -202,7 +208,7 @@ The tool never overwrites subtitles you already have: see [Existing subtitles](d
 
 `--check` has its own codes: `0` when the report has no `error` or `warn` finding, `1` when it has at least one, and `2` for a usage error or a path it cannot read. See [Check your subtitles](docs/check.md).
 
-## AXI mode for agents (unreleased, planned 0.5.0)
+## AXI mode for agents
 
 Pass `--axi` for a short, structured result suitable for an agent. AXI mode also turns on automatically when stdout is not a terminal; a person at a terminal keeps the output above unchanged. Set `VIDEO_SUBTITLES_OUTPUT=human` to keep the original output in pipes and cron, or `VIDEO_SUBTITLES_OUTPUT=axi` to select AXI everywhere.
 
@@ -216,6 +222,10 @@ video-subtitles lecture.srt --check --axi                # TOON check report
 A generation result lists every subtitle or embedded-video file written with its language, cue count, duration and engine, followed by totals for succeeded, skipped, refused and failed videos. Progress is short and goes to stderr, with no per-segment transcript chatter. Errors are structured on stdout with a code, message and next-step hint, and keep the exit codes above. `--check --axi` is TOON of the same version-1 report as `--check --json`.
 
 Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with an explicit `--axi`. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
+
+## Use with agents
+
+An agent skill for this tool is in [skills/video-subtitles/SKILL.md](skills/video-subtitles/SKILL.md). It lists the commands the tool prints when run with no arguments, how to read the `--axi` output and the exit codes. Copy that folder into your agent's skills folder to use it. Running `video-subtitles` with no arguments prints the same commands.
 
 ## How it works
 

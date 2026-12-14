@@ -106,7 +106,7 @@ def required_items() -> dict:
     items = {
         "what --check promises": (
             "calls no speech-to-text or translation model, makes no network request and "
-            "writes nothing"
+            "writes no subtitle or project files"
         ),
         "the read-only options rule": "Only read-only options can be combined with `--check`",
         "the skipped checks": "says `skipped: <why>` instead of failing",

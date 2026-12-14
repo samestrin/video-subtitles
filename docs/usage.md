@@ -2,7 +2,7 @@
 
 Every option of `video_subtitles.py`, with worked examples. The [README](../README.md) has the short version.
 
-`VIDEO_SUBTITLES_OUTPUT=auto|human|axi`, from the shell or `.env`, controls the output mode. `auto` selects AXI when stdout is not a terminal, `human` always keeps the original text output, and `axi` selects AXI even on a terminal. The shell wins over `.env`; explicit `--axi`, `--json` and `--min` flags force AXI. Any other setting is a usage error.
+`VIDEO_SUBTITLES_OUTPUT=auto|human|axi`, from the shell (or `.env` in a source checkout), controls the output mode. `auto` selects AXI when stdout is not a terminal, `human` always keeps the original text output, and `axi` selects AXI even on a terminal. The shell wins over `.env`; explicit `--axi`, `--json` and `--min` flags force AXI. Any other setting is a usage error.
 
 ## CLI usage
 
@@ -12,7 +12,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
                           [--recommend VIDEO] [--sample-clips N]
                           [--sample-seconds S] [--engines NAMES]
                           [--against TRANSLATED] [--axi] [--min] [--json]
-                          [--model MODEL] [--device {auto,cuda,cpu}]
+                          [--full] [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
@@ -52,9 +52,10 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--sample-seconds S` | With `--recommend`: the length of each clip in seconds (10-300) | `60` |
 | `--engines NAMES` | With `--recommend`: the engines to compare, as comma-separated names from the engines file (`--engines-file`, `$VIDEO_SUBTITLES_ENGINES`, the user file, then the built-in defaults); by default every engine in it. An unknown name, or fewer than 2 engines, is a usage error. Each engine transcribes each clip with the spoken language and no hole repair, gap fill or engine fallback; local engines are loaded one at a time. An API engine's request times out after `--api-timeout`; a local engine has no per-clip timeout (faster-whisper cannot be interrupted). An engine that fails or times out on a clip is recorded as failed and the run goes on. | `None` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
-| `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
+| `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal; `VIDEO_SUBTITLES_OUTPUT` overrides that rule. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
 | `--min` | Select AXI generation mode and print only written output paths, one per line. Not valid for `--check` or with `--json`. | `False` |
 | `--json` | Select AXI mode and print the result as JSON instead of TOON. With `--check`, this is the stable version-1 schema in [check-report.md](check-report.md); AXI check JSON uses that same schema. | `False` |
+| `--full` | With `--check` in TOON output: list every finding. TOON lists at most 50 findings per file and prints `shown: 50 of N` with a hint; `--json` always lists all of them. | `False` |
 | `--model` | Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, etc.) | `medium` (local) / `large-v3` (remote) |
 | `--device` | Compute device (`auto`, `cuda`, `cpu`) | `auto` |
 | `--compute-type` | Quantization type (`float16`, `int8`, `float32`, etc.) | Auto-detected with fallback |

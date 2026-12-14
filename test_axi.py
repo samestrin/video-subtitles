@@ -77,14 +77,21 @@ def parse_generation_toon(text):
     if lines[count + 1] != "summary:":
         raise AssertionError(f"missing summary: {text!r}")
     summary = {}
+    next_step = None
     for line in lines[count + 2:]:
         if line == "error:":
+            break
+        if line.startswith("next: "):
+            next_step = toon_value(line[len("next: "):])
             break
         match = re.fullmatch(r"  ([a-z]+): (.*)", line)
         if not match:
             raise AssertionError(f"unexpected TOON summary line: {line!r}")
         summary[match.group(1)] = toon_value(match.group(2))
-    return {"files": files, "summary": summary}
+    result = {"files": files, "summary": summary}
+    if next_step is not None:
+        result["next"] = next_step
+    return result
 
 
 def parse_error_toon(text):
@@ -208,6 +215,7 @@ class TestGenerationOutput(AXICase):
                  "duration": 12.5, "engine": "medium"},
             ],
             "summary": {"videos": 1, "succeeded": 1, "skipped": 0, "refused": 0, "failed": 0},
+            "next": f"video-subtitles {self.temp_dir / 'clip.srt'} --check",
         })
         self.assertFalse(transcribe.call_args.kwargs["show_progress"])
         self.assertNotIn("Hello", err)
@@ -370,7 +378,7 @@ class TestAXIErrorsAndFlags(AXICase):
         self.assertIn("unrecognized arguments: --ax", err)
 
     def test_axi_path_after_separator_keeps_legacy_terminal_output(self):
-        video = self.temp_dir / "--axi"
+        video = self.temp_dir / "--axi.mp4"
         video.write_bytes(b"video")
         subtitle = self.temp_dir / "--axi.srt"
         subtitle.write_text("hand edited", encoding="utf-8")
@@ -379,7 +387,7 @@ class TestAXIErrorsAndFlags(AXICase):
         os.chdir(self.temp_dir)
         with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
                 mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")):
-            code, out, err = run_cli(["--", "--axi"], terminal=True)
+            code, out, err = run_cli(["--", "--axi.mp4"], terminal=True)
         self.assertEqual(code, 3, out + err)
         self.assertEqual(
             out,
@@ -559,7 +567,13 @@ class TestCheckAXI(AXICase):
         self.assertEqual(data["summary"], {"error": 1, "warn": 0, "info": 0})
         decoded = parse_check_toon(toon_out)
         self.assertEqual(set(decoded), set(data))
-        self.assertEqual(decoded, data)
+        for decoded_file, file in zip(decoded["files"], data["files"]):
+            self.assertEqual(
+                {k: v for k, v in decoded_file.items() if k != "suggestions"},
+                {k: v for k, v in file.items() if k != "suggestions"},
+            )
+            self.assertEqual(set(decoded_file["suggestions"]), {f["check"] for f in file["findings"]})
+        self.assertEqual({k: v for k, v in decoded.items() if k != "files"}, {k: v for k, v in data.items() if k != "files"})
 
     def test_check_toon_parser_rejects_unrecognized_lines(self):
         fixture = Path(video_subtitles.__file__).resolve().parent / "fixtures" / "check" / "good.srt"

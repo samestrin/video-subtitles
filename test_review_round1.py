@@ -191,11 +191,28 @@ class TestCliRegressions(ReviewCase):
         version.assert_called_with("video-subtitles")
 
     def test_no_arguments_is_a_read_only_home_view(self):
-        code, out, err = run_cli([], terminal=False)
+        with mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=False):
+            code, out, err = run_cli([], terminal=False)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("bin:", out)
         self.assertIn("description:", out)
         self.assertIn("next_commands", out)
+
+    def test_home_view_honors_human_mode(self):
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "human"}):
+            code, out, err = run_cli([], terminal=False)
+        self.assertEqual((code, err), (0, ""))
+        self.assertNotIn("next_commands", out)
+        self.assertIn("Next:\n", out)
+        self.assertIn("--check", out)
+
+    def test_home_view_bin_is_absolute_and_commands_are_runnable_as_printed(self):
+        with mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=False):
+            code, out, err = run_cli([], terminal=False)
+        bin_line = next(line for line in out.splitlines() if line.startswith("bin: "))
+        bin_path = bin_line[len("bin: "):]
+        self.assertTrue(bin_path.startswith(("/", "~")), bin_path)
+        self.assertNotIn("sys.argv", out)
 
     def test_nonempty_invocation_without_input_is_a_usage_error(self):
         for argv in (["--check"], ["--overwrite"], ["--embed"]):
@@ -252,22 +269,21 @@ class TestCliRegressions(ReviewCase):
             f"python video_subtitles.py {self.video} --beam-size 1 --overwrite",
         )
 
-    def test_check_offline_sets_huggingface_offline_mode(self):
+    def test_check_does_not_toggle_huggingface_offline_mode(self):
         subtitle = self.root / "clip.srt"
         subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
-        old = os.environ.get("HF_HUB_OFFLINE")
-        self.addCleanup(lambda: os.environ.__setitem__("HF_HUB_OFFLINE", old) if old is not None else os.environ.pop("HF_HUB_OFFLINE", None))
-        os.environ.pop("HF_HUB_OFFLINE", None)
         observed = []
         original = video_subtitles.run_check
-        def offline_check(*args, **kwargs):
+        def watching_check(*args, **kwargs):
             observed.append(os.environ.get("HF_HUB_OFFLINE"))
             return original(*args, **kwargs)
-        with mock.patch.object(video_subtitles, "run_check", side_effect=offline_check):
-            code, out, err = run_cli([str(subtitle), "--check", "--axi"], terminal=True)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HF_HUB_OFFLINE", None)
+            with mock.patch.object(video_subtitles, "run_check", side_effect=watching_check):
+                code, out, err = run_cli([str(subtitle), "--check", "--axi"], terminal=True)
+            self.assertNotIn("HF_HUB_OFFLINE", os.environ)
         self.assertEqual(code, 0, out + err)
-        self.assertIn("1", observed)
-        self.assertNotIn("HF_HUB_OFFLINE", os.environ)
+        self.assertEqual(observed, [None])
 
     def test_unreadable_directory_reports_permission_error(self):
         with mock.patch.object(video_subtitles, "discover_video_files", side_effect=PermissionError("Permission denied")):
