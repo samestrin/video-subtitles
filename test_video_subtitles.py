@@ -3732,13 +3732,13 @@ class TestFromSubs(unittest.TestCase):
             tags["title"] = title
         return {"index": index, "codec_name": codec, "tags": tags}
 
-    def fake_ffmpeg(self, texts=SWEDISH_LINES, returncode=0, timeout=False):
-        """A stand-in for subprocess.run that writes texts as SRT to the output path (the last argument)."""
+    def fake_ffmpeg(self, texts=SWEDISH_LINES, returncode=0, timeout=False, content=None):
+        """A stand-in for subprocess.run that writes texts (or content) as SRT to the output path (the last argument)."""
         calls = []
 
         def run(cmd, **kwargs):
             calls.append((cmd, kwargs))
-            Path(cmd[-1]).write_text(source_srt(texts), encoding="utf-8")
+            Path(cmd[-1]).write_text(source_srt(texts) if content is None else content, encoding="utf-8")
             if timeout:
                 raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
             return subprocess.CompletedProcess(cmd, returncode, "", "Invalid data" if returncode else "")
@@ -3865,6 +3865,67 @@ class TestFromSubs(unittest.TestCase):
         self.assertEqual(code, 0, logs)
         self.assertIn('the "sv" subtitle track #1 has codec eia_608, which is not a text subtitle codec', logs)
         self.assertEqual(len(calls), 1)
+
+    def test_track_with_no_stream_index_is_not_extracted(self):
+        no_index = self.track(2, "swe")
+        del no_index["index"]
+        self.tracks = [no_index, self.track(3, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertIn('the "sv" subtitle track #1 has no stream index; not used as a source.', logs)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(["-map", "0:3"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+
+    def test_target_language_track_is_never_a_source(self):
+        self.tracks = [self.track(2, "eng")]
+        for from_subs in ("auto", "en"):
+            with self.subTest(from_subs=from_subs):
+                run, calls = self.fake_ffmpeg(["Hello", "Where are you going?"])
+                code, logs = self.run_with_tracks(run, from_subs=from_subs)
+                self.assertEqual(code, 1)
+                self.assertIn(f"no usable subtitles for {self.video}: looked for ko in {self.temp_dir}", logs)
+                self.assertEqual(calls, [])
+                self.mocks.llm.assert_not_called()
+                self.assertFalse((self.temp_dir / "ep.en.srt").exists())
+
+    def test_target_language_track_is_skipped_for_the_next_track(self):
+        self.tracks = [self.track(2, "eng"), self.track(3, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(["-map", "0:3"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+
+    def test_unreadable_extracted_track_warns_and_tries_the_next_candidate(self):
+        self.tracks = [self.track(2, "kor"), self.track(3, "swe")]
+        bad = self.fake_ffmpeg(content="1\n00:00:01,000 --> bad \nHej\n")[0]
+        ok = self.fake_ffmpeg()[0]
+        runs = iter([bad, ok])
+        code, logs = self.run_with_tracks(lambda cmd, **kwargs: next(runs)(cmd, **kwargs))
+        self.assertEqual(code, 0, logs)
+        self.assertIn("WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (", logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_os_error_reading_the_extracted_track_warns_and_tries_the_next_candidate(self):
+        self.tracks = [self.track(2, "kor"), self.track(3, "swe")]
+        real_read = video_subtitles.read_source_subtitles
+        reads = iter([OSError("disk gone"), None])
+
+        def read(path):
+            error = next(reads)
+            if error:
+                raise error
+            return real_read(path)
+        with mock.patch.object(video_subtitles, "read_source_subtitles", side_effect=read):
+            code, logs = self.run_with_tracks(self.fake_ffmpeg()[0])
+        self.assertEqual(code, 0, logs)
+        self.assertIn("Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (", logs)
+        self.assertIn("disk gone", logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
 
     def test_failed_extraction_warns_tries_the_next_candidate_and_removes_the_temp_file(self):
         self.tracks = [self.track(2, "kor"), self.track(3, "swe")]
