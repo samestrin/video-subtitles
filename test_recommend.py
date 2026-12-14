@@ -1196,5 +1196,201 @@ class TestEngineRuntimeLoadRelease(unittest.TestCase):
         runtime.release("small")  # releasing twice is harmless
 
 
+class TestRecommendReport(RecommendCase):
+    """The report: a table in a terminal, TOON off one, JSON with --json; no file written."""
+
+    def run_output(self, argv, output="human"):
+        env = {video_subtitles.OUTPUT_ENV: output} if output else {}
+        with mock.patch.dict("os.environ", env):
+            return run_main(["--recommend", str(self.video)] + argv)
+
+    def run_json(self, argv=()):
+        code, out, err = self.run_output(["--json"] + list(argv), output=None)
+        return code, json.loads(out), err
+
+    def table_rows(self, out):
+        lines = out.splitlines()
+        header = next(i for i, line in enumerate(lines) if line.startswith("rank"))
+        rows = []
+        for line in lines[header + 1:]:
+            if not line.strip():
+                break
+            rows.append(line.split())
+        return lines[header], rows
+
+    def test_the_table_has_one_row_per_engine_in_rank_order(self):
+        code, report, _ = self.run_json()
+        self.assertEqual(code, 0)
+        code, out, err = self.run_output([])
+        self.assertEqual(code, 0, err)
+        header, rows = self.table_rows(out)
+        for column in ("rank", "engine", "model", "checks", "agreement WER", "reference WER",
+                       "time per clip", "LLM reason"):
+            self.assertIn(column, header)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual([row[0] for row in rows], ["1", "2", "3"])
+        self.assertEqual([row[1] for row in rows], [e["name"] for e in report["engines"]])
+        models = {"small": "small", "large": "large-v3", "remote": "parakeet"}
+        for row in rows:
+            self.assertEqual(row[2], models[row[1]])
+            self.assertEqual(row[3], "passes")
+            self.assertRegex(row[4], r"^\d\.\d{3}$")
+            self.assertEqual(row[5], "-")  # no reference
+            self.assertEqual(row[-1], "-")  # no LLM reason
+
+    def test_the_table_is_followed_by_the_clips_language_reference_and_copy_line(self):
+        self.spoken_language.return_value = ("it", "--language")
+        code, out, err = self.run_output(["--language", "it"])
+        self.assertEqual(code, 0, err)
+        lines = out.splitlines()
+        self.assertEqual(sum(line.startswith("clip ") for line in lines), 3)
+        self.assertRegex(out, r"clip 1: \d\d:\d\d:\d\d\.\d{3}-\d\d:\d\d:\d\d\.\d{3}")
+        self.assertIn("spoken language: it (from --language)", out)
+        self.assertIn("reference: none; ranked by agreement between the engines", out)
+        self.assertRegex(lines[-1], r"^it: \[\w+, \w+, \w+\]$")
+
+    def test_the_copy_line_has_only_passing_engines_in_rank_order(self):
+        self.failing["large-v3"] = RuntimeError("boom")
+        code, out, err = self.run_output([])
+        self.assertEqual(code, 0, err)
+        _, rows = self.table_rows(out)
+        self.assertEqual(rows[-1][1:4], ["large", "large-v3", "fails"])
+        passing = [row[1] for row in rows if row[3] == "passes"]
+        self.assertEqual(passing, [name for name in ("small", "remote") if name in passing])
+        self.assertEqual(out.splitlines()[-1], f"fr: [{', '.join(passing)}]")
+        self.assertNotIn("large", out.splitlines()[-1])
+
+    def test_an_unknown_language_gives_a_default_copy_line(self):
+        self.spoken_language.return_value = (None, "unknown")
+        code, out, err = self.run_output([])
+        self.assertEqual(code, 0, err)
+        self.assertIn("spoken language: unknown", out)
+        self.assertRegex(out.splitlines()[-1], r"^default: \[\w+, \w+, \w+\]$")
+        code, report, _ = self.run_json()
+        self.assertIsNone(report["language"])
+        self.assertEqual(report["language_source"], "unknown")
+        self.assertTrue(report["copy_line"].startswith("default: ["))
+
+    def test_json_parses_and_has_the_documented_keys(self):
+        code, report, err = self.run_json()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(list(report), list(video_subtitles.RECOMMEND_JSON_KEYS))
+        for engine in report["engines"]:
+            self.assertEqual(list(engine), list(video_subtitles.RECOMMEND_JSON_KEYS["engines"]))
+        self.assertEqual(report["version"], video_subtitles.RECOMMEND_JSON_VERSION)
+        self.assertEqual(report["video"], str(self.video))
+        self.assertEqual((report["language"], report["language_source"]), ("fr", "audio track"))
+        self.assertIs(report["reference"], False)
+        self.assertEqual(len(report["clips"]), 3)
+        for clip in report["clips"]:
+            self.assertEqual(list(clip), ["start", "end"])
+            self.assertLess(clip["start"], clip["end"])
+        self.assertEqual([e["rank"] for e in report["engines"]], [1, 2, 3])
+        first = report["engines"][0]
+        self.assertIs(first["passed"], True)
+        self.assertEqual(first["checks"], "passes")
+        self.assertIsInstance(first["agreement_wer"], float)
+        self.assertIsNone(first["reference_wer"])
+        self.assertIsInstance(first["seconds_per_clip"], float)
+        self.assertIsNone(first["reason"])
+        names = ", ".join(e["name"] for e in report["engines"])
+        self.assertEqual(report["copy_line"], f"fr: [{names}]")
+
+    def test_the_documented_keys_are_one_constant(self):
+        self.assertEqual(list(video_subtitles.RECOMMEND_JSON_KEYS), [
+            "version", "video", "language", "language_source", "clips", "reference", "engines", "copy_line",
+        ])
+        self.assertEqual(list(video_subtitles.RECOMMEND_JSON_KEYS["engines"]), [
+            "rank", "name", "model", "passed", "checks", "agreement_wer", "reference_wer",
+            "seconds_per_clip", "reason",
+        ])
+
+    def test_json_stdout_holds_only_the_object_and_logs_go_to_stderr(self):
+        with self.assertLogs("video_subtitles", level="INFO") as logs:
+            code, out, err = self.run_output(["--json", "--verbose"], output=None)
+        self.assertEqual(code, 0, err)
+        json.loads(out)  # the whole of stdout is one object, though the run logged
+        self.assertIn("recommend: #1", "\n".join(logs.output))
+        self.assertNotIn("recommend:", out)
+
+    def test_off_a_terminal_it_prints_toon_of_the_same_object(self):
+        code, report, _ = self.run_json()
+        with mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=False):
+            code, out, err = self.run_output([], output=None)
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("rank  engine", out)
+        self.assertEqual(out.strip(), video_subtitles.encode_toon(report))
+
+    def test_output_human_keeps_the_table_off_a_terminal(self):
+        with mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=False):
+            code, out, _ = self.run_output([], output="human")
+        self.assertEqual(code, 0)
+        self.assertIn("rank", out.splitlines()[0])
+
+    def test_the_llm_reason_is_in_its_column(self):
+        def fake_request(system_prompt, payload, **options):
+            labels = sorted(payload["clips"][0]["texts"])
+            return {"ranking": labels, "reasons": {label: f"reads well {label}" for label in labels}}
+
+        with mock.patch.object(video_subtitles, "request_llm_json", side_effect=fake_request):
+            code, out, err = self.run_output(["--llm-url", "http://chat:4000", "--llm-model", "judge"])
+            self.assertEqual(code, 0, err)
+            code, report, _ = self.run_json(["--llm-url", "http://chat:4000", "--llm-model", "judge"])
+        _, rows = self.table_rows(out)
+        for row in rows:
+            self.assertEqual(row[-3:-1], ["reads", "well"])
+        self.assertTrue(all(e["reason"].startswith("reads well") for e in report["engines"]))
+
+    def test_no_file_is_written(self):
+        before = sorted(p for p in self.root.rglob("*"))
+        cwd = Path(tempfile.mkdtemp(dir=self.root))
+        old = os.getcwd()
+        os.chdir(cwd)
+        self.addCleanup(os.chdir, old)
+        for output, argv in (("human", []), (None, []), (None, ["--json"])):
+            with self.subTest(output=output, argv=argv), \
+                    mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=output == "human"):
+                code, _, err = self.run_output(argv, output=output)
+                self.assertEqual(code, 0, err)
+                self.assertEqual(sorted(p for p in self.root.rglob("*") if p != cwd), before)
+                self.assertEqual(list(cwd.iterdir()), [])
+                self.assertEqual(self.temp_files(), [])
+
+    def test_exit_1_when_no_engine_passes(self):
+        for label in ("small", "large-v3", "api:parakeet"):
+            self.failing[label] = RuntimeError("boom")
+        with self.assertLogs("video_subtitles", level="ERROR") as logs:
+            code, out, err = self.run_output([])
+        self.assertEqual(code, 1)
+        self.assertIn(f"no engine passed the checks on {self.video}", "\n".join(logs.output))
+        _, rows = self.table_rows(out)
+        self.assertEqual(len(rows), 3)
+        self.assertFalse(any(line.startswith(("fr:", "default:")) for line in out.splitlines()))
+        code, report, _ = self.run_json()
+        self.assertEqual(code, 1)
+        self.assertIsNone(report["copy_line"])
+        self.assertFalse(any(e["passed"] for e in report["engines"]))
+
+    def test_a_reference_ranking_shows_the_reference_wer_and_says_so(self):
+        config = video_subtitles.parse_engines_config({"engines": ENGINES}, "test")
+        scores = ranked(engine_score("large", 0.2, reference_wer=0.1), engine_score("small", 0.1, reference_wer=0.3))
+        report = video_subtitles.recommend_report(
+            self.video, "fr", "audio track", [SampleClip(pieces=[(60.0, 120.0)])], True, scores, config
+        )
+        self.assertIs(report["reference"], True)
+        self.assertEqual([e["reference_wer"] for e in report["engines"]], [0.1, 0.3])
+        lines = video_subtitles.recommend_report_lines(report)
+        self.assertIn("reference: spoken-language subtitles; ranked by WER against them", lines)
+        self.assertIn("clip 1: 00:01:00.000-00:02:00.000", lines)
+        self.assertEqual(lines[-1], "fr: [large, small]")
+
+    def test_exit_0_when_one_engine_passes(self):
+        for label in ("small", "large-v3"):
+            self.failing[label] = RuntimeError("boom")
+        code, out, err = self.run_output([])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.splitlines()[-1], "fr: [remote]")
+
+
 if __name__ == "__main__":
     unittest.main()

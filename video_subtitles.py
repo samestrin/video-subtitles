@@ -5864,6 +5864,119 @@ def llm_tie_break(
     )
 
 
+RECOMMEND_JSON_VERSION = 1
+# The keys of the --recommend report (--json, and TOON in AXI mode), in order; "engines" maps to the
+# keys of each engine. docs/engines.md documents them and test_docs_recommend.py compares the two.
+RECOMMEND_JSON_KEYS: Dict[str, Optional[Tuple[str, ...]]] = {
+    "version": None,
+    "video": None,
+    "language": None,
+    "language_source": None,
+    "clips": None,
+    "reference": None,
+    "engines": (
+        "rank", "name", "model", "passed", "checks", "agreement_wer", "reference_wer", "seconds_per_clip",
+        "reason",
+    ),
+    "copy_line": None,
+}
+NO_ENGINE_PASSED_MESSAGE = "no engine passed the checks on {video}"
+
+
+def _round(value: Optional[float], digits: int) -> Optional[float]:
+    return None if value is None else round(value, digits)
+
+
+def recommend_report(
+    video: Path,
+    language: Optional[str],
+    language_source: str,
+    clips: Sequence[SampleClip],
+    use_reference: bool,
+    scores: Sequence[EngineScore],
+    config: EnginesConfig,
+) -> Dict[str, Any]:
+    """
+    The --recommend report as one JSON-compatible object with the keys of RECOMMEND_JSON_KEYS. The
+    copy line is the engines.yaml line '<lang>: [<1st>, <2nd>, ...]' of the passing engines in rank
+    order ('default:' for an unknown language), or None when no engine passes.
+    """
+    engines = [
+        {
+            "rank": s.rank,
+            "name": s.engine,
+            "model": LoadedEngine(spec=config.engines[s.engine]).model_size,
+            "passed": s.passed,
+            "checks": s.checks,
+            "agreement_wer": _round(s.agreement_wer, 3),
+            "reference_wer": _round(s.reference_wer, 3),
+            "seconds_per_clip": round(s.seconds_per_clip, 2),
+            "reason": s.reason,
+        }
+        for s in scores
+    ]
+    passing = [s.engine for s in scores if s.passed]
+    copy_line = f"{language or 'default'}: [{', '.join(passing)}]" if passing else None
+    return {
+        "version": RECOMMEND_JSON_VERSION,
+        "video": str(video),
+        "language": language,
+        "language_source": language_source,
+        "clips": [{"start": round(clip.start, 3), "end": round(clip.end, 3)} for clip in clips],
+        "reference": use_reference,
+        "engines": engines,
+        "copy_line": copy_line,
+    }
+
+
+def recommend_report_lines(report: Dict[str, Any]) -> List[str]:
+    """
+    The terminal report: the table (rank, engine, model, checks, agreement WER, reference WER, time
+    per clip, LLM reason), the clips, the spoken language, the reference and, last, the copy line.
+    """
+    def dash(value: Any, form: str = "{}") -> str:
+        return "-" if value is None else form.format(value)
+
+    header = ["rank", "engine", "model", "checks", "agreement WER", "reference WER", "time per clip", "LLM reason"]
+    rows = [
+        [
+            str(e["rank"]), e["name"], e["model"], e["checks"], dash(e["agreement_wer"], "{:.3f}"),
+            dash(e["reference_wer"], "{:.3f}"), f"{e['seconds_per_clip']:.1f} s", dash(e["reason"]),
+        ]
+        for e in report["engines"]
+    ]
+    widths = [max(len(row[i]) for row in [header] + rows) for i in range(len(header) - 1)]
+    lines = [
+        "  ".join([cell.ljust(width) for cell, width in zip(row, widths)] + [row[-1]]).rstrip()
+        for row in [header] + rows
+    ]
+    lines.append("")
+    for number, clip in enumerate(report["clips"], 1):
+        lines.append(f"clip {number}: {format_timestamp(clip['start'], '.')}-{format_timestamp(clip['end'], '.')}")
+    if report["language"]:
+        lines.append(f"spoken language: {report['language']} (from {report['language_source']})")
+    else:
+        lines.append("spoken language: unknown")
+    if report["reference"]:
+        lines.append("reference: spoken-language subtitles; ranked by WER against them")
+    else:
+        lines.append("reference: none; ranked by agreement between the engines")
+    if report["copy_line"]:
+        lines.extend(["", "engines.yaml line to copy:", report["copy_line"]])
+    return lines
+
+
+def print_recommend_report(report: Dict[str, Any], args: argparse.Namespace) -> None:
+    """Prints the report as --check does: JSON with --json, TOON in AXI mode, else the table."""
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    elif args.axi:
+        print(encode_toon(report))
+    else:
+        for line in recommend_report_lines(report):
+            print(line)
+
+
 def recommend_usage_error(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> Optional[str]:
@@ -5898,8 +6011,9 @@ def run_recommend(
     """
     --recommend VIDEO: picks --sample-clips clips of --sample-seconds of speech from one video,
     resolves its spoken language and transcribes every clip with every engine of the engines config
-    (or --engines). Exit EXIT_USAGE (2) on usage errors, 1 when there is no speech or the audio
-    cannot be read.
+    (or --engines), scores and ranks the engines and prints the report (print_recommend_report).
+    Writes no file. Exit 0 when at least one engine passes, EXIT_USAGE (2) on usage errors, 1 when no
+    engine passes, there is no speech or the audio cannot be read.
     """
     error = recommend_usage_error(parser, args, argv)
     if error:
@@ -5948,12 +6062,17 @@ def run_recommend(
             else:
                 logger.info("recommend: no --llm-url and --llm-model; skipping the LLM tie-break")
             log_engine_scores(scores, use_reference)
+            report = recommend_report(video, language, source, sample.clips, use_reference, scores, config)
     except NoSpeechError as e:
         return _recommend_error("no_speech", str(e), "Pick a video with speech in its main audio track.", args)
     except (RuntimeError, OSError, ValueError) as e:
         return _recommend_error(
             "audio_unreadable", str(e), "Check that the video has an audio track and FFmpeg is on PATH.", args
         )
+    print_recommend_report(report, args)
+    if report["copy_line"] is None:
+        logger.error(NO_ENGINE_PASSED_MESSAGE.format(video=video))
+        return 1
     return 0
 
 
