@@ -751,7 +751,7 @@ def _transcribe_clip(
         clip = Path(tmp) / "clip.wav"
         subprocess.run(
             ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{start:.3f}", "-t", f"{length:.3f}",
-             "-i", str(wav_path), str(clip)],
+             "-i", str(wav_path.resolve()), str(clip)],
             check=True, capture_output=True,
         )
         if api_url:
@@ -4488,7 +4488,7 @@ def probe_media_duration(path: Path, timeout: float = FFPROBE_TIMEOUT) -> Option
     try:
         proc = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path.resolve())],
             capture_output=True, text=True, timeout=timeout,
         )
     except (subprocess.TimeoutExpired, OSError):

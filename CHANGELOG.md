@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Review fixes: reused source subtitles remain in memory without `--overwrite`; completed work is refused before engine setup; embed output rows name only files actually written; AXI stderr suppresses dependency INFO logs; checks force Hugging Face offline mode; paths-only no-ops are explicit; suggestions use the console-script name and omit `--axi`; unknown flags suggest close matches; unreadable inputs and output-name collisions are usage errors; dependency and OS error details are sanitized; overridden engine files warn; `--version`/`-V` and the no-argument home view are available; empty TOON arrays are verified with the official TOON 4.4 decoder.
 - Install metadata restricts Python to `>=3.9,<3.14`; installation documents Python 3.12 and `uv tool upgrade`; the service package is named `video_subtitles_service`; release publishing anonymously verifies the public GHCR manifest.
 
+- The media-length probes (`probe_media_duration`, the service's `probe_duration`) and the voice-clip cut pass ffprobe/ffmpeg the resolved absolute path, so an input named like an option (`-i evil.wav`) is never read as one; a new audit test checks every ffmpeg/ffprobe call with hostile names and walks the service routes for command, path or URL fields.
 - AXI mode follows the parsed `--axi` option: abbreviated flags are usage errors, and a path named `--axi` after `--` keeps legacy terminal output (review follow-up).
 
 ### Changed
