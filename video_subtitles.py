@@ -3307,10 +3307,14 @@ def find_source_sidecars(video_path: Path, folders: Sequence[Path]) -> Dict[str,
                 logger.info(f"'{name}': tag '{tag}' is not a known language; not used as a source.")
             else:
                 tags[tag] = language
+        # Extensions match in any case ('ep.sv.SRT'); the real name on disk is kept
+        by_lower = {name.lower(): name for name in reversed(names)}
         for fmt in ("srt", "vtt"):
             for tag, language in tags.items():
-                path = planned_subtitle_paths(video_path, fmt, folder, tag)[fmt]
-                if path.name in names and path not in found.get(language, []):
+                planned = planned_subtitle_paths(video_path, fmt, folder, tag)[fmt]
+                real = by_lower.get(planned.name.lower())
+                path = folder / real if real else None
+                if path is not None and path not in found.get(language, []):
                     found.setdefault(language, []).append(path)
     return found
 
@@ -6963,13 +6967,16 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         else:
             candidates += [lang for lang in from_subs_languages if lang not in candidates and lang != target_lang]
         for lang in candidates:
-            if lang in found:
-                path = found[lang][0]
+            for path in found.get(lang, []):
+                cues = read_source_subtitles(path)
+                if not any(cue.lines for cue in cues):
+                    logger.info(f"'{path.name}' has no subtitle text; not used as a source.")
+                    continue
                 warning = from_subs_warning(spoken, lang, path)
                 if warning:
                     logger.warning(warning)
                 logger.info(f"Translating from existing subtitles '{path}' (no transcription).")
-                return lang, read_source_subtitles(path)
+                return lang, cues
         raise RuntimeError(no_usable_subtitles_message(video_path, candidates, folders))
 
     def translate_video(video_path: Path, missing_formats: Sequence[str]) -> None:
