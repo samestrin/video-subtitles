@@ -202,27 +202,43 @@ def test_limits_probe_duration_hostile_name(fake_ff, name):
     assert_safe(fake_ff, name)
 
 
-@pytest.mark.parametrize("name", HOSTILE_NAMES)
-def test_upload_with_hostile_name_and_fields_never_reaches_a_command(fake_ff, monkeypatch, tmp_path, name):
-    """The client's filename, language and translate_to are request data; none of
-    them may appear in any ffmpeg or ffprobe argv (the upload is saved as `upload.wav`)."""
+def post_upload(monkeypatch, tmp_path, name, fields):
     jobs = tmp_path / "jobs"
     jobs.mkdir()
     monkeypatch.setenv(main.TMPDIR_ENV, str(jobs))
     monkeypatch.setattr(main, "run_job", lambda job: {"duration": round(job.duration, 3)})
     with TestClient(main.app, raise_server_exceptions=False) as client:
-        r = client.post(
+        return client.post(
             "/v1/subtitles",
             files={"audio": (name, b"RIFF not really audio", "audio/wav")},
-            data={"language": "-f lavfi;touch x", "translate_to": "$(touch x)"},
+            data=fields,
             headers=VISITOR,
         )
+
+
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_upload_with_hostile_name_never_reaches_a_command(fake_ff, monkeypatch, tmp_path, name):
+    """The client's filename is request data; it may not appear in any ffmpeg or
+    ffprobe argv (the upload is saved as `upload.wav`)."""
+    r = post_upload(monkeypatch, tmp_path, name, {"language": "en", "translate_to": "es"})
     assert r.status_code == 200, r.text
     calls = fake_ff.calls()
     assert {c[0] for c in calls} == {"ffprobe", "ffmpeg"}
     for call in calls:
         for arg in call:
-            assert "evil" not in arg and "touch" not in arg and "lavfi" not in arg, call
+            assert "evil" not in arg and "touch" not in arg, call
+    assert fake_ff.side_effects() == []
+
+
+@pytest.mark.parametrize("field,value", [("language", "-f lavfi;touch x"), ("translate_to", "$(touch x)")])
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_upload_with_hostile_fields_is_refused_before_any_command(fake_ff, monkeypatch, tmp_path, name, field, value):
+    """`language` and `translate_to` are checked against the known codes at intake, so
+    a hostile value is refused before ffprobe or ffmpeg runs at all."""
+    r = post_upload(monkeypatch, tmp_path, name, {field: value})
+    assert r.status_code == 400, r.text
+    assert r.json()["error"] == "unsupported_language"
+    assert fake_ff.calls() == []
     assert fake_ff.side_effects() == []
 
 
