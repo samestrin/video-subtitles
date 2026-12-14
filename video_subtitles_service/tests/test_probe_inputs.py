@@ -157,7 +157,7 @@ def test_known_good_upload_is_200(client, scratch, good, suffix):
 
 
 @needs_ffmpeg
-@pytest.mark.parametrize("filename", [b"my clip (1).wav", b"C:\\Users\\me\\Music\\clip.wav", b"dir/clip.wav",
+@pytest.mark.parametrize("filename", [b"my clip (1).wav", b"my..clip.wav", b"C:\\Users\\me\\Music\\clip.wav", b"dir/clip.wav",
                                       "caf\u00e9 \u00e9t\u00e9.wav".encode()])
 def test_ordinary_file_names_are_accepted(client, scratch, good, filename):
     r = upload(client, good[".wav"], filename=filename)
@@ -276,11 +276,15 @@ def test_file_name_with_nul_or_control_bytes_is_400(client, scratch, filename):
     assert_refused(r, scratch, 400, "bad_request", "bad_filename")
 
 
-@pytest.mark.parametrize("filename", [b"a" * 252 + b".wav", b"a" * 5000 + b".wav",
-                                      "\u00e9".encode() * 130 + b".wav"])
-def test_very_long_file_name_is_400(client, scratch, filename):
+@pytest.mark.parametrize("filename,wording", [
+    (b"a" * 252 + b".wav", "bad_filename"),
+    ("\u00e9".encode() * 130 + b".wav", "bad_filename"),
+    # The multipart parser's header limit refuses this one before the name is read.
+    (b"a" * 5000 + b".wav", "bad_request"),
+], ids=["256-bytes", "264-bytes-utf8", "5004-bytes"])
+def test_very_long_file_name_is_400(client, scratch, filename, wording):
     r = upload(client, silent_wav_bytes(), filename=filename)
-    assert_refused(r, scratch, 400, "bad_request", "bad_filename")
+    assert_refused(r, scratch, 400, "bad_request", wording)
 
 
 # ----------------------------------------------------------------------
@@ -329,3 +333,15 @@ def test_10_kb_field_is_400(client, scratch, field):
     r = upload(client, silent_wav_bytes(), **{field: TEN_KB})
     assert_refused(r, scratch, 400, "bad_request", "bad_request")
     assert client.stt.requests == []
+
+
+def test_missing_file_is_left_to_ffprobe(tmp_path):
+    assert wav_claims_more_than_it_holds(tmp_path / "gone.wav") is False
+
+
+def test_wav_with_endless_empty_chunks_is_refused_without_walking_them_all(tmp_path):
+    """No real WAV has dozens of chunks before its data; the walk stops and refuses it."""
+    path = tmp_path / "chunks.wav"
+    body = b"WAVE" + b"junk\0\0\0\0" * 200_000 + b"data" + struct.pack("<I", 2) + b"\x80\x80"
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    assert wav_claims_more_than_it_holds(path) is True

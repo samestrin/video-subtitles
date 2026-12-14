@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Install metadata restricts Python to `>=3.9,<3.14`; installation documents Python 3.12 and `uv tool upgrade`; the service package is named `video_subtitles_service`; release publishing anonymously verifies the public GHCR manifest.
 
 - AXI mode follows the parsed `--axi` option: abbreviated flags are usage errors, and a path named `--axi` after `--` keeps legacy terminal output (review follow-up).
+- `POST /v1/subtitles` refuses more hostile input with a plain 4xx (found by the odd-input probe, epic 05). An unknown `language` is now `400 unsupported_language`, like `translate_to` already was; before, any text was passed on to speech-to-text. Both language fields are now checked before the audio is read. An upload with more than 16 multipart parts, or an audio file name with `..`, a control character (NUL included) or over 255 bytes, is `400 bad_request`. A WAV whose header claims more audio than the file holds (truncated, or a size that lies) is `422 audio_unreadable`.
 
 ### Changed
 

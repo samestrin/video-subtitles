@@ -475,7 +475,8 @@ def test_upload_filename_never_used_as_a_path(client, job_root, monkeypatch):
 
     monkeypatch.setattr(main, "prepare_wav", lambda stack, job_dir, path: path)
     monkeypatch.setattr(main, "run_job", spy)
-    r = client.post("/v1/subtitles", files={"audio": ("../../evil name.$$$", b"abc")}, headers=VISITOR)
+    # A `..` name is refused at the intake (test_probe_inputs.py); a plain directory path is not.
+    r = client.post("/v1/subtitles", files={"audio": ("evil dir/evil name.$$$", b"abc")}, headers=VISITOR)
     assert r.status_code == 200, r.text
     assert seen["path"].name == "upload"
     assert seen["path"].parent.parent == job_root
