@@ -3383,7 +3383,7 @@ class TestFromSubs(unittest.TestCase):
         path.write_text(content if content is not None else source_srt(texts or SWEDISH_LINES), encoding="utf-8")
         return path
 
-    def run_main(self, extra=(), audio_tag="kor", target="en", from_subs="auto", input_path=None):
+    def run_main(self, extra=(), audio_tag="kor", target="en", from_subs="auto", input_path=None, load=None):
         streams = [{"index": 1, "tags": {"language": audio_tag}}] if audio_tag else []
         argv = [str(input_path or self.video)]
         if from_subs is not None:
@@ -3396,7 +3396,10 @@ class TestFromSubs(unittest.TestCase):
                 mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[]), \
                 mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
                 mock.patch.object(video_subtitles, "check_remote_api_health", return_value=True) as health, \
-                mock.patch.object(video_subtitles, "load_whisper_model", return_value=(None, "cpu", "int8")) as load, \
+                mock.patch.object(
+                    video_subtitles, "load_whisper_model", side_effect=load,
+                    return_value=(object(), "cpu", "int8"),
+                ) as load, \
                 mock.patch.object(video_subtitles, "transcribe_video_file") as transcribe, \
                 mock.patch.object(video_subtitles, "request_llm_json", side_effect=echo_reply()) as llm, \
                 self.assertLogs(video_subtitles.logger, level="INFO") as logs:
@@ -3406,7 +3409,7 @@ class TestFromSubs(unittest.TestCase):
 
     def translated_sources(self):
         """The source texts the fake LLM was asked to translate, in call order."""
-        return [c["text"] for call in self.mocks.llm.call_args_list for c in call.args[1]["cues"]]
+        return [c["text"] for call in self.mocks.llm.call_args_list for c in call.kwargs["payload"]["cues"]]
 
     def test_spoken_language_file_is_used_first_with_no_warning(self):
         ko = self.write("ep.ko.srt", KOREAN_LINES)
@@ -3442,6 +3445,61 @@ class TestFromSubs(unittest.TestCase):
         )
         self.mocks.health.assert_not_called()
         self.mocks.transcribe.assert_not_called()
+
+    def run_with_probe(self, extra=(), detect=None, input_path=None, load=None):
+        """No audio tag: the 30 s probe decides, with audio extraction and detection mocked."""
+        wav = contextlib.nullcontext(self.temp_dir / "probe.wav")
+        with mock.patch.object(video_subtitles, "extract_audio_track", return_value=wav), \
+                mock.patch.object(video_subtitles, "detect_spoken_language", side_effect=detect) as detected:
+            code, logs = self.run_main(
+                ["--skip-lang-check", *extra], audio_tag=None, input_path=input_path, load=load
+            )
+        return code, logs, detected
+
+    def make_batch(self):
+        self.video.unlink()
+        videos = [self.temp_dir / "one.mkv", self.temp_dir / "two.mkv"]
+        for video in videos:
+            video.write_bytes(b"video")
+            self.write(f"{video.stem}.sv.srt", SWEDISH_LINES)
+        return videos
+
+    def test_probe_loads_the_local_model_once_for_the_batch(self):
+        self.make_batch()
+        code, logs, detected = self.run_with_probe(detect=lambda model, wav: "sv", input_path=self.temp_dir)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(detected.call_count, 2)
+        self.mocks.load.assert_called_once()
+        self.mocks.transcribe.assert_not_called()
+        self.assertIn("spoken language: sv (from detected)", logs)
+        self.assertNotIn("may be a translation", logs)
+
+    def test_failed_model_load_is_tried_once_and_the_language_stays_unknown(self):
+        self.make_batch()
+        code, logs, detected = self.run_with_probe(
+            detect=lambda model, wav: "sv", input_path=self.temp_dir, load=RuntimeError("no model")
+        )
+        self.assertEqual(code, 0, logs)
+        self.mocks.load.assert_called_once()
+        detected.assert_not_called()
+        self.assertEqual(logs.count("spoken language unknown; translating from"), 2)
+
+    def test_engines_config_probe_uses_its_local_default_engine_only(self):
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        local = self.temp_dir / "local.yaml"
+        local.write_text("engines:\n  w:\n    type: local\n    model: small\ndefault: [w]\n", encoding="utf-8")
+        remote = self.temp_dir / "remote.yaml"
+        remote.write_text("engines:\n  p:\n    type: api\n    url: http://stt/v1\ndefault: [p]\n", encoding="utf-8")
+        code, logs, detected = self.run_with_probe(["--engines-file", str(local)], detect=lambda model, wav: "sv")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.mocks.load.call_args.kwargs["model_size"], "small")
+        detected.assert_called_once()
+        code, logs, detected = self.run_with_probe(["--engines-file", str(remote), "--overwrite"])
+        self.assertEqual(code, 0, logs)
+        detected.assert_not_called()
+        self.mocks.load.assert_not_called()
+        self.mocks.health.assert_not_called()
+        self.assertIn("spoken language unknown; translating from", logs)
 
     def test_language_list_order_wins_when_no_spoken_language_file(self):
         self.write("ep.sv.srt", SWEDISH_LINES)
