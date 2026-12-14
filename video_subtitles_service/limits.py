@@ -310,7 +310,7 @@ def probe_duration(path: Path) -> float:
     try:
         proc = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path.resolve())],
             capture_output=True, text=True, timeout=FFPROBE_TIMEOUT,
         )
     except subprocess.TimeoutExpired as exc:
