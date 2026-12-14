@@ -260,6 +260,27 @@ class TestGenerationOutput(AXICase):
         self.assertEqual([row["language"] for row in files], ["en", "fr"])
         self.assertTrue(all(row["cues"] == 2 and row["duration"] == 12.5 for row in files))
 
+    def test_from_subs_reports_from_subs_as_the_engine(self):
+        (self.temp_dir / "clip.sv.srt").write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\nHej\n\n2\n00:00:03,000 --> 00:00:04,500\nTack\n", encoding="utf-8"
+        )
+        translated = [SubtitleCue(1, 1.0, 2.0, ["Hi"]), SubtitleCue(2, 3.0, 4.5, ["Thanks"])]
+        with mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
+                mock.patch.object(video_subtitles, "translate_cues", return_value=translated):
+            code, out, err, transcribe = self.run_generation([
+                "--axi", "--json", "--language", "sv", "--from-subs", "auto", "--translate-to", "en",
+                "--output-format", "both", "--llm-url", "http://llm", "--llm-model", "translator",
+            ])
+        self.assertEqual(code, 0, err)
+        transcribe.assert_not_called()
+        files = json.loads(out)["files"]
+        self.assertEqual([row["path"] for row in files], [
+            str(self.temp_dir / "clip.en.srt"), str(self.temp_dir / "clip.en.vtt"),
+        ])
+        for row in files:
+            self.assertEqual(set(row), {"path", "language", "cues", "duration", "engine"})
+            self.assertEqual((row["language"], row["cues"], row["engine"]), ("en", 2, "from-subs"))
+
     def test_embed_lists_the_subtitle_and_video_outputs(self):
         with mock.patch.object(video_subtitles, "embed_subtitles_into_container") as embed:
             code, out, _, _ = self.run_generation(["--axi", "--embed"])
