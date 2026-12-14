@@ -5606,8 +5606,8 @@ def llm_labels(engines: Sequence[str], video_name: str) -> Dict[str, str]:
 def validated_llm_ranking(reply: Any, labels: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
     """The ranking and reasons of a tie-break reply, or raises if a label is missing, repeated or unknown."""
     ranking = reply.get("ranking") if isinstance(reply, dict) else None
-    if not isinstance(ranking, list):
-        raise TranslationError("Reply has no 'ranking' list.")
+    if not isinstance(ranking, list) or not all(isinstance(label, str) for label in ranking):
+        raise TranslationError(f"Reply has no 'ranking' list of labels: {ranking!r}"[:300])
     if len(ranking) != len(labels) or set(ranking) != set(labels):
         raise TranslationError(f"Reply ranking {ranking} does not hold each label sent {list(labels)} once.")
     reasons = reply.get("reasons")
