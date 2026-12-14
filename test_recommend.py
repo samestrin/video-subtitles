@@ -175,7 +175,7 @@ def write_silent_wav(path, seconds):
         wf.writeframes(b"\x00\x00" * int(seconds * 16000))
 
 
-API_KEY = "sk-recommend-test-0123456789abcdef"
+API_KEY = "sk-fake-recommend-key-0123456789abcdef"  # "fake" marks it as a placeholder for the key scan
 ENGINES = {
     "small": {"type": "local", "model": "small"},
     "large": {"type": "local", "model": "large-v3"},
