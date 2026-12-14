@@ -823,6 +823,25 @@ class TestScoreEngines(unittest.TestCase):
         )
         self.assertEqual(self.ranking(scores), ["b", "c", "a"])
         self.assertEqual(scores[-1].failures, ["failed clip"])
+        # The failed clip's missing cues are not speech holes
+        self.assertNotIn(video_subtitles.SPEECH_HOLE_CHECK, [f["check"] for f in scores[-1].findings])
+        self.assertEqual(scores[-1].hole_seconds, 0.0)
+
+    def test_transcriptions_of_engines_not_named_are_ignored(self):
+        transcriptions = clip_results("a", FRENCH) + clip_results("stray", ENGLISH) + clip_results("b", FRENCH)
+        scores = video_subtitles.score_engines(
+            ["a", "b"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr"
+        )
+        self.assertEqual(self.ranking(scores), ["a", "b"])
+        self.assertEqual([s.agreement_wer for s in scores], [0.0, 0.0])
+
+    def test_the_log_names_the_reference_when_one_is_used(self):
+        scores = score({"a": FRENCH, "b": FRENCH})
+        with self.assertLogs("video_subtitles", level="INFO") as logs:
+            video_subtitles.log_engine_scores(scores, True)
+        text = "\n".join(logs.output)
+        self.assertIn("recommend: ranking by WER against the reference subtitles", text)
+        self.assertNotIn("no reference subtitles", text)
 
     def test_one_passing_engine_has_no_agreement_and_ranks_above_the_failing(self):
         transcriptions = clip_results("a", FRENCH) + clip_results("b", ENGLISH)
