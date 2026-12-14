@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `test_axi.py` exercises the real CLI behavior and parses its output.
 - `--recommend VIDEO` transcribes each sample clip with every engine in the engines file, or only those named in the new `--engines a,b` (at least 2), loading local engines one at a time. An engine that fails or times out on a clip is logged as failed (API keys redacted) and the run goes on.
 - `--recommend` scores each engine on its clips: a loop, cues in another language than the spoken one, or a failed clip fails the engine and ranks it last; speech without cues is reported but never fails it. Passing engines rank by word error rate against reference subtitles in the spoken language when given, else by agreement with the other passing engines.
+- `--recommend` with `--llm-url` and `--llm-model` asks the chat model once which engine's text reads best, under shuffled labels A, B, C, and prints its one-line reason next to each engine. The answer only reorders passing engines within 0.02 agreement WER of each other; it never lifts a failing engine or changes a ranking by reference subtitles. An invalid reply or an API error is a warning and the ranking stays.
 
 ### Fixed
 
