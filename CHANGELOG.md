@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `--recommend` with `--llm-url` and `--llm-model` asks the chat model once which engine's text reads best, under shuffled labels A, B, C, and prints its one-line reason next to each engine. The answer only reorders passing engines within 0.02 agreement WER of each other; it never lifts a failing engine or changes a ranking by reference subtitles. An invalid reply or an API error is a warning and the ranking stays.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

@@ -68,8 +68,8 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
 | `--translate-to` | Two-pass mode: transcribe in the original language, then translate the subtitle text to this language with a text LLM. Writes `<name>.<source>.srt` and `<name>.<target>.srt`. Cannot be used with `--task translate` or `--sub-lang-tag`. See [Two-pass translation](translation.md). | None |
-| `--llm-url` | URL of an OpenAI-compatible chat API for `--translate-to` | `$VIDEO_SUBTITLES_LLM_URL` |
-| `--llm-model` | Model name for `--translate-to` | `$VIDEO_SUBTITLES_LLM_MODEL` |
+| `--llm-url` | URL of an OpenAI-compatible chat API for `--translate-to`, and for the optional tie-break of `--recommend` (with `--llm-model`; the request times out after `--api-timeout`) | `$VIDEO_SUBTITLES_LLM_URL` |
+| `--llm-model` | Model name for `--translate-to` and the `--recommend` tie-break | `$VIDEO_SUBTITLES_LLM_MODEL` |
 | `--llm-api-key` | Bearer token for the chat API | `$VIDEO_SUBTITLES_LLM_API_KEY` |
 | `--skip-lang-check` | Two-pass mode: turn off the [language check](translation.md#language-check) on the source subtitles | `False` (check on) |
 | `--lang-check-threshold` | Two-pass mode: the share (0-1) of scored source cues in another language above which translation stops | `0.1` |

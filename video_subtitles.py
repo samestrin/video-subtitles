@@ -16,6 +16,7 @@ import math
 import mimetypes
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -5568,6 +5569,7 @@ class EngineScore:
     reference_wer: Optional[float]
     seconds_per_clip: float
     rank: int = 0
+    reason: Optional[str] = None  # the LLM's reason, when the LLM tie-break ran
 
     @property
     def passed(self) -> bool:
@@ -5735,7 +5737,131 @@ def log_engine_scores(scores: Sequence[EngineScore], reference: bool) -> None:
         logger.info(
             f"recommend: #{s.rank} {s.engine}: {s.checks}, agreement WER {s.agreement}, "
             f"reference WER {s.reference}, {s.hole_seconds:.1f} s of speech without cues"
+            + (f", LLM: {s.reason}" if s.reason else "")
         )
+
+
+# Passing engines whose agreement WER is within this of the best one in their group are a near-tie
+LLM_TIE_WER = 0.02
+
+
+def llm_labels(engines: Sequence[str], video_name: str) -> Dict[str, str]:
+    """
+    Label -> engine: the engines shuffled with a generator seeded by the video name (the same on
+    every run), then labelled A, B, C... so the LLM cannot tell the engines or their rank apart.
+    """
+    order = list(engines)
+    random.Random(video_name).shuffle(order)
+    return {chr(ord("A") + i): engine for i, engine in enumerate(order)}
+
+
+def validated_llm_ranking(reply: Any, labels: Sequence[str]) -> Tuple[List[str], Dict[str, str]]:
+    """The ranking and reasons of a tie-break reply, or raises if a label is missing, repeated or unknown."""
+    ranking = reply.get("ranking") if isinstance(reply, dict) else None
+    if not isinstance(ranking, list) or not all(isinstance(label, str) for label in ranking):
+        raise TranslationError(f"Reply has no 'ranking' list of labels: {ranking!r}"[:300])
+    if len(ranking) != len(labels) or set(ranking) != set(labels):
+        raise TranslationError(f"Reply ranking {ranking} does not hold each label sent {list(labels)} once.")
+    reasons = reply.get("reasons")
+    if not isinstance(reasons, dict) or set(reasons) != set(labels):
+        got = sorted(reasons) if isinstance(reasons, dict) else reasons
+        raise TranslationError(f"Reply reasons {got} do not hold one reason for each label sent {list(labels)}.")
+    cleaned = {}
+    for label in labels:
+        text = reasons[label]
+        if not isinstance(text, str) or not text.strip():
+            raise TranslationError(f"Reply has an empty reason for {label}.")
+        cleaned[label] = " ".join(text.split())
+    return list(ranking), cleaned
+
+
+def apply_llm_ranking(
+    scores: Sequence[EngineScore], llm_order: Sequence[str], reasons: Dict[str, str], use_reference: bool
+) -> List[EngineScore]:
+    """
+    Reorders near-ties of a ranking (score_engines' order) by the LLM's order of engines, and adds
+    the LLM's reasons. A near-tie group starts at the best remaining passing engine and holds the
+    next ones whose agreement WER is within LLM_TIE_WER of that engine's; the next group starts at
+    the first engine outside it. Engines with no agreement WER, failing engines and a reference
+    ranking are never reordered.
+    """
+    position = {engine: i for i, engine in enumerate(llm_order)}
+    passing = [s for s in scores if s.passed]
+    ordered: List[EngineScore] = []
+    i = 0
+    while i < len(passing):
+        anchor = passing[i].agreement_wer
+        j = i + 1
+        if anchor is not None and not use_reference:
+            while (
+                j < len(passing)
+                and passing[j].agreement_wer is not None
+                and passing[j].agreement_wer - anchor <= LLM_TIE_WER + _SAMPLE_EPSILON
+            ):
+                j += 1
+        ordered.extend(sorted(passing[i:j], key=lambda s: position.get(s.engine, len(position))))
+        i = j
+    ordered.extend(s for s in scores if not s.passed)
+    for rank, engine_score in enumerate(ordered, 1):
+        engine_score.rank = rank
+        if engine_score.passed and engine_score.engine in reasons:
+            engine_score.reason = reasons[engine_score.engine]
+    return ordered
+
+
+def _tie_break_prompt(language: Optional[str]) -> str:
+    spoken = language_name(language) if language else "the spoken language (not known)"
+    return (
+        f"You compare transcriptions of the same audio clips made by different speech-to-text engines. "
+        f"The audio is in {spoken}.\n"
+        'You receive JSON with "clips". Each clip has the text of each engine, under a label (A, B, C...).\n'
+        f"Rank the engines by which text reads as the most plausible and complete transcription in {spoken}, "
+        "best first, and give one short reason for each engine.\n"
+        "Rank every label exactly once. Do not add labels.\n"
+        'Reply with JSON only, in this form: {"ranking": ["B", "A"], "reasons": {"A": "...", "B": "..."}}'
+    )
+
+
+def llm_tie_break(
+    scores: Sequence[EngineScore],
+    transcriptions: Sequence[ClipTranscription],
+    clip_count: int,
+    language: Optional[str],
+    video_name: str,
+    use_reference: bool,
+    llm_options: Dict[str, Any],
+) -> List[EngineScore]:
+    """
+    Sends one chat request with every clip's text from each passing engine, under shuffled labels,
+    and reorders near-ties by the reply (apply_llm_ranking). An invalid reply or an API error is a
+    warning and the ranking stays as it is. llm_options go to request_llm_json.
+    """
+    passing = [s.engine for s in scores if s.passed]
+    if len(passing) < 2:
+        logger.info("recommend: fewer than 2 engines pass the checks; skipping the LLM tie-break")
+        return list(scores)
+    labels = llm_labels(passing, video_name)
+    texts = {(r.engine, r.clip): _cues_text(r.cues) for r in transcriptions if r.error is None}
+    payload = {
+        "language": language_name(language) if language else "unknown",
+        "clips": [
+            {"clip": n, "texts": {label: " ".join(texts.get((engine, n), "").split()) for label, engine in labels.items()}}
+            for n in range(1, clip_count + 1)
+        ],
+    }
+    logger.info(f"recommend: asking {llm_options.get('model')} to break near-ties among {len(passing)} engines")
+    try:
+        reply = request_llm_json(system_prompt=_tie_break_prompt(language), payload=payload, **llm_options)
+        ranking, reasons = validated_llm_ranking(reply, list(labels))
+    except RuntimeError as e:  # TranslationError, or httpx missing
+        logger.warning(
+            f"recommend: LLM tie-break skipped: {_redact_api_key(e, llm_options.get('api_key'))}"
+        )
+        return list(scores)
+    return apply_llm_ranking(
+        scores, [labels[label] for label in ranking], {labels[label]: text for label, text in reasons.items()},
+        use_reference,
+    )
 
 
 def recommend_usage_error(
@@ -5812,7 +5938,16 @@ def run_recommend(
             # The reference (spoken-language subtitles from epic 09's lookup) is not wired yet
             reference: Optional[List[SubtitleCue]] = None
             scores = score_engines(names, transcriptions, sample.clips, sample.speech_regions, language, reference)
-            log_engine_scores(scores, any(clip_reference_texts(reference or [], sample.clips)))
+            use_reference = any(clip_reference_texts(reference or [], sample.clips))
+            if args.llm_url and args.llm_model:
+                scores = llm_tie_break(
+                    scores, transcriptions, len(sample.clips), language, video.name, use_reference,
+                    dict(llm_url=args.llm_url, model=args.llm_model, api_key=args.llm_api_key,
+                         timeout=args.api_timeout),
+                )
+            else:
+                logger.info("recommend: no --llm-url and --llm-model; skipping the LLM tie-break")
+            log_engine_scores(scores, use_reference)
     except NoSpeechError as e:
         return _recommend_error("no_speech", str(e), "Pick a video with speech in its main audio track.", args)
     except (RuntimeError, OSError, ValueError) as e:
@@ -6306,14 +6441,15 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
         "--llm-url",
         type=str,
         default=os.environ.get("VIDEO_SUBTITLES_LLM_URL"),
-        help="URL of an OpenAI-compatible chat API for --translate-to (e.g. 'http://litellm:4000'). "
+        help="URL of an OpenAI-compatible chat API for --translate-to and the --recommend tie-break "
+             "(e.g. 'http://litellm:4000'). "
              "Defaults to the VIDEO_SUBTITLES_LLM_URL environment variable.",
     )
     parser.add_argument(
         "--llm-model",
         type=str,
         default=os.environ.get("VIDEO_SUBTITLES_LLM_MODEL"),
-        help="Model name for --translate-to. Defaults to the VIDEO_SUBTITLES_LLM_MODEL environment variable.",
+        help="Model name for --translate-to and the --recommend tie-break. Defaults to the VIDEO_SUBTITLES_LLM_MODEL environment variable.",
     )
     parser.add_argument(
         "--llm-api-key",

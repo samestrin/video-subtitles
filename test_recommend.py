@@ -10,6 +10,7 @@ import contextlib
 import gc
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -920,6 +921,264 @@ class TestRecommendScoresInMain(RecommendCase):
         self.assertRegex(text, r"recommend: #1 small: passes, agreement WER \d\.\d{3}, reference WER -")
         self.assertRegex(text, r"recommend: #2 remote: passes")
         self.assertRegex(text, r"recommend: #3 large: fails checks: failed clip")
+
+
+LLM_KEY = "sk-fake-llm-key-for-tie-break-0123456789"  # "fake" marks it as a placeholder for the key scan
+LLM_OPTIONS = {"llm_url": "http://chat:4000", "model": "judge", "api_key": LLM_KEY, "timeout": 30.0}
+
+
+def engine_score(name, wer, failures=(), reference_wer=None):
+    return video_subtitles.EngineScore(name, list(failures), [], 0.0, None, wer, reference_wer, 1.0)
+
+
+def ranked(*scores):
+    for rank, s in enumerate(scores, 1):
+        s.rank = rank
+    return list(scores)
+
+
+def texts_for(names):
+    return [r for name in names for r in clip_results(name, [f"{name} un", f"{name} deux", f"{name} trois"])]
+
+
+def llm_reply(labels, order, reasons=None):
+    """A reply ranking the engines in order (names), with the labels the request gave them."""
+    label_of = {engine: label for label, engine in labels.items()}
+    ranking = [label_of[name] for name in order]
+    return {"ranking": ranking, "reasons": reasons or {label: f"reason {labels[label]}" for label in ranking}}
+
+
+class TestLlmLabels(unittest.TestCase):
+    def test_labels_are_shuffled_the_same_way_on_two_runs(self):
+        names = ["a", "b", "c", "d", "e", "f"]
+        first = video_subtitles.llm_labels(names, "ep.mkv")
+        second = video_subtitles.llm_labels(list(names), "ep.mkv")
+        self.assertEqual(first, second)
+        self.assertEqual(list(first), ["A", "B", "C", "D", "E", "F"])
+        self.assertEqual(sorted(first.values()), names)
+
+    def test_the_order_is_shuffled_and_depends_on_the_video_name(self):
+        names = [f"engine{i}" for i in range(8)]
+        orders = {tuple(video_subtitles.llm_labels(names, f"video{i}.mkv").values()) for i in range(5)}
+        self.assertGreater(len(orders), 1)
+        self.assertTrue(any(order != tuple(names) for order in orders))
+
+
+class TestValidatedLlmRanking(unittest.TestCase):
+    LABELS = ["A", "B", "C"]
+
+    def check(self, reply):
+        return video_subtitles.validated_llm_ranking(reply, self.LABELS)
+
+    def test_a_valid_reply_gives_the_ranking_and_reasons(self):
+        ranking, reasons = self.check({"ranking": ["B", "A", "C"],
+                                       "reasons": {"A": " ok ", "B": "best\n  one", "C": "drops words"}})
+        self.assertEqual(ranking, ["B", "A", "C"])
+        self.assertEqual(reasons, {"A": "ok", "B": "best one", "C": "drops words"})
+
+    def test_bad_replies_raise(self):
+        reasons = {"A": "x", "B": "y", "C": "z"}
+        for reply in (
+            None,
+            ["B", "A", "C"],
+            {"reasons": reasons},
+            {"ranking": "BAC", "reasons": reasons},
+            {"ranking": ["B", "A"], "reasons": reasons},  # a missing label
+            {"ranking": ["B", "A", "C", "D"], "reasons": reasons},  # an extra label
+            {"ranking": ["B", "A", "A"], "reasons": reasons},  # a label twice
+            {"ranking": ["B", "A", 3], "reasons": reasons},
+            {"ranking": ["B", "A", ["C"]], "reasons": reasons},  # unhashable entries
+            {"ranking": ["B", "A", {"C": 1}], "reasons": reasons},
+            {"ranking": ["B", "A", "C"]},
+            {"ranking": ["B", "A", "C"], "reasons": {"A": "x", "B": "y"}},
+            {"ranking": ["B", "A", "C"], "reasons": {**reasons, "D": "w"}},
+            {"ranking": ["B", "A", "C"], "reasons": {**reasons, "C": "  "}},
+            {"ranking": ["B", "A", "C"], "reasons": {**reasons, "C": 1}},
+        ):
+            with self.subTest(reply=reply), self.assertRaises(video_subtitles.TranslationError):
+                self.check(reply)
+
+
+class TestApplyLlmRanking(unittest.TestCase):
+    def order(self, scores, llm_order, use_reference=False):
+        result = video_subtitles.apply_llm_ranking(scores, llm_order, {}, use_reference)
+        self.assertEqual([s.rank for s in result], list(range(1, len(result) + 1)))
+        return [s.engine for s in result]
+
+    def test_two_engines_within_002_are_swapped_and_a_clearly_better_engine_stays_first(self):
+        scores = ranked(engine_score("best", 0.10), engine_score("b", 0.20), engine_score("c", 0.21))
+        self.assertEqual(self.order(scores, ["c", "b", "best"]), ["best", "c", "b"])
+
+    def test_a_chain_is_a_group_of_two_and_a_group_of_one(self):
+        # 0.00 / 0.015 / 0.03: the group anchored at 0.00 holds 0.015, not 0.03
+        scores = ranked(engine_score("a", 0.0), engine_score("b", 0.015), engine_score("c", 0.03))
+        self.assertEqual(self.order(scores, ["c", "b", "a"]), ["b", "a", "c"])
+
+    def test_exactly_002_apart_is_a_near_tie(self):
+        scores = ranked(engine_score("a", 0.10), engine_score("b", 0.12))
+        self.assertEqual(self.order(scores, ["b", "a"]), ["b", "a"])
+
+    def test_it_never_lifts_a_failing_engine(self):
+        scores = ranked(engine_score("a", 0.10), engine_score("b", 0.11),
+                        engine_score("loop", 0.0, failures=["loop"]))
+        self.assertEqual(self.order(scores, ["loop", "b", "a"]), ["b", "a", "loop"])
+
+    def test_engines_with_no_agreement_are_not_reordered(self):
+        scores = ranked(engine_score("a", None), engine_score("b", None))
+        self.assertEqual(self.order(scores, ["b", "a"]), ["a", "b"])
+
+    def test_it_never_overrides_a_reference_ranking(self):
+        scores = ranked(engine_score("a", 0.10, reference_wer=0.20), engine_score("b", 0.10, reference_wer=0.205))
+        self.assertEqual(self.order(scores, ["b", "a"], use_reference=True), ["a", "b"])
+
+    def test_reasons_are_attached_to_the_passing_engines(self):
+        scores = ranked(engine_score("a", 0.1), engine_score("x", None, failures=["loop"]))
+        result = video_subtitles.apply_llm_ranking(scores, ["a"], {"a": "reads well"}, False)
+        self.assertEqual([s.reason for s in result], ["reads well", None])
+
+
+class TestLlmTieBreak(unittest.TestCase):
+    def setUp(self):
+        self.scores = ranked(engine_score("best", 0.10), engine_score("b", 0.20), engine_score("c", 0.21),
+                             engine_score("loop", 0.0, failures=["loop"]))
+        self.transcriptions = texts_for(["best", "b", "c", "loop"])
+
+    def tie_break(self, reply=None, side_effect=None, use_reference=False):
+        sent = []
+
+        def fake_request(**kwargs):
+            sent.append(kwargs)
+            if side_effect is not None:
+                raise side_effect
+            return reply(kwargs) if callable(reply) else reply
+
+        with mock.patch.object(video_subtitles, "request_llm_json", side_effect=fake_request):
+            result = video_subtitles.llm_tie_break(
+                self.scores, self.transcriptions, 3, "fr", "ep.mkv", use_reference, LLM_OPTIONS
+            )
+        return result, sent
+
+    def labels(self):
+        return video_subtitles.llm_labels(["best", "b", "c"], "ep.mkv")
+
+    def test_one_request_with_each_clips_text_from_each_passing_engine(self):
+        labels = self.labels()
+        result, sent = self.tie_break(reply=llm_reply(labels, ["c", "b", "best"]))
+        self.assertEqual(len(sent), 1)
+        self.assertEqual({k: sent[0][k] for k in LLM_OPTIONS}, LLM_OPTIONS)
+        payload = sent[0]["payload"]
+        self.assertEqual(payload["language"], "French")
+        self.assertEqual([clip["clip"] for clip in payload["clips"]], [1, 2, 3])
+        self.assertEqual(payload["clips"][1]["texts"], {label: f"{name} deux" for label, name in labels.items()})
+        self.assertNotIn("loop", json.dumps(payload))  # a failing engine is not sent
+        self.assertIn('"ranking"', sent[0]["system_prompt"])
+        self.assertIn("French", sent[0]["system_prompt"])
+
+    def test_a_valid_reply_swaps_two_engines_within_002_and_leaves_the_better_one_first(self):
+        result, _ = self.tie_break(reply=llm_reply(self.labels(), ["c", "b", "best"]))
+        self.assertEqual([s.engine for s in result], ["best", "c", "b", "loop"])
+        self.assertEqual([s.rank for s in result], [1, 2, 3, 4])
+        self.assertEqual([s.reason for s in result], ["reason best", "reason c", "reason b", None])
+
+    def test_a_missing_or_an_extra_label_is_a_warning_and_keeps_the_order(self):
+        labels = self.labels()
+        good = llm_reply(labels, ["c", "b", "best"])
+        for reply in ({**good, "ranking": good["ranking"][:2]}, {**good, "ranking": good["ranking"] + ["Z"]}):
+            with self.subTest(reply=reply), self.assertLogs("video_subtitles", level="WARNING") as logs:
+                result, _ = self.tie_break(reply=reply)
+            self.assertEqual([s.engine for s in result], ["best", "b", "c", "loop"])
+            self.assertEqual({s.reason for s in result}, {None})
+            self.assertIn("recommend: LLM tie-break skipped", "\n".join(logs.output))
+
+    def test_an_api_error_is_a_warning_with_the_key_redacted(self):
+        error = video_subtitles.TranslationError(f"Chat API request failed [401]: bad key {LLM_KEY}")
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            result, _ = self.tie_break(side_effect=error)
+        self.assertEqual([s.engine for s in result], ["best", "b", "c", "loop"])
+        text = "\n".join(logs.output)
+        self.assertIn("[401]", text)
+        self.assertNotIn(LLM_KEY, text)
+
+    def test_a_ranking_of_lists_is_a_warning_not_a_crash(self):
+        reply = {"ranking": [["A"], ["B"], ["C"]], "reasons": {"A": "x", "B": "y", "C": "z"}}
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            result, _ = self.tie_break(reply=reply)
+        self.assertEqual([s.engine for s in result], ["best", "b", "c", "loop"])
+        self.assertIn("recommend: LLM tie-break skipped", "\n".join(logs.output))
+
+    def test_a_timeout_is_a_warning(self):
+        with self.assertLogs("video_subtitles", level="WARNING"):
+            result, _ = self.tie_break(side_effect=video_subtitles.TranslationTimeout("timed out"))
+        self.assertEqual([s.engine for s in result], ["best", "b", "c", "loop"])
+
+    def test_with_a_reference_the_order_stays_and_reasons_are_added(self):
+        self.scores = ranked(engine_score("best", 0.10, reference_wer=0.30), engine_score("b", 0.20, reference_wer=0.31),
+                             engine_score("c", 0.21, reference_wer=0.311))
+        result, _ = self.tie_break(reply=llm_reply(self.labels(), ["c", "b", "best"]), use_reference=True)
+        self.assertEqual([s.engine for s in result], ["best", "b", "c"])
+        self.assertEqual(result[2].reason, "reason c")
+
+    def test_fewer_than_two_passing_engines_sends_no_request(self):
+        self.scores = ranked(engine_score("best", None), engine_score("loop", 0.0, failures=["loop"]))
+        with self.assertLogs("video_subtitles", level="INFO") as logs:
+            result, sent = self.tie_break(reply={})
+        self.assertEqual(sent, [])
+        self.assertEqual([s.engine for s in result], ["best", "loop"])
+        self.assertIn("fewer than 2 engines pass", "\n".join(logs.output))
+
+
+class TestLlmTieBreakInMain(RecommendCase):
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: "human"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for name in ("VIDEO_SUBTITLES_LLM_URL", "VIDEO_SUBTITLES_LLM_MODEL", "VIDEO_SUBTITLES_LLM_API_KEY"):
+            patcher = mock.patch.dict("os.environ")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+            os.environ.pop(name, None)
+
+    def test_no_llm_flags_send_no_request(self):
+        for extra in ([], ["--llm-url", "http://chat:4000"], ["--llm-model", "judge"]):
+            with self.subTest(extra=extra), \
+                    mock.patch.object(video_subtitles, "request_llm_json") as request, \
+                    self.assertLogs("video_subtitles", level="INFO") as logs:
+                code, _, err = run_main(["--recommend", str(self.video)] + extra)
+            self.assertEqual(code, 0, err)
+            request.assert_not_called()
+            self.assertIn("recommend: no --llm-url and --llm-model; skipping the LLM tie-break",
+                          "\n".join(logs.output))
+
+    def test_the_request_goes_out_with_the_key_and_the_logs_have_none(self):
+        posts = []
+
+        def fake_post(url, **kwargs):
+            posts.append((url, kwargs["json"], kwargs["headers"], kwargs["timeout"]))
+            labels = {}
+            for clip in json.loads(kwargs["json"]["messages"][1]["content"])["clips"]:
+                for label, text in clip["texts"].items():
+                    labels[label] = text.split()[0]
+            reply = {"ranking": sorted(labels), "reasons": {label: f"{name} reads well" for label, name in labels.items()}}
+            return mock.Mock(status_code=200, text="", json=lambda: {
+                "choices": [{"message": {"content": json.dumps(reply)}}]})
+
+        argv = ["--recommend", str(self.video), "--llm-url", "http://chat:4000", "--llm-model", "judge",
+                "--llm-api-key", LLM_KEY, "--api-timeout", "42"]
+        with mock.patch.object(video_subtitles.httpx, "post", side_effect=fake_post), \
+                self.assertLogs("video_subtitles", level="DEBUG") as logs:
+            code, out, err = run_main(argv)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(posts), 1)
+        url, body, headers, timeout = posts[0]
+        self.assertEqual(url, "http://chat:4000/v1/chat/completions")
+        self.assertEqual(headers, {"Authorization": f"Bearer {LLM_KEY}"})
+        self.assertEqual(timeout, 42.0)
+        self.assertEqual(body["model"], "judge")
+        text = "\n".join(logs.output)
+        self.assertNotIn(LLM_KEY, text + out + err)
+        self.assertIn("recommend: asking judge to break near-ties among 3 engines", text)
+        self.assertRegex(text, r"recommend: #1 \S+: passes, .*, LLM: \S+ reads well")
 
 
 class TestEngineRuntimeLoadRelease(unittest.TestCase):
