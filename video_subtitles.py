@@ -5399,6 +5399,193 @@ def run_engines_on_clips(
     return results
 
 
+@dataclasses.dataclass
+class EngineScore:
+    """
+    One engine's objective scores over all its clips. failures name the hard checks it fails
+    ("loop", "language", "failed clip"); speech holes are in findings and hole_seconds but never fail
+    an engine. A WER is None when there was nothing to compare it with.
+    """
+
+    engine: str
+    failures: List[str]
+    findings: List[Dict[str, Any]]
+    hole_seconds: float
+    language_check: Optional[str]  # why the language check was skipped, or None when it ran
+    agreement_wer: Optional[float]
+    reference_wer: Optional[float]
+    seconds_per_clip: float
+    rank: int = 0
+
+    @property
+    def passed(self) -> bool:
+        return not self.failures
+
+    @property
+    def checks(self) -> str:
+        return "passes" if self.passed else f"fails checks: {', '.join(self.failures)}"
+
+    @property
+    def agreement(self) -> str:
+        return "-" if self.agreement_wer is None else f"{self.agreement_wer:.3f}"
+
+    @property
+    def reference(self) -> str:
+        return "-" if self.reference_wer is None else f"{self.reference_wer:.3f}"
+
+
+def normalize_words(text: str) -> List[str]:
+    """The words of text for a word error rate: Unicode NFKC, lowercase, punctuation removed."""
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", text).lower()
+    return "".join(" " if unicodedata.category(ch).startswith("P") else ch for ch in text).split()
+
+
+def word_error_rate(words: Sequence[str], reference: Sequence[str]) -> Optional[float]:
+    """
+    1 - matched / len(reference), matched being the words difflib.SequenceMatcher pairs up. None when
+    the reference has no words.
+    """
+    if not reference:
+        return None
+    matcher = difflib.SequenceMatcher(None, list(words), list(reference), autojunk=False)
+    matched = sum(block.size for block in matcher.get_matching_blocks())
+    return 1.0 - matched / len(reference)
+
+
+def _mean(values: Sequence[float]) -> Optional[float]:
+    return sum(values) / len(values) if values else None
+
+
+def _cues_text(cues: Sequence[SubtitleCue]) -> str:
+    return " ".join(" ".join(cue.lines) for cue in cues)
+
+
+def clip_reference_texts(reference: Sequence[SubtitleCue], clips: Sequence[SampleClip]) -> List[str]:
+    """The reference text of each clip: the cues whose middle falls inside one of the clip's pieces."""
+    ordered = sorted(reference, key=lambda cue: (cue.start, cue.end))
+    texts = []
+    for clip in clips:
+        inside = [
+            cue for cue in ordered
+            if any(start <= (cue.start + cue.end) / 2 < end for start, end in clip.pieces)
+        ]
+        texts.append(_cues_text(inside))
+    return texts
+
+
+def _clip_speech(regions: Sequence[Tuple[float, float]], clip: SampleClip) -> List[Tuple[float, float]]:
+    """The speech regions cut to the clip's pieces: speech outside the clip is no engine's hole."""
+    cut = []
+    for start, end in clip.pieces:
+        cut.extend((max(a, start), min(b, end)) for a, b in regions if min(b, end) > max(a, start))
+    return sorted(cut)
+
+
+def score_engines(
+    names: Sequence[str],
+    transcriptions: Sequence[ClipTranscription],
+    clips: Sequence[SampleClip],
+    speech_regions: Sequence[Tuple[float, float]],
+    language: Optional[str],
+    reference: Optional[Sequence[SubtitleCue]] = None,
+) -> List[EngineScore]:
+    """
+    Scores and ranks the engines (names in the order of the engines config) on their clip
+    transcriptions, with the epic 07 checks: a loop (check_loops error: a run of LOOP_GATE_MIN_RUN
+    identical cues), a language check error (check_language against the spoken language) or a failed
+    clip fails the engine; speech holes (check_speech_holes on the speech inside each clip) are scored
+    only. Agreement is an engine's mean symmetric WER against every other passing engine, clip by
+    clip; the reference WER is against the reference cues inside each clip. Passing engines rank by
+    reference WER when the reference has text in a clip, else by agreement; failing engines follow.
+    Equal scores keep the order of names. Same input, same output.
+    """
+    by_engine: Dict[str, Dict[int, ClipTranscription]] = {name: {} for name in names}
+    for result in transcriptions:
+        if result.engine in by_engine:
+            by_engine[result.engine][result.clip] = result
+    numbers = range(1, len(clips) + 1)
+
+    scores = []
+    for name in names:
+        results = by_engine[name]
+        failures: List[str] = []
+        findings: List[Dict[str, Any]] = []
+        hole_seconds = 0.0
+        for number, clip in zip(numbers, clips):
+            result = results.get(number)
+            if result is None or result.error is not None:
+                continue
+            findings.extend(check_loops(result.cues))
+            holes, _ = check_speech_holes(result.cues, _clip_speech(speech_regions, clip))
+            findings.extend(holes)
+            hole_seconds += sum(finding["end"] - finding["start"] for finding in holes)
+        if any(f["check"] == "repeated_cues" and f["severity"] == "error" for f in findings):
+            failures.append("loop")
+        cues = [cue for number in numbers if number in results for cue in results[number].cues]
+        language_findings, language_skipped = check_language(cues, language)
+        findings.extend(language_findings)
+        if any(f["severity"] == "error" for f in language_findings):
+            failures.append("language")
+        if any(number not in results or results[number].error is not None for number in numbers):
+            failures.append("failed clip")
+        seconds = _mean([r.seconds for r in results.values()]) or 0.0
+        scores.append(EngineScore(
+            name, failures, findings, round(hole_seconds, 3), language_skipped, None, None, seconds
+        ))
+
+    words = {
+        name: {n: normalize_words(_cues_text(r.cues)) for n, r in by_engine[name].items() if r.error is None}
+        for name in names
+    }
+    passing = [s.engine for s in scores if s.passed]
+    for engine_score in scores:
+        values = []
+        for other in passing:
+            if other == engine_score.engine:
+                continue
+            for number in numbers:
+                mine, theirs = words[engine_score.engine].get(number), words[other].get(number)
+                if mine is None or theirs is None:
+                    continue
+                directions = [w for w in (word_error_rate(mine, theirs), word_error_rate(theirs, mine)) if w is not None]
+                if directions:
+                    values.append(sum(directions) / len(directions))
+        engine_score.agreement_wer = _mean(values)
+
+    reference_words = [normalize_words(t) for t in clip_reference_texts(reference or [], clips)]
+    for engine_score in scores:
+        engine_score.reference_wer = _mean([
+            word_error_rate(words[engine_score.engine].get(number, []), ref)
+            for number, ref in zip(numbers, reference_words) if ref
+        ])
+
+    use_reference = any(reference_words)
+
+    def key(item: Tuple[int, EngineScore]) -> Tuple[bool, bool, float, int]:
+        position, engine_score = item
+        value = engine_score.reference_wer if use_reference else engine_score.agreement_wer
+        return (not engine_score.passed, value is None or not engine_score.passed, value or 0.0, position)
+
+    ranked = [engine_score for _, engine_score in sorted(enumerate(scores), key=key)]
+    for rank, engine_score in enumerate(ranked, 1):
+        engine_score.rank = rank
+    return ranked
+
+
+def log_engine_scores(scores: Sequence[EngineScore], reference: bool) -> None:
+    if reference:
+        logger.info("recommend: ranking by WER against the reference subtitles")
+    else:
+        logger.info("recommend: no reference subtitles; ranking by agreement between the engines")
+    for s in scores:
+        logger.info(
+            f"recommend: #{s.rank} {s.engine}: {s.checks}, agreement WER {s.agreement}, "
+            f"reference WER {s.reference}, {s.hole_seconds:.1f} s of speech without cues"
+        )
+
+
 def recommend_usage_error(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> Optional[str]:
@@ -5457,7 +5644,7 @@ def run_recommend(
     try:
         with sample_clips(video, args.sample_clips, args.sample_seconds, timeout=args.api_timeout) as sample:
             log_sample_clips(sample)
-            run_engines_on_clips(
+            transcriptions = run_engines_on_clips(
                 runtime,
                 names,
                 sample.clips,
@@ -5470,6 +5657,10 @@ def run_recommend(
                 max_lines=args.max_lines,
                 show_progress=not args.axi,
             )
+            # The reference (spoken-language subtitles from epic 09's lookup) is not wired yet
+            reference: Optional[List[SubtitleCue]] = None
+            scores = score_engines(names, transcriptions, sample.clips, sample.speech_regions, language, reference)
+            log_engine_scores(scores, any(clip_reference_texts(reference or [], sample.clips)))
     except NoSpeechError as e:
         return _recommend_error("no_speech", str(e), "Pick a video with speech in its main audio track.", args)
     except (RuntimeError, OSError, ValueError) as e:
