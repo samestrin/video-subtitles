@@ -9,8 +9,10 @@ Every option of `video_subtitles.py`, with worked examples. The [README](../READ
 ```text
 usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
                           [--version] [--no-engine-fallback] [--check]
-                          [--against TRANSLATED] [--axi] [--min] [--json]
-                          [--model MODEL] [--device {auto,cuda,cpu}]
+                          [--recommend VIDEO] [--sample-clips N]
+                          [--sample-seconds S] [--against TRANSLATED] [--axi]
+                          [--min] [--json] [--model MODEL]
+                          [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
@@ -45,6 +47,9 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--show-engines` | Print the resolved transcription engine per language and where it came from, then exit. Needs no video, so `input` may be omitted. | `False` |
 | `--no-engine-fallback` | Do not re-transcribe spans of 10 or more identical cues with the remaining engines in the language's list. By default, each looping span is retried in order until an engine returns cues without a 10-cue loop; the repaired span and repairing engine are logged. If none succeeds, the original cues stay and a warning is logged. | `False` (fallback on) |
 | `--check` | Check subtitles you already have instead of making them, and print what is wrong with them and the settings to try next. Reads only, with no model call and no network request; only read-only options may be combined with it. See [Check your subtitles](check.md). | `False` |
+| `--recommend VIDEO` | Try every engine in the engines file on a few sample clips of one video file and rank them for its spoken language (`--language` wins over the detected one). Takes no `input`; a directory is a usage error. Cannot be combined with `--translate-to`, `--embed`, `--overwrite`, `--repair-only`, `--check`, `--from-subs`, `--show-engines` or `--task translate`, nor with `--model` or `--api-url` (it compares the engines in the engines file). A video with no speech exits with code 1. Writes nothing; the temporary clips are deleted. | `None` |
+| `--sample-clips N` | With `--recommend`: how many clips to take (1-10). The speech time is split into N equal parts and each clip is the window with the most speech in its part, so the clips are spread over the video and skip intro music and silence. A video with less speech than N x `--sample-seconds` gives one clip of all its speech. | `3` |
+| `--sample-seconds S` | With `--recommend`: the length of each clip in seconds (10-300) | `60` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
 | `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
 | `--min` | Select AXI generation mode and print only written output paths, one per line. Not valid for `--check` or with `--json`. | `False` |
