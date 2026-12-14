@@ -1,0 +1,222 @@
+"""Regression checks for the "--recommend" documentation (epic 10 T6).
+
+docs/engines.md must describe --recommend with the exact messages the code prints and the exact
+--json keys the code defines, and the README must name it with a usage-table row and a link. The
+expected strings are built from the code constants and the documented key lists are compared with
+RECOMMEND_JSON_KEYS, so renaming a message or a key in the code fails here instead of silently
+leaving the docs behind.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+import video_subtitles
+from video_subtitles import (
+    NO_ENGINE_PASSED_MESSAGE,
+    NO_SPEECH_MESSAGE,
+    RECOMMEND_ENGINE_OPTIONS_MESSAGE,
+    RECOMMEND_JSON_KEYS,
+    RECOMMEND_NEEDS_TWO_ENGINES,
+)
+
+REPO_ROOT = Path(__file__).resolve().parent
+PAGE = REPO_ROOT / "docs" / "engines.md"
+README = REPO_ROOT / "README.md"
+CHANGELOG = REPO_ROOT / "CHANGELOG.md"
+
+SECTION_HEADING = "## Find the best engine: `--recommend`"
+JSON_KEYS_MARKER = "The `--json` keys of the report, in order:"
+ENGINE_KEYS_MARKER = "Each entry of `engines` has these keys, in order:"
+
+
+def required_messages() -> dict:
+    """The exact messages the page must quote, each built from the code's own constant."""
+    return {
+        "the no-speech message": NO_SPEECH_MESSAGE.format(video="music.mp4"),
+        "the needs-two-engines message": RECOMMEND_NEEDS_TWO_ENGINES,
+        "the no-engine-passed message": NO_ENGINE_PASSED_MESSAGE.format(video="music.mp4"),
+        "the --model/--api-url refusal message": RECOMMEND_ENGINE_OPTIONS_MESSAGE,
+    }
+
+
+def recommend_section(text: str) -> str:
+    """The --recommend section of the page, or "" when the page has no such heading."""
+    match = re.search(re.escape(SECTION_HEADING) + r"\n(.*?)(?=\n## |\Z)", text, re.S)
+    return match.group(1) if match else ""
+
+
+def documented_keys(text: str, marker: str):
+    """The comma-separated key list documented on the line after the marker, or None."""
+    match = re.search(re.escape(marker) + r"\n([^\n]+)", text)
+    return [key.strip() for key in match.group(1).split(",")] if match else None
+
+
+def unreleased_section(changelog: str) -> str:
+    """The CHANGELOG text between the Unreleased heading and the next release heading."""
+    match = re.search(r"## \[Unreleased\]\n(.*?)\n## ", changelog, re.S)
+    return match.group(1) if match else ""
+
+
+def check_recommend_docs(page: str, readme: str, changelog: str) -> list:
+    """Return missing or inaccurate documentation (an empty list means OK)."""
+    problems = []
+    body = recommend_section(page)
+    if not body:
+        problems.append(f"docs/engines.md is missing the {SECTION_HEADING!r} section")
+        return problems
+    for description, message in required_messages().items():
+        if message not in body:
+            problems.append(f"docs/engines.md --recommend section is missing {description}")
+    if documented_keys(page, JSON_KEYS_MARKER) != list(RECOMMEND_JSON_KEYS):
+        problems.append(
+            "docs/engines.md does not document exactly the RECOMMEND_JSON_KEYS report keys, in order"
+        )
+    if documented_keys(page, ENGINE_KEYS_MARKER) != list(RECOMMEND_JSON_KEYS["engines"]):
+        problems.append(
+            "docs/engines.md does not document exactly the RECOMMEND_JSON_KEYS engine keys, in order"
+        )
+    if "--recommend" not in readme:
+        problems.append("the README does not name --recommend")
+    if not any(line.startswith("|") and "--recommend" in line for line in readme.splitlines()):
+        problems.append("the README usage table has no --recommend row")
+    if "docs/engines.md" not in readme:
+        problems.append("the README does not link docs/engines.md")
+    entry = unreleased_section(changelog)
+    if "--recommend" not in entry or "docs/engines.md" not in entry:
+        problems.append(
+            "CHANGELOG.md does not record the --recommend documentation under Unreleased"
+        )
+    return problems
+
+
+def known_good_page() -> str:
+    """A minimal page body that documents every required item."""
+    messages = required_messages()
+    return (
+        f"# Choose the engine per language\n\n{SECTION_HEADING}\n\n"
+        f"`--recommend VIDEO` runs every engine on sample clips and prints the ranking.\n\n"
+        f"```text\n{messages['the no-speech message']}\n```\n\n"
+        f"```text\n{messages['the needs-two-engines message']}\n```\n\n"
+        f"```text\n{messages['the no-engine-passed message']}\n```\n\n"
+        f"```text\n{messages['the --model/--api-url refusal message']}\n```\n\n"
+        f"{JSON_KEYS_MARKER}\n"
+        f"{', '.join(RECOMMEND_JSON_KEYS)}\n\n"
+        f"{ENGINE_KEYS_MARKER}\n"
+        f"{', '.join(RECOMMEND_JSON_KEYS['engines'])}\n"
+    )
+
+
+KNOWN_GOOD_README = (
+    "# Video Subtitles Generator\n\n"
+    "| Command | What it does |\n|---|---|\n"
+    "| `python video_subtitles.py VIDEO --recommend` | Ranks the engines. |\n\n"
+    "See [Choose the engine per language](docs/engines.md).\n"
+)
+
+KNOWN_GOOD_CHANGELOG = (
+    "# Changelog\n\n## [Unreleased]\n\n### Added\n\n"
+    "- Docs: the \"Find the best engine: `--recommend`\" section in `docs/engines.md`.\n\n"
+    "## [0.5.0] - 2026-12-12\n"
+)
+
+
+class TestRecommendDocs(unittest.TestCase):
+    def test_real_documents_cover_recommend(self):
+        self.assertEqual(
+            check_recommend_docs(
+                PAGE.read_text(encoding="utf-8"),
+                README.read_text(encoding="utf-8"),
+                CHANGELOG.read_text(encoding="utf-8"),
+            ),
+            [],
+        )
+
+    def test_known_good_documents_pass(self):
+        self.assertEqual(
+            check_recommend_docs(known_good_page(), KNOWN_GOOD_README, KNOWN_GOOD_CHANGELOG), []
+        )
+
+    def test_a_page_with_another_heading_fails(self):
+        self.assertEqual(
+            check_recommend_docs(
+                "# Choose the engine per language\n\n## The file and its precedence\n",
+                KNOWN_GOOD_README,
+                KNOWN_GOOD_CHANGELOG,
+            ),
+            [f"docs/engines.md is missing the {SECTION_HEADING!r} section"],
+        )
+
+    def test_each_required_message_is_checked(self):
+        for description, message in required_messages().items():
+            with self.subTest(item=description):
+                bad_page = known_good_page().replace(message, "", 1)
+                self.assertIn(
+                    f"docs/engines.md --recommend section is missing {description}",
+                    check_recommend_docs(bad_page, KNOWN_GOOD_README, KNOWN_GOOD_CHANGELOG),
+                )
+
+    def test_message_with_a_hand_typed_punctuation_fails(self):
+        # A plausible hand-typed version of the real no-speech line: the semicolon replaced by a
+        # hyphen. The real output must not match it.
+        wrong_message = "no speech found in music.mp4 - nothing to compare"
+        self.assertNotEqual(wrong_message, NO_SPEECH_MESSAGE.format(video="music.mp4"))
+        bad_page = known_good_page().replace(
+            NO_SPEECH_MESSAGE.format(video="music.mp4"), wrong_message
+        )
+        self.assertIn(
+            "docs/engines.md --recommend section is missing the no-speech message",
+            check_recommend_docs(bad_page, KNOWN_GOOD_README, KNOWN_GOOD_CHANGELOG),
+        )
+
+    def test_json_keys_must_match_the_code(self):
+        # The documented keys must be exactly RECOMMEND_JSON_KEYS, in the code's order.
+        report_keys_problem = (
+            "docs/engines.md does not document exactly the RECOMMEND_JSON_KEYS report keys, in order"
+        )
+        engine_keys_problem = (
+            "docs/engines.md does not document exactly the RECOMMEND_JSON_KEYS engine keys, in order"
+        )
+        cases = (
+            # A renamed engine key: only the engine list changes.
+            (known_good_page().replace("reference_wer", "ref_wer", 1), engine_keys_problem),
+            # Report keys in a different order: order is part of the documented contract.
+            (
+                known_good_page().replace(
+                    "language, language_source", "language_source, language", 1
+                ),
+                report_keys_problem,
+            ),
+        )
+        for bad_page, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertIn(
+                    expected, check_recommend_docs(bad_page, KNOWN_GOOD_README, KNOWN_GOOD_CHANGELOG)
+                )
+
+    def test_readme_must_name_recommend_with_a_row_and_a_link(self):
+        no_name = KNOWN_GOOD_README.replace("--recommend", "--rank", 1)
+        no_row = KNOWN_GOOD_README.replace(
+            "| `python video_subtitles.py VIDEO --recommend` | Ranks the engines. |\n", ""
+        )
+        no_link = KNOWN_GOOD_README.replace("docs/engines.md", "engines.md", 1)
+        for bad_readme in (no_name, no_row, no_link):
+            with self.subTest(readme=bad_readme[:60]):
+                self.assertNotEqual(
+                    check_recommend_docs(known_good_page(), bad_readme, KNOWN_GOOD_CHANGELOG), []
+                )
+
+    def test_changelog_entry_outside_unreleased_fails(self):
+        released_only = (
+            "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Something else.\n\n"
+            "## [0.5.0] - 2026-12-12\n\n"
+            "- Docs: the --recommend section in docs/engines.md.\n"
+        )
+        self.assertEqual(
+            check_recommend_docs(known_good_page(), KNOWN_GOOD_README, released_only),
+            ["CHANGELOG.md does not record the --recommend documentation under Unreleased"],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
