@@ -543,7 +543,7 @@ def test_no_file_left_after_20_mixed_requests(client, job_root, audio_dir, short
     real_run_job = main.run_job
 
     def maybe_boom(job):
-        if job.fields.get("language") == "boom":
+        if job.fields.get("probe") == "boom":  # a field the service ignores; language is checked
             raise RuntimeError("kaboom")
         return real_run_job(job)
 
@@ -553,7 +553,7 @@ def test_no_file_left_after_20_mixed_requests(client, job_root, audio_dir, short
         (lambda: post_audio(client, long_demo, DEMO), 422),
         (lambda: post_audio(client, big, VISITOR), 413),
         (lambda: post_audio(client, junk, VISITOR), 422),
-        (lambda: post_audio(client, short_wav, VISITOR, language="boom"), 500),
+        (lambda: post_audio(client, short_wav, VISITOR, probe="boom"), 500),
     ]
     statuses = []
     for i in range(20):

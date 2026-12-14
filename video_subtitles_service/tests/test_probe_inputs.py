@@ -113,11 +113,11 @@ def upload(client, audio: bytes, filename: bytes = b"clip.wav", **fields):
     return send(client, body_of(*parts))
 
 
-def assert_refused(r, scratch, status: int, code: str, wording: str):
-    """A 4xx with the fixed code and wording, and no file left behind."""
+def assert_refused(r, scratch, status: int, code: str, *wordings: str):
+    """A 4xx with the fixed code and one of the given table wordings, and no file left behind."""
     assert 400 <= r.status_code < 500, (r.status_code, r.text)
     assert r.status_code == status, r.text
-    assert r.json() == {"error": code, "message": ERROR_MESSAGES[wording]}
+    assert r.json() in [{"error": code, "message": ERROR_MESSAGES[w]} for w in wordings]
     assert_scratch_empty(scratch)
 
 
@@ -279,12 +279,14 @@ def test_file_name_with_nul_or_control_bytes_is_400(client, scratch, filename):
 @pytest.mark.parametrize("filename,wording", [
     (b"a" * 252 + b".wav", "bad_filename"),
     ("\u00e9".encode() * 130 + b".wav", "bad_filename"),
-    # The multipart parser's header limit refuses this one before the name is read.
-    (b"a" * 5000 + b".wav", "bad_request"),
+    # Newer python-multipart releases refuse a header this long before the name is read
+    # (bad_request wording); the release that Python 3.9 gets lets it through to the name check.
+    (b"a" * 5000 + b".wav", ("bad_request", "bad_filename")),
 ], ids=["256-bytes", "264-bytes-utf8", "5004-bytes"])
 def test_very_long_file_name_is_400(client, scratch, filename, wording):
     r = upload(client, silent_wav_bytes(), filename=filename)
-    assert_refused(r, scratch, 400, "bad_request", wording)
+    wordings = wording if isinstance(wording, tuple) else (wording,)
+    assert_refused(r, scratch, 400, "bad_request", *wordings)
 
 
 # ----------------------------------------------------------------------
