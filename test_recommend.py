@@ -1306,20 +1306,24 @@ class TestRecommendReport(RecommendCase):
         ])
 
     def test_json_stdout_holds_only_the_object_and_logs_go_to_stderr(self):
-        code, out, err = self.run_output(["--json", "--verbose"], output=None)
+        with self.assertLogs("video_subtitles", level="INFO") as logs:
+            code, out, err = self.run_output(["--json", "--verbose"], output=None)
         self.assertEqual(code, 0, err)
-        json.loads(out)  # the whole of stdout is one object
-        self.assertIn("recommend:", err)
+        json.loads(out)  # the whole of stdout is one object, though the run logged
+        self.assertIn("recommend: #1", "\n".join(logs.output))
+        self.assertNotIn("recommend:", out)
 
     def test_off_a_terminal_it_prints_toon_of_the_same_object(self):
         code, report, _ = self.run_json()
-        code, out, err = self.run_output([], output=None)
+        with mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=False):
+            code, out, err = self.run_output([], output=None)
         self.assertEqual(code, 0, err)
         self.assertNotIn("rank  engine", out)
         self.assertEqual(out.strip(), video_subtitles.encode_toon(report))
 
     def test_output_human_keeps_the_table_off_a_terminal(self):
-        code, out, _ = self.run_output([], output="human")
+        with mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=False):
+            code, out, _ = self.run_output([], output="human")
         self.assertEqual(code, 0)
         self.assertIn("rank", out.splitlines()[0])
 
@@ -1344,7 +1348,8 @@ class TestRecommendReport(RecommendCase):
         os.chdir(cwd)
         self.addCleanup(os.chdir, old)
         for output, argv in (("human", []), (None, []), (None, ["--json"])):
-            with self.subTest(output=output, argv=argv):
+            with self.subTest(output=output, argv=argv), \
+                    mock.patch.object(video_subtitles, "_stdout_is_terminal", return_value=output == "human"):
                 code, _, err = self.run_output(argv, output=output)
                 self.assertEqual(code, 0, err)
                 self.assertEqual(sorted(p for p in self.root.rglob("*") if p != cwd), before)
@@ -1365,6 +1370,19 @@ class TestRecommendReport(RecommendCase):
         self.assertEqual(code, 1)
         self.assertIsNone(report["copy_line"])
         self.assertFalse(any(e["passed"] for e in report["engines"]))
+
+    def test_a_reference_ranking_shows_the_reference_wer_and_says_so(self):
+        config = video_subtitles.parse_engines_config({"engines": ENGINES}, "test")
+        scores = ranked(engine_score("large", 0.2, reference_wer=0.1), engine_score("small", 0.1, reference_wer=0.3))
+        report = video_subtitles.recommend_report(
+            self.video, "fr", "audio track", [SampleClip(pieces=[(60.0, 120.0)])], True, scores, config
+        )
+        self.assertIs(report["reference"], True)
+        self.assertEqual([e["reference_wer"] for e in report["engines"]], [0.1, 0.3])
+        lines = video_subtitles.recommend_report_lines(report)
+        self.assertIn("reference: spoken-language subtitles; ranked by WER against them", lines)
+        self.assertIn("clip 1: 00:01:00.000-00:02:00.000", lines)
+        self.assertEqual(lines[-1], "fr: [large, small]")
 
     def test_exit_0_when_one_engine_passes(self):
         for label in ("small", "large-v3"):
