@@ -3593,6 +3593,45 @@ class TestFromSubs(unittest.TestCase):
         self.assertIn("'ep.xx.srt': tag 'xx' is not a known language; not used as a source", logs)
         self.mocks.transcribe.assert_not_called()
 
+    def test_target_language_file_is_never_a_source_with_overwrite(self):
+        # --overwrite skips 06's guard, so the target-language file must be left out here too
+        self.write("ep.en.srt", ["Hello", "Where are you going?"])
+        code, logs = self.run_main(["--skip-lang-check", "--overwrite"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"no usable subtitles for {self.video}: looked for ko in {self.temp_dir}", logs)
+        self.mocks.llm.assert_not_called()
+        self.mocks.transcribe.assert_not_called()
+
+    def test_upper_case_extensions_are_found(self):
+        for name, content in (("ep.sv.SRT", source_srt(SWEDISH_LINES)),
+                              ("ep.sv.VTT", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHej där\n")):
+            with self.subTest(name=name):
+                source = self.write(name, content=content)
+                code, logs = self.run_main(["--skip-lang-check", "--overwrite"])
+                self.assertEqual(code, 0, logs)
+                self.assertEqual(self.translated_sources()[0], "Hej där")
+                self.assertIn(f"'{source}'", logs)
+                source.unlink()
+
+    def test_source_with_no_cue_text_is_skipped_for_the_next_candidate(self):
+        self.write("ep.da.srt", ["Hej med dig", "Mange tak"])
+        for name, content in (("ep.sv.srt", ""), ("ep.sv.vtt", "WEBVTT\n\n")):
+            with self.subTest(name=name):
+                empty = self.write(name, content=content)
+                code, logs = self.run_main(["--skip-lang-check", "--overwrite"], from_subs="sv,da")
+                self.assertEqual(code, 0, logs)
+                self.assertIn(f"'{empty.name}' has no subtitle text; not used as a source.", logs)
+                self.assertEqual(self.translated_sources(), ["Hej med dig", "Mange tak"])
+                empty.unlink()
+
+    def test_only_empty_sources_fail_with_no_usable_subtitles(self):
+        self.write("ep.sv.srt", content="1\r\n00:00:01,000 --> 00:00:02,000\r\n<i></i>\r\n")
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"no usable subtitles for {self.video}: looked for ko, sv in {self.temp_dir}", logs)
+        self.mocks.llm.assert_not_called()
+        self.assertFalse((self.temp_dir / "ep.en.srt").exists())
+
     def test_looping_source_stops_at_the_loop_gate(self):
         self.write("ep.sv.srt", ["Hej"] + ["Vi ses"] * 12 + ["Tack"])
         code, logs = self.run_main(["--skip-lang-check"])
