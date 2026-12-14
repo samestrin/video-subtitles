@@ -303,6 +303,11 @@ class TestImageJob(unittest.TestCase):
         self.assertIn("docker run", runs)
         self.assertRegex(runs, r"curl[^\n]*(?:--fail|-f)[^\n]*/healthz")
         self.assertIn("--retry-all-errors", runs)
+        self.assertRegex(runs, r'curl[^\n]*(?:--fail|-f)[^\n]*:\$\{port\}/"')
+
+    def test_dockerfile_sets_the_web_root_explicitly(self):
+        dockerfile = (Path(__file__).resolve().parent / "Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("VIDEO_SUBTITLES_WEB_ROOT=/app/web", dockerfile)
 
     def test_image_job_builds_and_checks_healthz(self):
         job = load_workflow()["jobs"].get("image")
@@ -371,6 +376,15 @@ class TestReleaseWorkflow(unittest.TestCase):
             ),
             "a read-only job must run `uv build` (both sdist and wheel)",
         )
+
+    def test_verify_job_checks_the_tag_and_runs_the_tests_before_anything_is_built(self):
+        jobs = self.workflow["jobs"]
+        runs = "\n".join(step.get("run", "") for step in jobs["verify"]["steps"])
+        self.assertIn("GITHUB_REF_NAME#v", runs)
+        self.assertIn("pyproject.toml", runs)
+        self.assertIn("uv run pytest", runs)
+        self.assertEqual(jobs["build"]["needs"], "verify")
+        self.assertEqual(jobs["publish-image"]["needs"], "verify")
 
     def test_no_pypi_upload(self):
         for step in all_steps(self.workflow):

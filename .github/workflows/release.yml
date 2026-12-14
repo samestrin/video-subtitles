@@ -1,6 +1,6 @@
 name: Release
 
-# On a v* tag: build the sdist and wheel, attach them to a GitHub release,
+# On a v* tag: check the tag against pyproject.toml and run the tests, build the sdist and wheel, attach them to a GitHub release,
 # and publish the GHCR image with the leading v stripped. No PyPI upload.
 # Only the release job gets contents: write; only publish-image gets
 # packages: write. Every third-party action is pinned to a full commit SHA.
@@ -13,7 +13,32 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    # Nothing is built or published unless the tag matches pyproject.toml and the tests pass.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+      - name: Check that the tag matches the pyproject version
+        run: |
+          project=$(grep -m1 '^version = ' pyproject.toml | cut -d '"' -f 2)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$project" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match pyproject version ${project}" >&2
+            exit 1
+          fi
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install package and test dependencies
+        run: uv sync --locked --extra service
+      - name: Tests
+        run: uv run pytest
+
   build:
+    needs: verify
     # GitHub-hosted runners only, like ci.yml: no job of a public repo runs
     # on a self-hosted machine.
     runs-on: ubuntu-latest
@@ -54,6 +79,7 @@ jobs:
 
   publish-image:
     name: Publish GHCR image
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: read

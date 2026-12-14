@@ -31,6 +31,7 @@ The settings are read from the server's environment; provider keys and demo code
 - **`DEMO_GATEWAY_URL`** — the URL of the gateway the demo codes run through (for example a litellm proxy). It fails closed: while it is unset, the demo routes answer `503` with the fixed error `demo_unavailable` and nothing runs a model.
 - **`MAX_CONCURRENT_JOBS`** — how many `POST /v1/subtitles` jobs may run at once; a positive integer, default `2`. While that many jobs are already running, the service refuses the request with `429` and a `Retry-After` header before any model call, and a job's slot is freed when it finishes, after success and failure alike. An unset or invalid value (blank, not an integer, zero or negative) falls back to the default, never to unlimited.
 - **`VIDEO_SUBTITLES_SERVICE_TMPDIR`** — optional: where the service writes its per-job upload directories. Unset means the system temp directory.
+- **`VIDEO_SUBTITLES_WEB_ROOT`** — optional: the folder the service serves the demo page from. The Docker image sets it to `/app/web`. Unset means the `web` folder next to the package.
 
 ## Limits
 

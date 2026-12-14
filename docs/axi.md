@@ -15,7 +15,7 @@ AXI (Agent eXperience Interface) mode gives agents one structured result on stdo
 | `VIDEO_SUBTITLES_OUTPUT=human` | Original human-readable output everywhere, including pipes and cron. |
 | `VIDEO_SUBTITLES_OUTPUT=axi` | AXI mode everywhere, including a terminal. |
 
-The default `VIDEO_SUBTITLES_OUTPUT=auto` keeps the original text output for a person at a terminal and selects AXI off a terminal. Set `VIDEO_SUBTITLES_OUTPUT=human` to preserve the old input when scripts call the CLI. Set it to `axi` to force AXI even on a terminal. The setting can come from the shell or `.env`; the shell wins. Explicit `--axi`, `--json` and `--min` flags always force AXI. Any other setting value is a usage error with exit 2. `--help` remains ordinary help text.
+The default `VIDEO_SUBTITLES_OUTPUT=auto` keeps the original text output for a person at a terminal and selects AXI off a terminal. Set `VIDEO_SUBTITLES_OUTPUT=human` to preserve the old output when scripts call the CLI. Set it to `axi` to force AXI even on a terminal. The setting can come from the shell, or from `.env` in a source checkout; the shell wins. Explicit `--axi`, `--json` and `--min` flags always force AXI. Any other setting value is a usage error with exit 2. `--help` remains ordinary help text.
 
 `--show-engines` always prints its human-readable table unless `--axi` is explicit. Automatic AXI selection does not block it.
 
@@ -50,7 +50,7 @@ A completed generation run prints one object with `files` and `summary`. Each su
 | `files[].path` | string | Output path. |
 | `files[].language` | string | Subtitle language code, or `und` if it cannot be determined. |
 | `files[].cues` | integer | Number of subtitle cues represented by the output. |
-| `files[].duration` | number | Media duration in seconds, rounded to milliseconds. It is `0` when existing subtitles are reused and no duration was measured. |
+| `files[].duration` | number | Media duration in seconds, rounded to milliseconds. It is `0` when existing subtitles are reused (including `--repair-only`) and no duration was measured. |
 | `files[].engine` | string | The selected model name, or the engine name from the engines file. |
 | `summary.videos` | integer | Number of videos discovered for this run. |
 | `summary.succeeded` | integer | Videos processed successfully, including runs that wrote no file because nothing needed repair. |

@@ -8,7 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- AXI output mode in the main `video-subtitles` CLI (unreleased, planned 0.5.0).
+- `--recommend` with `--llm-url` and `--llm-model` asks the chat model once which engine's text reads best, under shuffled labels A, B, C, and prints its one-line reason next to each engine. The answer only reorders passing engines within 0.02 agreement WER of each other; it never lifts a failing engine or changes a ranking by reference subtitles. An invalid reply or an API error is a warning and the ranking stays.
+
+## [0.5.0] - 2026-12-12
+
+### Added
+
+- AXI output mode in the main `video-subtitles` CLI.
 - `--axi` selects TOON output; redirected stdout selects AXI automatically.
 - Interactive terminal output stays unchanged.
 - Generation reports each written subtitle or embedded-video path with its language, cue count, duration and engine.
@@ -20,15 +26,32 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Inapplicable flags (`--show-engines` with an explicit `--axi`, `--min` for a check or with `--json`) are usage errors.
 - The AXI schema, behavior, evidence and remaining gaps are documented in `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference.
 - `test_axi.py` exercises the real CLI behavior and parses its output.
-- `--recommend VIDEO` transcribes each sample clip with every engine in the engines file, or only those named in the new `--engines a,b` (at least 2), loading local engines one at a time. An engine that fails or times out on a clip is logged as failed (API keys redacted) and the run goes on.
-- `--recommend` scores each engine on its clips: a loop, cues in another language than the spoken one, or a failed clip fails the engine and ranks it last; speech without cues is reported but never fails it. Passing engines rank by word error rate against reference subtitles in the spoken language when given, else by agreement with the other passing engines.
-- `--recommend` with `--llm-url` and `--llm-model` asks the chat model once which engine's text reads best, under shuffled labels A, B, C, and prints its one-line reason next to each engine. The answer only reorders passing engines within 0.02 agreement WER of each other; it never lifts a failing engine or changes a ranking by reference subtitles. An invalid reply or an API error is a warning and the ranking stays.
+- `--check` TOON output shows at most 50 findings per file with a `shown` count and a hint; `--full` prints all of them. Suggestions are deduplicated.
+- An agent skill in `skills/video-subtitles/SKILL.md`, a README section "Use with agents", and worked examples in `--help`; a test keeps the skill commands equal to the home view.
+- The release workflow checks the tag against the `pyproject.toml` version and runs the tests before building or publishing.
+- Package metadata: classifiers, Changelog and Issues links, and a description that covers Whisper, Parakeet, translation and AXI output.
+- `--recommend VIDEO` (epic 10): finds the video's spoken language, picks sample clips of its speech spread over the video so intro music and silence are skipped (`--sample-clips N`, 1-10, default 3; `--sample-seconds S`, 10-300, default 60), transcribes each clip with every engine in the engines file, or only those named in the new `--engines a,b` (at least 2), loading local engines one at a time, and ranks the engines. An engine that fails or times out on a clip is logged as failed (API keys redacted) and the run goes on. Each engine is scored with the epic 07 checks: a loop, cues in another language than the spoken one, or a failed clip fails the engine and ranks it last; speech without cues is reported but never fails it. Passing engines rank by agreement (word error rate against the other passing engines). Ranking by word error rate against reference subtitles in the spoken language is built, but no reference is passed in yet, so every run ranks by agreement. It logs the language, the clips and the ranking, writes nothing and deletes its temporary clips; a video with no speech, or whose audio cannot be read, exits with code 1.
+- Groundwork for translating from existing subtitles (epic 09, no new option yet): the spoken language of a video is looked up from `--language`, then the default audio track's language tag, then a 30-second local Whisper probe, and engine selection shares that probe; third-party SRT/WebVTT sources are read with a cp1252 fallback (with a warning naming the file) and their styling tags are stripped.
 
 ### Fixed
 
-- Review fixes: reused source subtitles remain in memory without `--overwrite`; completed work is refused before engine setup; embed output rows name only files actually written; AXI stderr suppresses dependency INFO logs; checks force Hugging Face offline mode; paths-only no-ops are explicit; suggestions use the console-script name and omit `--axi`; unknown flags suggest close matches; unreadable inputs and output-name collisions are usage errors; dependency and OS error details are sanitized; overridden engine files warn; `--version`/`-V` and the no-argument home view are available; empty TOON arrays are verified with the official TOON 4.4 decoder.
+- `--version` answers without importing the speech-to-text libraries (about 0.2 s instead of 0.26 s).
+- The home view prints the absolute `bin` path and honors human mode.
+- The program name in usage text is not taken from `argv` under pytest.
+- Usage hints are concrete, a successful result carries a `next` step, and "Did you mean" suggests the fixed flag.
+- `--verbose` in AXI mode shows diagnostics.
+- A single-file input must have a video extension.
+- `--json` or `--min` with `--show-engines` is a usage error.
+- `--api-timeout` and `--temperature` must be finite numbers.
+- The output-name collision message suggests renaming an input only.
+- `--embed` with an existing sidecar subtitle no longer loads the model.
+- Speech-to-text error text no longer names `faster-whisper-server`.
+- The image CI job fetches the web page (`/`) as well as `/healthz`, and the Docker image sets the web root explicitly with `VIDEO_SUBTITLES_WEB_ROOT`.
+- The changelog no longer claims that checks force Hugging Face offline mode; the code has no such toggle.
+- Docs: `VIDEO_SUBTITLES_OUTPUT` overrides the terminal rule, `.env` applies only in a source checkout, duration is 0 with `--repair-only`, `--check` may write the runtime's own cache, one Python recommendation (3.12), and the README pins the install to `v0.5.0` and the Docker image to `0.5.0`.
+- `docs/axi-audit.md` is rewritten against the fixed behavior, with each exception justified.
+- Review fixes: reused source subtitles remain in memory without `--overwrite`; completed work is refused before engine setup; embed output rows name only files actually written; AXI stderr suppresses dependency INFO logs; paths-only no-ops are explicit; suggestions use the console-script name and omit `--axi`; unknown flags suggest close matches; unreadable inputs and output-name collisions are usage errors; dependency and OS error details are sanitized; overridden engine files warn; `--version`/`-V` and the no-argument home view are available; empty TOON arrays are verified with the official TOON 4.4 decoder.
 - Install metadata restricts Python to `>=3.9,<3.14`; installation documents Python 3.12 and `uv tool upgrade`; the service package is named `video_subtitles_service`; release publishing anonymously verifies the public GHCR manifest.
-
 - The media-length probes (`probe_media_duration`, the service's `probe_duration`) and the voice-clip cut pass ffprobe/ffmpeg the resolved absolute path, so an input named like an option (`-i evil.wav`) is never read as one; a new audit test checks every ffmpeg/ffprobe call with hostile names and walks the service routes for command, path or URL fields.
 - AXI mode follows the parsed `--axi` option: abbreviated flags are usage errors, and a path named `--axi` after `--` keeps legacy terminal output (review follow-up).
 - `POST /v1/subtitles` refuses more hostile input with a plain 4xx (found by the odd-input probe, epic 05). An unknown `language` is now `400 unsupported_language`, like `translate_to` already was; before, any text was passed on to speech-to-text. Both language fields are now checked before the audio is probed and before any model call. An upload with more than 16 multipart parts, or an audio file name with `..`, a control character (NUL included) or over 255 bytes, is `400 bad_request`. A WAV whose header claims more audio than the file holds (truncated, or a size that lies) is `422 audio_unreadable`.
@@ -172,7 +195,8 @@ First MVP release.
 - Progress bar for local transcription.
 - Unit test suite (94 tests, 97% line coverage) and an end-to-end verification script (`verify_video_subtitles.py`).
 
-[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/samestrin/video-subtitles/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/samestrin/video-subtitles/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/samestrin/video-subtitles/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/samestrin/video-subtitles/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/samestrin/video-subtitles/compare/v0.1.0...v0.2.0

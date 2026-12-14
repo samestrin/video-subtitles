@@ -355,7 +355,8 @@ class TestShowEngines(unittest.TestCase):
 
     def test_missing_input_shows_the_home_view(self):
         stdout = io.StringIO()
-        with contextlib.redirect_stdout(stdout):
+        with contextlib.redirect_stdout(stdout), \
+                mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "axi"}):
             code = main([])
         self.assertEqual(code, 0)
         self.assertIn("bin:", stdout.getvalue())

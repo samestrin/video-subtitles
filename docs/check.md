@@ -1,6 +1,6 @@
 # Check your subtitles
 
-`--check` reads subtitles you already have and tells you what is wrong with them and which settings to try next. It calls no speech-to-text or translation model, makes no network request and writes nothing, so it is safe to run on a finished file, a hand-edited file, or a whole season before you start over. Because results depend on the model and the settings, the fastest way to a good file is to measure, change one setting, and measure again.
+`--check` reads subtitles you already have and tells you what is wrong with them and which settings to try next. It calls no speech-to-text or translation model, makes no network request and writes no subtitle or project files (the speech-to-text runtime may write its own cache), so it is safe to run on a finished file, a hand-edited file, or a whole season before you start over. Because results depend on the model and the settings, the fastest way to a good file is to measure, change one setting, and measure again.
 
 ```bash
 # A video: its subtitle files are found the same way a run writes them
