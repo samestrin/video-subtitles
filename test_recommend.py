@@ -240,6 +240,7 @@ class RecommendCase(unittest.TestCase):
         self.transcriptions = []  # (engine label, clip WAV name, build_cues options), in call order
         self.live_models = []  # weak references to every local model loaded
         self.failing = {}  # engine label -> exception its build_cues call raises
+        self.overlaps = []  # (model loaded, models still alive) for each overlapping load
 
     def write_engines(self, engines, name="engines.json"):
         path = self.root / name
@@ -249,7 +250,9 @@ class RecommendCase(unittest.TestCase):
     def fake_load_whisper_model(self, model_size, device=None, compute_type=None):
         gc.collect()
         alive = [ref().size for ref in self.live_models if ref() is not None]
-        self.assertEqual(alive, [], f"loading {model_size} while {alive} is still loaded")
+        if alive:
+            # Kept apart: the run records an exception raised here as a failed engine and goes on
+            self.overlaps.append((model_size, alive))
         model = FakeModel(model_size)
         self.live_models.append(weakref.ref(model))
         return model, "cpu", "int8"
@@ -497,6 +500,7 @@ class TestRecommendEngines(RecommendCase):
         self.assertEqual(self.labels(), [
             (label, f"clip{n}.wav") for label in ("small", "large-v3", "api:parakeet") for n in (1, 2, 3)
         ])
+        self.assertEqual(self.overlaps, [])
         self.assertEqual(self.temp_files(), [])
 
     def test_each_transcription_has_the_language_and_no_repair_fill_or_fallback(self):
@@ -534,7 +538,9 @@ class TestRecommendEngines(RecommendCase):
         self.engines_file.write_text(json.dumps({"engines": engines, "default": ["small"]}), encoding="utf-8")
         code, err, _ = self.run_human(["--recommend", str(self.video)])
         self.assertEqual(code, 0, err)
-        # fake_load_whisper_model asserts no earlier model is alive when the next one loads
+        # fake_load_whisper_model records any earlier model still alive when the next one loads
+        self.assertEqual(self.overlaps, [])
+        self.assertEqual(len(self.transcriptions), 12)
         self.assertEqual([c.kwargs["model_size"] for c in self.load_whisper_model.call_args_list],
                          ["small", "large-v3", "tiny"])
         gc.collect()
@@ -625,6 +631,9 @@ class TestRecommendEngines(RecommendCase):
         self.assert_usage_error(
             [str(self.video), "--engines", "small,large"], "--engines works only with --recommend"
         )
+
+    def test_show_engines_refuses_engines(self):
+        self.assert_usage_error(["--show-engines", "--engines", "small,large"], "--engines works only with --recommend.")
 
     def test_check_refuses_engines(self):
         self.assert_usage_error(
