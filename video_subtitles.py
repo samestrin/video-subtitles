@@ -5122,6 +5122,230 @@ def run_check(
 
 
 # ----------------------------------------------------------------------
+# Recommend: try every engine on sample clips of one video
+# ----------------------------------------------------------------------
+
+# Options --recommend cannot be combined with (dests); --model, --api-url and --task translate are
+# refused apart, below
+RECOMMEND_REFUSED = {"translate_to", "embed", "overwrite", "repair_only", "check", "from_subs"}
+RECOMMEND_ENGINE_OPTIONS_MESSAGE = "--recommend compares the engines in the engines file; drop --model/--api-url"
+NO_SPEECH_MESSAGE = "no speech found in {video}; nothing to compare"
+SAMPLE_CLIPS_RANGE = (1, 10)
+SAMPLE_SECONDS_RANGE = (10, 300)
+_SAMPLE_EPSILON = 1e-9
+
+
+class NoSpeechError(RuntimeError):
+    pass
+
+
+@dataclasses.dataclass
+class SampleClip:
+    """
+    One sample clip: the video-clock spans (start, end) its WAV holds, back to back. A window is one
+    span; the short-video clip holds every speech region, so its time map is piecewise.
+    """
+
+    pieces: List[Tuple[float, float]]
+    wav_path: Optional[Path] = None
+
+    @property
+    def start(self) -> float:
+        return self.pieces[0][0]
+
+    @property
+    def end(self) -> float:
+        return self.pieces[-1][1]
+
+    @property
+    def duration(self) -> float:
+        return sum(end - start for start, end in self.pieces)
+
+    def to_video(self, seconds: float, end: bool = False) -> float:
+        """
+        The video time of a time in the clip's WAV. On a seam between two pieces a start opens the
+        next piece and an end (end=True) closes the previous one.
+        """
+        offset = 0.0
+        for piece_start, piece_end in self.pieces:
+            length = piece_end - piece_start
+            if seconds < offset + length or (end and seconds <= offset + length):
+                return piece_start + max(0.0, seconds - offset)
+            offset += length
+        return self.pieces[-1][1] + (seconds - offset)
+
+
+@dataclasses.dataclass
+class RecommendSample:
+    """The video's speech regions (video clock) and the clips cut from them."""
+
+    speech_regions: List[Tuple[float, float]]
+    clips: List[SampleClip]
+
+
+def shift_clip_cues(cues: Sequence[SubtitleCue], clip: SampleClip) -> List[SubtitleCue]:
+    """An engine's cues for a clip (clip clock) as new cues on the video clock."""
+    return [
+        SubtitleCue(cue.index, clip.to_video(cue.start), clip.to_video(cue.end, end=True), cue.lines)
+        for cue in cues
+    ]
+
+
+def _speech_in(regions: Sequence[Tuple[float, float]], start: float, end: float) -> float:
+    return sum(max(0.0, min(r_end, end) - max(r_start, start)) for r_start, r_end in regions)
+
+
+def _video_time_at_speech(regions: Sequence[Tuple[float, float]], seconds: float) -> float:
+    """The video time at which seconds of speech have been heard."""
+    heard = 0.0
+    for start, end in regions:
+        if heard + (end - start) >= seconds:
+            return start + (seconds - heard)
+        heard += end - start
+    return regions[-1][1]
+
+
+def pick_sample_clips(
+    regions: Sequence[Tuple[float, float]], count: int, seconds: float
+) -> List[SampleClip]:
+    """
+    count clips of seconds each, spread over the video: the speech time is split into count equal
+    parts and each clip is the window with the most speech inside its part (the earliest on a tie).
+    With less speech than count x seconds, one clip of every speech region. No speech: no clip.
+    """
+    regions = sorted((float(start), float(end)) for start, end in regions if end > start)
+    if not regions:
+        return []
+    total = sum(end - start for start, end in regions)
+    if total < count * seconds - _SAMPLE_EPSILON:
+        return [SampleClip(pieces=regions)]
+    bounds = [regions[0][0]] + [_video_time_at_speech(regions, total * k / count) for k in range(1, count)]
+    bounds.append(regions[-1][1])
+    clips = []
+    for low, high in zip(bounds, bounds[1:]):
+        latest = max(low, high - seconds)
+        # The speech in a window is piecewise linear in its start, so its maximum is where the
+        # window starts at a region start or ends at a region end, or at the part's edges
+        near = [(start, end) for start, end in regions if end > low and start < high]
+        candidates = {low, latest}
+        for start, end in near:
+            candidates.update((start, end - seconds))
+        best_start, best_speech = low, -1.0
+        for candidate in sorted(c for c in candidates if low <= c <= latest):
+            speech = _speech_in(near, candidate, candidate + seconds)
+            if speech > best_speech + _SAMPLE_EPSILON:
+                best_start, best_speech = candidate, speech
+        clips.append(SampleClip(pieces=[(best_start, best_start + seconds)]))
+    return clips
+
+
+def write_clip_wav(source: Path, clip: SampleClip, path: Path) -> Path:
+    """Copies the clip's pieces of the 16 kHz mono source WAV, back to back, into a WAV at path."""
+    import wave
+
+    with wave.open(str(source), "rb") as src, wave.open(str(path), "wb") as dst:
+        rate, total_frames = src.getframerate(), src.getnframes()
+        dst.setparams(src.getparams())
+        for start, end in clip.pieces:
+            first = min(total_frames, max(0, int(round(start * rate))))
+            last = min(total_frames, max(first, int(round(end * rate))))
+            src.setpos(first)
+            dst.writeframes(src.readframes(last - first))
+    return path
+
+
+@contextlib.contextmanager
+def sample_clips(
+    video_path: Path, count: int, seconds: float, timeout: float = 600.0
+) -> Generator[RecommendSample, None, None]:
+    """
+    Extracts the video's audio once, finds its speech and writes the picked clips as temporary 16 kHz
+    WAVs. Every temporary file is deleted on exit, after success or an exception. Raises
+    NoSpeechError when the voice detector finds no speech.
+    """
+    clip_dir = Path(tempfile.mkdtemp(prefix="video-subtitles-recommend-"))
+    try:
+        with extract_audio_track(video_path, timeout=timeout, temp_dir=clip_dir) as wav_path:
+            regions = detect_speech_regions(wav_path)
+            clips = pick_sample_clips(regions, count, seconds)
+            if not clips:
+                raise NoSpeechError(NO_SPEECH_MESSAGE.format(video=video_path))
+            for number, clip in enumerate(clips, 1):
+                clip.wav_path = write_clip_wav(wav_path, clip, clip_dir / f"clip{number}.wav")
+        yield RecommendSample(speech_regions=list(regions), clips=clips)
+    finally:
+        shutil.rmtree(clip_dir, ignore_errors=True)
+
+
+def log_sample_clips(sample: RecommendSample) -> None:
+    for number, clip in enumerate(sample.clips, 1):
+        spans = ", ".join(f"{format_timestamp(start, '.')}-{format_timestamp(end, '.')}" for start, end in clip.pieces)
+        logger.info(f"recommend: clip {number}: {spans} ({clip.duration:.1f} s)")
+
+
+def recommend_usage_error(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
+) -> Optional[str]:
+    """The usage error of a --recommend command line, or None when it is valid."""
+    supplied = supplied_options(argv)
+    option_names = {a.dest: max(a.option_strings, key=len) for a in parser._actions if a.option_strings}
+    refused = sorted(option_names[dest] for dest in supplied & RECOMMEND_REFUSED if dest in option_names)
+    if args.task == "translate":
+        refused.append("--task translate")
+    if refused:
+        return f"--recommend cannot be combined with {', '.join(refused)}."
+    if args.model is not None or args.api_url:
+        return RECOMMEND_ENGINE_OPTIONS_MESSAGE
+    if args.input is not None:
+        return "--recommend takes the video as its value; drop INPUT."
+    for name, value, (low, high) in (
+        ("--sample-clips", args.sample_clips, SAMPLE_CLIPS_RANGE),
+        ("--sample-seconds", args.sample_seconds, SAMPLE_SECONDS_RANGE),
+    ):
+        if not low <= value <= high:
+            return f"{name} must be between {low} and {high} (got {value})."
+    if args.recommend.is_dir():
+        return f"--recommend takes one video file, not a directory: '{args.recommend}'."
+    if not args.recommend.is_file():
+        return f"--recommend: no such file: '{args.recommend}'."
+    return None
+
+
+def run_recommend(
+    parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
+) -> int:
+    """
+    --recommend VIDEO: picks --sample-clips clips of --sample-seconds of speech from one video and
+    resolves its spoken language. Exit EXIT_USAGE (2) on usage errors, 1 when there is no speech or
+    the audio cannot be read.
+    """
+    error = recommend_usage_error(parser, args, argv)
+    if error:
+        parser.error(error)
+    video = args.recommend
+    language, source = spoken_language(video, language=args.language)
+    logger.info(f"recommend: spoken language {language or 'unknown'} (from {source})")
+    try:
+        with sample_clips(video, args.sample_clips, args.sample_seconds, timeout=args.api_timeout) as sample:
+            log_sample_clips(sample)
+    except NoSpeechError as e:
+        return _recommend_error("no_speech", str(e), "Pick a video with speech in its main audio track.", args)
+    except (RuntimeError, OSError, ValueError) as e:
+        return _recommend_error(
+            "audio_unreadable", str(e), "Check that the video has an audio track and FFmpeg is on PATH.", args
+        )
+    return 0
+
+
+def _recommend_error(code: str, message: str, hint: str, args: argparse.Namespace) -> int:
+    if args.axi:
+        print_axi_error(code, message, hint, args.json)
+    else:
+        logger.error(message)
+    return 1
+
+
+# ----------------------------------------------------------------------
 # CLI Interface
 # ----------------------------------------------------------------------
 
@@ -5306,7 +5530,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="Path to a video file or directory of videos (batch mode). "
              "With --check: one video (its subtitle files are found by name) or one .srt/.vtt file. "
-             "Optional with --show-engines, which needs no video.",
+             "Optional with --show-engines, which needs no video; omitted with --recommend, which takes the video.",
     )
     parser.add_argument(
         "--engines-file",
@@ -5343,6 +5567,28 @@ def build_parser() -> argparse.ArgumentParser:
              "in the subtitle files of PATH and compare a translation with its source (with "
              "--language and --translate-to, or --against), with no model call and no network. "
              "Writes nothing.",
+    )
+    parser.add_argument(
+        "--recommend",
+        type=Path,
+        default=None,
+        metavar="VIDEO",
+        help="Try every engine in the engines file on a few sample clips of one video and rank them "
+             "for its spoken language. Writes nothing.",
+    )
+    parser.add_argument(
+        "--sample-clips",
+        type=int,
+        default=3,
+        metavar="N",
+        help="With --recommend: how many clips to take, spread over the video's speech (1-10).",
+    )
+    parser.add_argument(
+        "--sample-seconds",
+        type=int,
+        default=60,
+        metavar="S",
+        help="With --recommend: the length of each clip in seconds (10-300).",
     )
     parser.add_argument(
         "--against",
@@ -5673,6 +5919,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.show_engines:
         if args.check:
             parser.error("--check and --show-engines cannot be combined.")
+        if args.recommend is not None:
+            parser.error("--recommend cannot be combined with --show-engines.")
         if explicit_axi:
             parser.error("--show-engines has no AXI schema; remove --axi.")
         try:
@@ -5682,7 +5930,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return EXIT_USAGE
         print(describe_engines(config))
         return 0
-    if args.input is None:
+    if args.input is None and args.recommend is None:
         parser.error("the following arguments are required: input")
 
     for name, value in (
@@ -5700,6 +5948,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         ("--min-music-gap", args.min_music_gap)):
         if not value > 0:
             parser.error(f"{name} must be greater than 0 (got {value}).")
+    if args.recommend is not None:
+        return run_recommend(parser, args, raw_argv)
     if args.check:
         previous_offline = os.environ.get("HF_HUB_OFFLINE")
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -5712,6 +5962,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 os.environ["HF_HUB_OFFLINE"] = previous_offline
     if args.against is not None:
         parser.error("--against works only with --check.")
+    if {"sample_clips", "sample_seconds"} & supplied_options(raw_argv):
+        parser.error("--sample-clips and --sample-seconds work only with --recommend.")
     if args.repair_only:
         if not args.translate_to or not args.language:
             parser.error("--repair-only works on an existing pair: it needs --translate-to and --language.")

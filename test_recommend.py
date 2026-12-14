@@ -90,7 +90,9 @@ class TestPickSampleClips(unittest.TestCase):
         clips = pick_sample_clips(LONG_SPEECH, 3, 60)
         # Each third holds one dense scene (5.5 s of speech in every 6 s); the clip lands on it
         for clip, base in zip(clips, BLOCK_STARTS):
-            self.assertGreaterEqual(clip.start, base + 800 - 1e-6)
+            # Windows that hold the same speech tie and the earliest wins, so a clip may start up to
+            # one gap (0.5 s) before the scene's first region
+            self.assertGreaterEqual(clip.start, base + 800 - 0.5 - 1e-6)
             self.assertLessEqual(clip.end, base + 920 + 1e-6)
             self.assertGreaterEqual(overlap(LONG_SPEECH, clip.start, clip.end), 54.0)
 
@@ -145,6 +147,11 @@ class TestClipTimeMap(unittest.TestCase):
         self.assertAlmostEqual(clip.to_video(15.0, end=True), 20.0)  # an end on a seam closes the previous one
         self.assertAlmostEqual(clip.to_video(60.0), 95.0)
         self.assertAlmostEqual(clip.to_video(85.0, end=True), 120.0)
+
+    def test_a_time_past_the_clip_end_runs_on_from_the_last_piece(self):
+        # An engine can return a cue end a little past the clip's audio
+        clip = SampleClip(pieces=[(5.0, 20.0), (30.0, 70.0)])
+        self.assertAlmostEqual(clip.to_video(56.0, end=True), 71.0)
 
     def test_cues_are_shifted_onto_the_video_clock(self):
         clip = SampleClip(pieces=[(5.0, 20.0), (30.0, 70.0)])
@@ -364,6 +371,11 @@ class TestRecommendUsageErrors(RecommendCase):
                       ["--model", "small", "--api-url", "http://gpu:8000"]):
             with self.subTest(extra=extra):
                 self.assert_usage_error(["--recommend", str(self.video), *extra], message)
+
+    def test_show_engines_exits_2(self):
+        self.assert_usage_error(
+            ["--recommend", str(self.video), "--show-engines"], "--recommend cannot be combined with --show-engines."
+        )
 
     def test_a_directory_exits_2(self):
         self.assert_usage_error(["--recommend", str(self.root)], "--recommend takes one video file", str(self.root))
