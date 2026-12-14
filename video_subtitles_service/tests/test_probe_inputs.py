@@ -341,9 +341,47 @@ def test_missing_file_is_left_to_ffprobe(tmp_path):
     assert wav_claims_more_than_it_holds(tmp_path / "gone.wav") is False
 
 
-def test_wav_with_endless_empty_chunks_is_refused_without_walking_them_all(tmp_path):
-    """No real WAV has dozens of chunks before its data; the walk stops and refuses it."""
+def junk_chunk_wav(chunks: int) -> bytes:
+    """A valid 0.2 s WAV with `chunks` empty JUNK chunks between fmt and data."""
+    body = b"WAVE" + b"fmt " + struct.pack("<I", 16) + struct.pack("<HHIIHH", 1, 1, 8000, 8000, 1, 8)
+    body += b"JUNK\0\0\0\0" * chunks
+    body += b"data" + struct.pack("<I", 1600) + b"\x80" * 1600
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+@pytest.mark.parametrize("chunks", [63, 100, 200_000])
+def test_valid_wav_with_many_chunks_before_data_is_left_to_ffprobe(tmp_path, chunks):
+    """The walk is bounded, but reaching the bound is not proof of a lie: ffprobe decides."""
     path = tmp_path / "chunks.wav"
-    body = b"WAVE" + b"junk\0\0\0\0" * 200_000 + b"data" + struct.pack("<I", 2) + b"\x80\x80"
-    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
-    assert wav_claims_more_than_it_holds(path) is True
+    path.write_bytes(junk_chunk_wav(chunks))
+    assert wav_claims_more_than_it_holds(path) is False
+
+
+@needs_ffmpeg
+def test_valid_wav_with_63_junk_chunks_is_200(client, scratch):
+    r = upload(client, junk_chunk_wav(63), filename=b"chunks.wav")
+    assert r.status_code == 200, r.text
+    assert_scratch_empty(scratch)
+
+
+# ----------------------------------------------------------------------
+# Order: both language fields are refused before the audio is probed
+# ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("field", ["language", "translate_to"])
+def test_bad_language_is_refused_before_the_audio_is_probed(client, scratch, monkeypatch, field):
+    def probe(path):
+        raise AssertionError("probe_duration ran for a request with a bad language field")
+
+    monkeypatch.setattr(main, "probe_duration", probe)
+    r = upload(client, silent_wav_bytes(), **{field: "en; rm -rf /"})
+    assert r.status_code == 400, r.text
+    assert r.json()["error"] == "unsupported_language"
+    assert_scratch_empty(scratch)
+
+
+@pytest.mark.parametrize("field,wording", [("language", "unsupported_source_language"),
+                                           ("translate_to", "unsupported_language")])
+def test_unreadable_audio_with_a_bad_language_is_400_not_422(client, scratch, field, wording):
+    r = upload(client, b"not audio at all" * 50, filename=b"junk.wav", **{field: "klingon"})
+    assert_refused(r, scratch, 400, "unsupported_language", wording)

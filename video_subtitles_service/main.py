@@ -324,7 +324,7 @@ async def subtitles(request: Request, creds: Credentials = Depends(require_crede
     try:
         job_dir = Path(tempfile.mkdtemp(prefix="vs-job-", dir=os.environ.get(TMPDIR_ENV) or None))
         upload = await save_upload(request, job_dir)
-        # Both language fields are checked before the audio is read or any model is called.
+        # Both language fields are checked before the audio is probed and before any model call.
         source_language(upload.fields.get("language"))
         target_language(upload.fields.get("translate_to"))
         duration = await run_in_threadpool(probe_duration, upload.path)

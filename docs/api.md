@@ -33,8 +33,8 @@ The body is `multipart/form-data`; the text fields are optional.
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `audio` | yes | The audio file. Any format ffprobe can read. At most 25 MB, read while it streams in, so an over-size body is refused before it is all read. Missing is `missing_audio`; unreadable is `audio_unreadable`. The file name is never used as a path; a name with a `..` part, a control character or over 255 bytes is `bad_request`. |
-| `language` | no | Speech-to-text language code, such as `es`. An unknown code is `unsupported_language`, checked before the audio is read. Omit it to let the provider detect the language. |
-| `translate_to` | no | Target language code, such as `en`. An unknown code is `unsupported_language`, checked before the audio is read. Omit it for the source language only. |
+| `language` | no | Speech-to-text language code, such as `es`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it to let the provider detect the language. |
+| `translate_to` | no | Target language code, such as `en`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it for the source language only. |
 
 ### Response fields
 

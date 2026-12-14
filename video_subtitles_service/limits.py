@@ -276,8 +276,8 @@ def wav_claims_more_than_it_holds(path: Path) -> bool:
 
     That is a truncated upload or a header that lies about its size; ffprobe
     reads either one quietly from what is there. A WAV streamed with an
-    unknown size (0xFFFFFFFF) is refused too, and so is one with over 64 chunks
-    before its data. Anything that is not RIFF/WAVE, or has no data chunk, is
+    unknown size (0xFFFFFFFF) is refused too. Anything that is not RIFF/WAVE, has
+    no data chunk, or has over 64 chunks before its data (the walk gives up) is
     left to ffprobe.
     """
     try:
@@ -297,7 +297,7 @@ def wav_claims_more_than_it_holds(path: Path) -> bool:
             if chunk_id == b"data":
                 return chunk_size > size - pos - 8
             pos += 8 + chunk_size + (chunk_size & 1)
-    return True  # no real WAV has this many chunks before its data
+    return False  # too many chunks to walk: not proof of a lie, so ffprobe decides
 
 
 def probe_duration(path: Path) -> float:
