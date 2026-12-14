@@ -18,8 +18,6 @@ from unittest import mock
 import wave
 import weakref
 
-import requests
-
 import video_subtitles
 from video_subtitles import (
     EXIT_USAGE,
@@ -564,7 +562,8 @@ class TestRecommendEngines(RecommendCase):
             self.assertRegex(logs, rf"recommend: remote on clip {n}: 1 cues in")
 
     def test_an_api_timeout_is_recorded_as_failed(self):
-        self.failing["api:parakeet"] = requests.exceptions.ReadTimeout("Read timed out. (read timeout=600.0)")
+        # What a timed-out API request raises (requests' ReadTimeout is not installed in CI)
+        self.failing["api:parakeet"] = TimeoutError("Read timed out. (read timeout=600.0)")
         code, err, logs = self.run_human(["--recommend", str(self.video)])
         self.assertEqual(code, 0, err)
         self.assertEqual(logs.count("recommend: remote on clip"), 3)
