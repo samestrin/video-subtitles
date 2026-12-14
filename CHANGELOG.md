@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - `--recommend` with `--llm-url` and `--llm-model` asks the chat model once which engine's text reads best, under shuffled labels A, B, C, and prints its one-line reason next to each engine. The answer only reorders passing engines within 0.02 agreement WER of each other; it never lifts a failing engine or changes a ranking by reference subtitles. An invalid reply or an API error is a warning and the ranking stays.
+- Docs: a "Find the best engine: `--recommend`" section in `docs/engines.md` — what it runs, the sample clips, how it scores, why the LLM only breaks ties, the reference, the copy line and its `--json` keys, and the cost (engines x clips x seconds of transcription) — plus a README usage-table row and link. `test_docs_recommend.py` keeps the documented messages and `--json` keys equal to the code.
 - `--recommend` prints its report: a table (rank, engine, model, checks, agreement WER, reference WER, time per clip, LLM reason), the clips used, the spoken language and its source, whether a reference was used, and last the `engines.yaml` line to copy (`<lang>: [...]` with the passing engines in rank order, `default: [...]` for an unknown language). `--json` prints the same data as one JSON object; off a terminal it is TOON. It writes no file, and exits 1 with `no engine passed the checks on <video>` when every engine fails.
 
 ## [0.5.0] - 2026-12-12
