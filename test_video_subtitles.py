@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import httpx
+import numpy as np
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -1796,6 +1797,245 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         self.assertEqual([(s["codec_name"], s["tags"].get("language")) for s in streams], [("mov_text", "eng")])
 
 
+def audio_ffprobe_json(*streams):
+    """What `ffprobe -select_streams a -of json` prints; each stream is (tags, default flag)."""
+    return json.dumps({"streams": [
+        {"index": i + 1, "disposition": {"default": default}, "tags": tags}
+        for i, (tags, default) in enumerate(streams)
+    ]})
+
+
+class TestSpokenLanguage(unittest.TestCase):
+    """epic 09 T1: --language, else the default audio track's tag, else a 30 s probe, else unknown."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_spoken_lang_"))
+        self.video = self.temp_dir / "ep.mkv"
+        self.video.write_text("dummy", encoding="utf-8")
+        self.model = mock.MagicMock()
+        self.model.detect_language.return_value = ("ko", 0.9, [])
+        self.loader = mock.MagicMock(return_value=self.model)
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def lookup(self, probe=None, language=None, loader="default", extract_error=None):
+        """Runs spoken_language with ffprobe faked (stdout, CompletedProcess or exception) and audio extraction faked."""
+        self.probe_calls = []
+        self.wav = self.temp_dir / "probe.wav"
+
+        def fake_run(cmd, **kwargs):
+            self.probe_calls.append((cmd, kwargs))
+            if isinstance(probe, BaseException):
+                raise probe
+            if isinstance(probe, subprocess.CompletedProcess):
+                return probe
+            return subprocess.CompletedProcess(cmd, 0, probe or audio_ffprobe_json(), "")
+
+        @contextlib.contextmanager
+        def fake_extract(video_path, **kwargs):
+            self.extract_kwargs = kwargs
+            if extract_error is not None:
+                raise extract_error
+            yield self.wav
+
+        self.extract = mock.MagicMock(side_effect=fake_extract)
+        with mock.patch.object(video_subtitles.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(video_subtitles, "extract_audio_track", self.extract), \
+                mock.patch.object(video_subtitles, "_read_wav_16k", return_value=np.zeros(960000, dtype=np.float32)), \
+                self.assertLogs("video_subtitles", level="INFO") as logs:
+            result = video_subtitles.spoken_language(
+                self.video, language=language, model_loader=self.loader if loader == "default" else loader
+            )
+        self.logs = "\n".join(logs.output)
+        return result
+
+    def test_language_option_wins_over_a_tagged_audio_track(self):
+        result = self.lookup(audio_ffprobe_json(({"language": "eng"}, 1)), language="ko")
+        self.assertEqual(result, ("ko", "--language"))
+        self.assertEqual(self.probe_calls, [])
+        self.loader.assert_not_called()
+        self.assertIn("spoken language: ko (from --language)", self.logs)
+
+    def test_language_option_is_normalised(self):
+        self.assertEqual(self.lookup(language="Korean"), ("ko", "--language"))
+
+    def test_eng_default_audio_track_maps_to_en(self):
+        result = self.lookup(audio_ffprobe_json(({"language": "eng"}, 1)))
+        self.assertEqual(result, ("en", "audio track"))
+        self.loader.assert_not_called()
+        self.extract.assert_not_called()
+        self.assertIn("spoken language: en (from audio track)", self.logs)
+
+    def test_audio_probe_is_an_argument_list_on_the_resolved_path(self):
+        self.lookup(audio_ffprobe_json(({"language": "eng"}, 1)))
+        (cmd, kwargs), = self.probe_calls
+        self.assertIsInstance(cmd, list)
+        self.assertEqual(cmd[0], "ffprobe")
+        self.assertIn(["-select_streams", "a"], [cmd[i:i + 2] for i in range(len(cmd))])
+        self.assertIn(["-of", "json"], [cmd[i:i + 2] for i in range(len(cmd))])
+        self.assertEqual(cmd[-1], str(self.video.resolve()))
+        self.assertTrue(Path(cmd[-1]).is_absolute())
+        self.assertNotIn("shell", kwargs)
+        self.assertEqual(kwargs["timeout"], video_subtitles.FFPROBE_TIMEOUT)
+
+    def test_two_audio_tracks_pick_the_default_one(self):
+        probe = audio_ffprobe_json(({"language": "kor"}, 0), ({"language": "swe"}, 1))
+        self.assertEqual(self.lookup(probe), ("sv", "audio track"))
+
+    def test_no_default_flag_uses_the_first_audio_track(self):
+        probe = audio_ffprobe_json(({"language": "kor"}, 0), ({"language": "swe"}, 0))
+        self.assertEqual(self.lookup(probe), ("ko", "audio track"))
+
+    def test_untagged_default_track_does_not_borrow_another_tracks_tag(self):
+        probe = audio_ffprobe_json(({"language": "swe"}, 0), ({}, 1))
+        self.assertEqual(self.lookup(probe), ("ko", "detected"))
+
+    def test_und_and_missing_tags_fall_through_to_the_probe(self):
+        cases = [
+            {"language": "und"}, {"language": "zxx"}, {"language": "mis"}, {"language": ""},
+            {"language": "xyz"}, {}, {"title": "English"},
+        ]
+        for tags in cases:
+            with self.subTest(tags=tags):
+                self.loader.reset_mock()
+                result = self.lookup(audio_ffprobe_json((tags, 1)))
+                self.assertEqual(result, ("ko", "detected"))
+                self.loader.assert_called_once_with()
+                self.assertIn("spoken language: ko (from detected)", self.logs)
+
+    def test_no_audio_streams_fall_through_to_the_probe(self):
+        self.assertEqual(self.lookup(json.dumps({"streams": []})), ("ko", "detected"))
+
+    def test_probe_is_the_30_second_detect_language_call(self):
+        self.lookup(audio_ffprobe_json(({"language": "und"}, 1)))
+        self.extract.assert_called_once()
+        self.assertEqual(self.extract.call_args[0][0], self.video)
+        self.assertEqual(self.extract_kwargs["duration"], 30)
+        kwargs = self.model.detect_language.call_args[1]
+        self.assertEqual(len(kwargs["audio"]), 30 * 16000)
+        self.assertEqual(kwargs["language_detection_segments"], 1)
+
+    def test_no_local_model_skips_the_probe_and_reports_unknown(self):
+        result = self.lookup(audio_ffprobe_json(({"language": "und"}, 1)), loader=None)
+        self.assertEqual(result, (None, "unknown"))
+        self.extract.assert_not_called()
+        self.assertIn("spoken language: unknown", self.logs)
+
+    def test_ffprobe_failure_or_timeout_warns_and_moves_to_the_probe(self):
+        cases = [
+            subprocess.CompletedProcess([], 1, "", "Invalid data found when processing input"),
+            subprocess.TimeoutExpired("ffprobe", 30),
+            FileNotFoundError("ffprobe"),
+            subprocess.CompletedProcess([], 0, "not json", ""),
+        ]
+        for probe in cases:
+            with self.subTest(probe=probe):
+                self.assertEqual(self.lookup(probe), ("ko", "detected"))
+                self.assertIn("WARNING", self.logs)
+                self.assertIn("Could not read the audio tracks of 'ep.mkv'", self.logs)
+
+    def test_ffprobe_timeout_and_no_local_model_reports_unknown(self):
+        result = self.lookup(subprocess.TimeoutExpired("ffprobe", 30), loader=None)
+        self.assertEqual(result, (None, "unknown"))
+        self.assertIn("timed out", self.logs)
+
+    def test_language_probe_failure_warns_and_reports_unknown(self):
+        failures = {
+            "loader": (self.loader, RuntimeError("no model")),
+            "detect": (self.model.detect_language, RuntimeError("bad audio")),
+            "extract": ("extract", RuntimeError("no audio stream")),
+        }
+        for name, (target, error) in failures.items():
+            with self.subTest(failure=name):
+                self.loader.side_effect = None
+                self.loader.return_value = self.model
+                self.model.detect_language.side_effect = None
+                if target == "extract":
+                    result = self.lookup(extract_error=error)
+                else:
+                    target.side_effect = error
+                    result = self.lookup()
+                self.assertEqual(result, (None, "unknown"))
+                self.assertIn("WARNING", self.logs)
+                self.assertIn(f"Language probe failed for 'ep.mkv': {error}", self.logs)
+                self.assertIn("spoken language: unknown", self.logs)
+
+    def test_extract_audio_track_duration_limits_the_ffmpeg_output(self):
+        calls = []
+
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            Path(cmd[-1]).write_bytes(b"RIFF")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(video_subtitles, "check_ffmpeg_installed", return_value=True), \
+                mock.patch.object(video_subtitles.subprocess, "run", side_effect=fake_run):
+            with video_subtitles.extract_audio_track(self.video, duration=30):
+                pass
+            with video_subtitles.extract_audio_track(self.video):
+                pass
+        limited, full = calls
+        self.assertIn(["-t", "30"], [limited[i:i + 2] for i in range(len(limited))])
+        self.assertLess(limited.index("-t"), len(limited) - 1)
+        self.assertNotIn("-t", full)
+
+    def make_video_with_audio(self, *tracks):
+        """A real 1 s MKV with one audio track per (language, default) pair."""
+        cmd = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=1"]
+        for _ in tracks:
+            cmd += ["-f", "lavfi", "-i", "sine=frequency=440:duration=1"]
+        cmd += ["-map", "0:v"]
+        for i, _ in enumerate(tracks):
+            cmd += ["-map", f"{i + 1}:a"]
+        cmd += ["-c:v", "libx264", "-c:a", "aac"]
+        for i, (lang, default) in enumerate(tracks):
+            cmd += [f"-metadata:s:a:{i}", f"language={lang}", f"-disposition:a:{i}", "default" if default else "0"]
+        subprocess.run(cmd + [str(self.video)], check=True)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and ffprobe are required")
+    def test_real_mkv_with_an_eng_default_audio_track(self):
+        self.make_video_with_audio(("eng", True))
+        with self.assertLogs("video_subtitles", level="INFO") as logs:
+            result = video_subtitles.spoken_language(self.video, model_loader=self.loader)
+        self.assertEqual(result, ("en", "audio track"))
+        self.assertIn("spoken language: en (from audio track)", "\n".join(logs.output))
+        self.loader.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and ffprobe are required")
+    def test_real_mkv_with_two_audio_tracks_picks_the_default(self):
+        self.make_video_with_audio(("kor", False), ("swe", True))
+        with self.assertLogs("video_subtitles", level="INFO"):
+            result = video_subtitles.spoken_language(self.video, model_loader=self.loader)
+        self.assertEqual(result, ("sv", "audio track"))
+
+
+class TestDetectSpokenLanguage(unittest.TestCase):
+    """epic 09 T1: the 30 s probe has one home, shared with EngineRuntime.select."""
+
+    def test_reads_30_seconds_and_returns_the_normalised_code(self):
+        model = mock.MagicMock()
+        model.detect_language.return_value = ("sv", 0.8, [])
+        with mock.patch.object(video_subtitles, "_read_wav_16k", return_value=np.zeros(960000, dtype=np.float32)):
+            code = video_subtitles.detect_spoken_language(model, Path("x.wav"))
+        self.assertEqual(code, "sv")
+        kwargs = model.detect_language.call_args[1]
+        self.assertEqual(len(kwargs["audio"]), 30 * 16000)
+        self.assertEqual(kwargs["language_detection_segments"], 1)
+
+    def test_select_uses_the_shared_probe(self):
+        config = video_subtitles.parse_engines_config(
+            {"engines": {"w": {"type": "local", "model": "small"}}, "default": ["w"]}, "test"
+        )
+        runtime = video_subtitles.EngineRuntime(config)
+        model = mock.MagicMock()
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(model, "cpu", "int8")), \
+                mock.patch.object(video_subtitles, "detect_spoken_language", return_value="ko") as probe:
+            _, language = runtime.select(Path("x.wav"), None)
+        probe.assert_called_once_with(model, Path("x.wav"))
+        self.assertEqual(language, "ko")
+
+
 class TestCudaFallbackDuringTranscription(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="test_cuda_"))
@@ -2015,6 +2255,75 @@ class TestSubtitleParsing(unittest.TestCase):
         path.write_text("1\n00:00:01 --> 00:00:02,000\nCiao\n", encoding="utf-8")
         with self.assertRaises(ValueError):
             video_subtitles.parse_subtitle_file(path)
+
+
+class TestReadSourceSubtitles(unittest.TestCase):
+    CP1252_SRT = "1\r\n00:00:01,000 --> 00:00:02,500\r\nCafé – “déjà vu”\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nNästa\r\n"
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_source_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_cp1252_srt_parses_with_a_warning_naming_the_file(self):
+        path = self.temp_dir / "ep.sv.srt"
+        path.write_bytes(self.CP1252_SRT.encode("cp1252"))
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(
+            [(c.index, c.start, c.end, c.lines) for c in cues],
+            [(1, 1.0, 2.5, ["Café – “déjà vu”"]), (2, 3.0, 4.0, ["Nästa"])],
+        )
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn(str(path), logs.output[0])
+        self.assertIn("cp1252", logs.output[0])
+
+    def test_utf8_file_logs_no_warning(self):
+        path = self.temp_dir / "ep.sv.srt"
+        path.write_text(self.CP1252_SRT, encoding="utf-8")
+        with mock.patch.object(video_subtitles.logger, "warning") as warning:
+            cues = video_subtitles.read_source_subtitles(path)
+        warning.assert_not_called()
+        self.assertEqual(cues[0].lines, ["Café – “déjà vu”"])
+
+    def test_parse_subtitle_file_still_refuses_cp1252(self):
+        path = self.temp_dir / "ep.sv.srt"
+        path.write_bytes(self.CP1252_SRT.encode("cp1252"))
+        with self.assertRaises(UnicodeDecodeError):
+            video_subtitles.parse_subtitle_file(path)
+
+    def test_styling_tags_are_stripped_and_other_text_kept(self):
+        path = self.temp_dir / "ep.ko.srt"
+        path.write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>Top</i> <b>bold</b> <u>under</u>\n"
+            "<font color=\"#fff\">White</font> {\\pos(10,20)\\c&H00FFFF&}text\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\nQ&A <tag> {not a tag}\n<I>Upper</I> <FONT face=\"Arial\">case</FONT>\n",
+            encoding="utf-8",
+        )
+        cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(
+            [c.lines for c in cues],
+            [["Top bold under", "White text"], ["Q&A <tag> {not a tag}", "Upper case"]],
+        )
+
+    def test_vtt_file_works(self):
+        path = self.temp_dir / "ep.da.vtt"
+        path.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000 align:start\n<i>Hej</i> Q&amp;A &lt;tag&gt;\n\n"
+            "00:00:03.000 --> 00:00:04.000\n&lt;i&gt;literal&lt;/i&gt; <b>fed</b>\n",
+            encoding="utf-8",
+        )
+        cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(
+            [(c.index, c.start, c.end, c.lines) for c in cues],
+            [(1, 1.0, 2.0, ["Hej Q&A <tag>"]), (2, 3.0, 4.0, ["<i>literal</i> fed"])],
+        )
+
+    def test_line_left_empty_by_stripping_is_dropped(self):
+        path = self.temp_dir / "ep.ko.srt"
+        path.write_text("1\n00:00:01,000 --> 00:00:02,000\n{\\an8}\nHello\n", encoding="utf-8")
+        self.assertEqual(video_subtitles.read_source_subtitles(path)[0].lines, ["Hello"])
 
 
 class TestLLMRequest(unittest.TestCase):

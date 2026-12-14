@@ -32,9 +32,9 @@ The body is `multipart/form-data`; the text fields are optional.
 
 | Field | Required | Meaning |
 | --- | --- | --- |
-| `audio` | yes | The audio file. Any format ffprobe can read. At most 25 MB, read while it streams in, so an over-size body is refused before it is all read. Missing is `missing_audio`; unreadable is `audio_unreadable`. |
-| `language` | no | Speech-to-text language code, such as `es`. Omit it to let the provider detect the language. |
-| `translate_to` | no | Target language code, such as `en`. An unknown code is `unsupported_language`, checked before any model call. Omit it for the source language only. |
+| `audio` | yes | The audio file. Any format ffprobe can read. At most 25 MB, read while it streams in, so an over-size body is refused before it is all read. Missing is `missing_audio`; unreadable is `audio_unreadable`. The file name is never used as a path; a name with a `..` part, a control character or over 255 bytes is `bad_request`. |
+| `language` | no | Speech-to-text language code, such as `es`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it to let the provider detect the language. |
+| `translate_to` | no | Target language code, such as `en`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it for the source language only. |
 
 ### Response fields
 
@@ -104,16 +104,16 @@ Every non-200 answer is this object.
 
 | Status | `error` | When |
 | --- | --- | --- |
-| 400 | `bad_request` | The body is not a valid multipart upload, a text field is over 1024 bytes, or the body stops before its closing boundary. |
+| 400 | `bad_request` | The body is not a valid multipart upload, it has more than 16 parts, a text field is over 1024 bytes, the audio file name has a `..` part, a control character or over 255 bytes, or the body stops before its closing boundary. |
 | 400 | `ambiguous_credentials` | Both `X-Demo-Code` and `X-Model-Key` were sent. |
 | 400 | `missing_preset` | `X-Model-Key` was sent without `X-Model-Preset`. |
 | 400 | `unknown_preset` | `X-Model-Preset` is not an id from `GET /v1/presets` (or is the `demo` preset, which takes a demo code, not a key). |
-| 400 | `unsupported_language` | `translate_to` is not a language code the tool knows. |
+| 400 | `unsupported_language` | `language` or `translate_to` is not a language code the tool knows. |
 | 401 | `missing_credentials` | Neither a demo code nor a key was sent. |
 | 401 | `demo_code_used_up` | The demo gateway positively identified the code as expired, out of budget or invalid. The message is exactly `This demo code is used up or expired`. Other gateway failures keep their normal error code, and no upstream text is returned. |
 | 413 | `audio_too_large` | The body or the audio part is over 25 MB. |
 | 422 | `audio_too_long` | The audio is over the duration cap: 180 s with a demo code, 900 s with a visitor key. |
-| 422 | `audio_unreadable` | ffprobe could not read a duration from the upload. |
+| 422 | `audio_unreadable` | ffprobe could not read a duration from the upload, ffmpeg could not extract its audio, or it is a WAV whose header claims more audio than the file holds (truncated, or a lying size). |
 | 422 | `missing_audio` | The multipart body has no `audio` file part. |
 | 429 | `too_many_jobs` | `MAX_CONCURRENT_JOBS` jobs are already running. The response carries a `Retry-After` header; retry later. |
 | 500 | `internal_error` | Anything unexpected. The fixed wording only; the exception text is logged as a fixed line with its type name, never its message. |

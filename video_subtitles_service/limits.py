@@ -6,13 +6,15 @@ video_subtitles_service/limits.py - upload limits for the subtitle service.
   as they arrive so a missing or lying Content-Length cannot get past it.
 - save_upload: streams the multipart body straight into the request temp dir,
   counting the audio part against the 25 MB cap as it is written.
-- probe_duration: reads the duration with ffprobe, for any format it supports.
+- probe_duration: reads the duration with ffprobe, for any format it supports,
+  after refusing a WAV whose header claims more audio than was uploaded.
 """
 
 from __future__ import annotations
 
 import re
 import shutil
+import struct
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,6 +30,10 @@ AUDIO_SIZE_CAP = 25_000_000
 MULTIPART_ALLOWANCE = 64 * 1024
 BODY_SIZE_CAP = AUDIO_SIZE_CAP + MULTIPART_ALLOWANCE
 MAX_FIELD_BYTES = 1024
+# The web client sends three parts (audio, language, translate_to); the rest is headroom.
+MAX_PARTS = 16
+MAX_FILENAME_BYTES = 255
+MAX_WAV_CHUNKS = 64  # chunks read before the data chunk
 
 DEMO_DURATION_CAP = 180.0
 VISITOR_DURATION_CAP = 900.0
@@ -73,6 +79,10 @@ def missing_audio() -> LimitError:
 
 def bad_request() -> LimitError:
     return LimitError(400, "bad_request", ERROR_MESSAGES["bad_request"])
+
+
+def bad_filename() -> LimitError:
+    return LimitError(400, "bad_request", ERROR_MESSAGES["bad_filename"])
 
 
 # ----------------------------------------------------------------------
@@ -140,6 +150,15 @@ def _safe_suffix(filename: str) -> str:
     return suffix.lower() if _SAFE_SUFFIX.match(suffix) else ""
 
 
+def _hostile_filename(filename: str) -> bool:
+    """A control character (NUL included), a `..` component or over 255 bytes: no file picker sends that."""
+    if len(filename.encode("utf-8")) > MAX_FILENAME_BYTES:
+        return True
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in filename):
+        return True
+    return ".." in filename.replace("\\", "/").split("/")
+
+
 async def save_upload(request: Request, dest_dir: Path) -> Upload:
     """Stream the multipart body into dest_dir, enforcing the audio size cap as bytes arrive."""
     ctype, params = parse_options_header(request.headers.get("content-type", ""))
@@ -148,12 +167,15 @@ async def save_upload(request: Request, dest_dir: Path) -> Upload:
         raise bad_request()
 
     state = {"headers": {}, "field": b"", "value": b"", "name": None, "text": None, "file": None,
-             "size": 0, "ended": False}
+             "size": 0, "ended": False, "parts": 0}
     upload: Optional[Upload] = None
     fields: Dict[str, str] = {}
     open_files: List = []
 
     def on_part_begin():
+        state["parts"] += 1
+        if state["parts"] > MAX_PARTS:
+            raise bad_request()
         state.update(headers={}, name=None, text=None, file=None, size=0)
 
     def on_header_field(data, start, end):
@@ -176,6 +198,8 @@ async def save_upload(request: Request, dest_dir: Path) -> Upload:
             if upload is not None:
                 raise bad_request()
             filename = disp.get(b"filename", b"").decode("utf-8", "replace")
+            if _hostile_filename(filename):
+                raise bad_filename()
             path = dest_dir / ("upload" + _safe_suffix(filename))
             f = open(path, "wb")
             open_files.append(f)
@@ -247,15 +271,46 @@ def duration_cap_for(kind: str) -> float:
     return VISITOR_DURATION_CAP if kind == "model_key" else DEMO_DURATION_CAP
 
 
+def wav_claims_more_than_it_holds(path: Path) -> bool:
+    """True for a RIFF/WAVE file whose data chunk claims more bytes than the file holds.
+
+    That is a truncated upload or a header that lies about its size; ffprobe
+    reads either one quietly from what is there. A WAV streamed with an
+    unknown size (0xFFFFFFFF) is refused too. Anything that is not RIFF/WAVE, has
+    no data chunk, or has over 64 chunks before its data (the walk gives up) is
+    left to ffprobe.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return False
+    with open(path, "rb") as f:
+        head = f.read(12)
+        if len(head) < 12 or head[:4] != b"RIFF" or head[8:12] != b"WAVE":
+            return False
+        pos = 12
+        for _ in range(MAX_WAV_CHUNKS):
+            if pos + 8 > size:
+                return False
+            f.seek(pos)
+            chunk_id, chunk_size = struct.unpack("<4sI", f.read(8))
+            if chunk_id == b"data":
+                return chunk_size > size - pos - 8
+            pos += 8 + chunk_size + (chunk_size & 1)
+    return False  # too many chunks to walk: not proof of a lie, so ffprobe decides
+
+
 def probe_duration(path: Path) -> float:
     """Duration in seconds read with ffprobe; any unreadable file is a plain 422."""
+    if wav_claims_more_than_it_holds(path):
+        raise audio_unreadable()
     ffprobe = shutil.which("ffprobe")
     if ffprobe is None:
         raise RuntimeError("ffprobe is not installed")
     try:
         proc = subprocess.run(
             [ffprobe, "-v", "error", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path.resolve())],
             capture_output=True, text=True, timeout=FFPROBE_TIMEOUT,
         )
     except subprocess.TimeoutExpired as exc:

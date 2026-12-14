@@ -44,7 +44,7 @@ from video_subtitles_service.limits import (
 )
 from video_subtitles_service.schemas import STAGE_IDS, Cue, ErrorResponse, Stage, SubtitlesResponse, Translation
 from video_subtitles_service.settings import max_concurrent_jobs
-from video_subtitles_service.translate import TranslationResult, target_language, translate
+from video_subtitles_service.translate import TranslationResult, source_language, target_language, translate
 from video_subtitles import (
     InferenceError,
     PipelineResult,
@@ -246,7 +246,7 @@ def run_job(job: Job) -> Dict[str, Any]:
             api_url=creds.base_url,
             api_key=creds.api_key,
             remote_model=creds.stt_model,
-            language=(job.fields.get("language") or "").strip() or None,
+            language=source_language(job.fields.get("language")),
             api_timeout=STT_TIMEOUT,
             show_progress=False,
         )
@@ -324,6 +324,9 @@ async def subtitles(request: Request, creds: Credentials = Depends(require_crede
     try:
         job_dir = Path(tempfile.mkdtemp(prefix="vs-job-", dir=os.environ.get(TMPDIR_ENV) or None))
         upload = await save_upload(request, job_dir)
+        # Both language fields are checked before the audio is probed and before any model call.
+        source_language(upload.fields.get("language"))
+        target_language(upload.fields.get("translate_to"))
         duration = await run_in_threadpool(probe_duration, upload.path)
         if duration > creds.duration_cap:
             raise audio_too_long(creds.duration_cap)
