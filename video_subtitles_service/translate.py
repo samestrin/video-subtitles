@@ -39,6 +39,7 @@ from video_subtitles import (
 
 CHAT_TIMEOUT = 60.0  # seconds per chat call
 UNSUPPORTED_LANGUAGE_MESSAGE = ERROR_MESSAGES["unsupported_language"]
+UNSUPPORTED_SOURCE_LANGUAGE_MESSAGE = ERROR_MESSAGES["unsupported_source_language"]
 
 log = logging.getLogger("video_subtitles.service")
 _quiet = threading.local()
@@ -64,6 +65,19 @@ def target_language(value: Optional[str]) -> Optional[str]:
         return None
     if code not in WHISPER_LANGUAGES:
         raise LimitError(400, "unsupported_language", UNSUPPORTED_LANGUAGE_MESSAGE)
+    return code
+
+
+def source_language(value: Optional[str]) -> Optional[str]:
+    """The `language` field as a language code, None when empty; 400 when not a known code.
+
+    Only a known code reaches the speech-to-text request.
+    """
+    code = (value or "").strip().lower()
+    if not code:
+        return None
+    if code not in WHISPER_LANGUAGES:
+        raise LimitError(400, "unsupported_language", UNSUPPORTED_SOURCE_LANGUAGE_MESSAGE)
     return code
 
 

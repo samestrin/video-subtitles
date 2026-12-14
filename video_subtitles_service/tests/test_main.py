@@ -475,7 +475,8 @@ def test_upload_filename_never_used_as_a_path(client, job_root, monkeypatch):
 
     monkeypatch.setattr(main, "prepare_wav", lambda stack, job_dir, path: path)
     monkeypatch.setattr(main, "run_job", spy)
-    r = client.post("/v1/subtitles", files={"audio": ("../../evil name.$$$", b"abc")}, headers=VISITOR)
+    # A `..` name is refused at the intake (test_probe_inputs.py); a plain directory path is not.
+    r = client.post("/v1/subtitles", files={"audio": ("evil dir/evil name.$$$", b"abc")}, headers=VISITOR)
     assert r.status_code == 200, r.text
     assert seen["path"].name == "upload"
     assert seen["path"].parent.parent == job_root
@@ -542,7 +543,7 @@ def test_no_file_left_after_20_mixed_requests(client, job_root, audio_dir, short
     real_run_job = main.run_job
 
     def maybe_boom(job):
-        if job.fields.get("language") == "boom":
+        if job.fields.get("probe") == "boom":  # a field the service ignores; language is checked
             raise RuntimeError("kaboom")
         return real_run_job(job)
 
@@ -552,7 +553,7 @@ def test_no_file_left_after_20_mixed_requests(client, job_root, audio_dir, short
         (lambda: post_audio(client, long_demo, DEMO), 422),
         (lambda: post_audio(client, big, VISITOR), 413),
         (lambda: post_audio(client, junk, VISITOR), 422),
-        (lambda: post_audio(client, short_wav, VISITOR, language="boom"), 500),
+        (lambda: post_audio(client, short_wav, VISITOR, probe="boom"), 500),
     ]
     statuses = []
     for i in range(20):

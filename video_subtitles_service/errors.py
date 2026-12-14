@@ -17,6 +17,7 @@ ERROR_MESSAGES = {
     "audio_unreadable": "The audio file could not be read.",
     "missing_audio": "Send the audio as a multipart file field named audio.",
     "bad_request": "The request is not a valid multipart upload.",
+    "bad_filename": "The audio file name is not valid. Send a plain file name.",
     "missing_credentials": (
         "Send a demo code in X-Demo-Code, or your key in X-Model-Key with X-Model-Preset."
     ),
@@ -27,11 +28,14 @@ ERROR_MESSAGES = {
     "demo_code_used_up": "This demo code is used up or expired",
     "too_many_jobs": "Too many jobs are running right now. Please try again shortly.",
     "unsupported_language": "Unknown language in translate_to. Use a language code such as en, es or fr.",
+    "unsupported_source_language": "Unknown language in language. Use a language code such as en, es or fr.",
 }
 
 # The keys above that are not an `error` code: a malformed multipart upload
-# answers with the `bad_request` code and the `invalid_request` wording.
-WORDING_ONLY_KEYS = frozenset({"invalid_request"})
+# answers with the `bad_request` code and the `invalid_request` wording, a
+# hostile audio file name with `bad_request` and `bad_filename`, and an unknown
+# `language` with `unsupported_language` and `unsupported_source_language`.
+WORDING_ONLY_KEYS = frozenset({"invalid_request", "bad_filename", "unsupported_source_language"})
 
 # Every value the response's `error` field can take, in table order. The OpenAPI
 # schema publishes this list, and docs/api.md is checked against it.
