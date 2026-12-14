@@ -10,9 +10,9 @@ Every option of `video_subtitles.py`, with worked examples. The [README](../READ
 usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
                           [--version] [--no-engine-fallback] [--check]
                           [--recommend VIDEO] [--sample-clips N]
-                          [--sample-seconds S] [--against TRANSLATED] [--axi]
-                          [--min] [--json] [--full] [--model MODEL]
-                          [--device {auto,cuda,cpu}]
+                          [--sample-seconds S] [--engines NAMES]
+                          [--against TRANSLATED] [--axi] [--min] [--json]
+                          [--full] [--model MODEL] [--device {auto,cuda,cpu}]
                           [--compute-type COMPUTE_TYPE]
                           [--output-format {srt,vtt,both}]
                           [--output-dir OUTPUT_DIR]
@@ -50,6 +50,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--recommend VIDEO` | Try every engine in the engines file on a few sample clips of one video file and rank them for its spoken language (`--language` wins over the detected one). Takes no `input`; a directory is a usage error. Cannot be combined with `--translate-to`, `--embed`, `--overwrite`, `--repair-only`, `--check`, `--from-subs`, `--show-engines` or `--task translate`, nor with `--model` or `--api-url` (it compares the engines in the engines file). A video with no speech exits with code 1. Writes nothing; the temporary clips are deleted. | `None` |
 | `--sample-clips N` | With `--recommend`: how many clips to take (1-10). The speech time is split into N equal parts and each clip is the window with the most speech in its part, so the clips are spread over the video and skip intro music and silence. A video with less speech than N x `--sample-seconds` gives one clip of all its speech. | `3` |
 | `--sample-seconds S` | With `--recommend`: the length of each clip in seconds (10-300) | `60` |
+| `--engines NAMES` | With `--recommend`: the engines to compare, as comma-separated names from the engines file (`--engines-file`, `$VIDEO_SUBTITLES_ENGINES`, the user file, then the built-in defaults); by default every engine in it. An unknown name, or fewer than 2 engines, is a usage error. Each engine transcribes each clip with the spoken language and no hole repair, gap fill or engine fallback; local engines are loaded one at a time. An API engine's request times out after `--api-timeout`; a local engine has no per-clip timeout (faster-whisper cannot be interrupted). An engine that fails or times out on a clip is recorded as failed and the run goes on. | `None` |
 | `--against` | With `--check`: a translated `.srt`/`.vtt` file that is checked too and compared with `input` (the source) cue by cue. | `None` |
 | `--axi` | Agent eXperience Interface output: TOON on stdout and short progress on stderr. Enabled automatically when stdout is not a terminal; `VIDEO_SUBTITLES_OUTPUT` overrides that rule. See [AXI output mode](axi.md). | `False` (automatic off a terminal) |
 | `--min` | Select AXI generation mode and print only written output paths, one per line. Not valid for `--check` or with `--json`. | `False` |
@@ -78,7 +79,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--repair-only` | Two-pass mode: repair the holes in an existing `<name>.<source>.srt` and `<name>.<target>.srt` pair without transcribing or translating the whole file again. Needs `--language` and `--translate-to`. Cannot be combined with `--overwrite`, `--skip-hole-repair` or `--embed`. | `False` |
 | `--api-url` | URL of a remote OpenAI-compatible speech-to-text server (e.g. `http://gpu-server:8000`) | `None` (local) |
 | `--api-key` | Bearer token for remote servers that require auth (e.g. OpenAI). Prefer setting `VIDEO_SUBTITLES_API_KEY` in `.env` or your environment, so the key does not appear in your shell history. | `$VIDEO_SUBTITLES_API_KEY` |
-| `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs | `600.0` |
+| `--api-timeout` | Timeout in seconds for remote API inference requests and FFmpeg jobs (with `--recommend`, per API engine request; local engines have no timeout) | `600.0` |
 | `--max-line-len` | Maximum characters per subtitle line | `42` |
 | `--max-lines` | Maximum lines per subtitle cue | `2` |
 | `--beam-size` | Beam size for decoding | `5` |

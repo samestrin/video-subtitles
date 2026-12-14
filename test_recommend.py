@@ -7,13 +7,16 @@ a fake speech map.
 """
 
 import contextlib
+import gc
 import io
+import json
 from pathlib import Path
 import shutil
 import tempfile
 import unittest
 from unittest import mock
 import wave
+import weakref
 
 import video_subtitles
 from video_subtitles import (
@@ -24,6 +27,7 @@ from video_subtitles import (
     SubtitleCue,
     main,
     pick_sample_clips,
+    run_engines_on_clips,
     sample_clips,
     shift_clip_cues,
 )
@@ -171,6 +175,19 @@ def write_silent_wav(path, seconds):
         wf.writeframes(b"\x00\x00" * int(seconds * 16000))
 
 
+API_KEY = "sk-fake-recommend-key-0123456789abcdef"  # "fake" marks it as a placeholder for the key scan
+ENGINES = {
+    "small": {"type": "local", "model": "small"},
+    "large": {"type": "local", "model": "large-v3"},
+    "remote": {"type": "api", "url": "http://gpu:8000", "model": "parakeet", "api_key_env": "RECOMMEND_TEST_KEY"},
+}
+
+
+class FakeModel:
+    def __init__(self, size):
+        self.size = size
+
+
 class RecommendCase(unittest.TestCase):
     """A fake video, a private temp dir, silent extracted audio and a fake speech map."""
 
@@ -203,13 +220,62 @@ class RecommendCase(unittest.TestCase):
             ("extract_audio_track", {"side_effect": fake_extract}),
             ("detect_speech_regions", {"side_effect": lambda wav: list(self.SPEECH)}),
             ("spoken_language", {"return_value": ("fr", "audio track")}),
+            ("load_whisper_model", {"side_effect": self.fake_load_whisper_model}),
+            ("check_remote_api_health", {"return_value": True}),
+            ("build_cues", {"new": self.fake_build_cues}),
         ):
             patcher = mock.patch.object(video_subtitles, name, **kwargs)
             setattr(self, name, patcher.start())
             self.addCleanup(patcher.stop)
 
+        # The engines file: two local engines and one API engine, found through $VIDEO_SUBTITLES_ENGINES
+        self.engines_file = self.write_engines(ENGINES)
+        patcher = mock.patch.dict(
+            "os.environ", {video_subtitles.ENGINES_CONFIG_ENV: str(self.engines_file), "RECOMMEND_TEST_KEY": API_KEY}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.transcriptions = []  # (engine label, clip WAV name, build_cues options), in call order
+        self.live_models = []  # weak references to every local model loaded
+        self.failing = {}  # engine label -> exception its build_cues call raises
+        self.overlaps = []  # (model loaded, models still alive) for each overlapping load
+
+    def write_engines(self, engines, name="engines.json"):
+        path = self.root / name
+        path.write_text(json.dumps({"engines": engines, "default": [next(iter(engines))]}), encoding="utf-8")
+        return path
+
+    def fake_load_whisper_model(self, model_size, device=None, compute_type=None):
+        gc.collect()
+        alive = [ref().size for ref in self.live_models if ref() is not None]
+        if alive:
+            # Kept apart: the run records an exception raised here as a failed engine and goes on
+            self.overlaps.append((model_size, alive))
+        model = FakeModel(model_size)
+        self.live_models.append(weakref.ref(model))
+        return model, "cpu", "int8"
+
+    def fake_build_cues(self, wav_path, **options):
+        # A plain function, not a Mock: a Mock would keep the model alive in its call list
+        model = options.pop("model")
+        label = model.size if model is not None else f"api:{options['remote_model']}"
+        self.transcriptions.append((label, Path(wav_path).name, options))
+        if label in self.failing:
+            raise self.failing[label]
+        cues = [SubtitleCue(1, 1.0, 3.0, [f"{label} {Path(wav_path).stem}"])]
+        return video_subtitles.PipelineResult("fr", 1.0, 60.0, cues, {})
+
     def temp_files(self):
         return sorted(str(p.relative_to(self.temp)) for p in self.temp.rglob("*"))
+
+    def assert_usage_error(self, argv, *expected):
+        with mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: "human"}):
+            code, out, err = run_main(argv)
+        self.assertEqual(code, EXIT_USAGE, err)
+        for text in expected:
+            self.assertIn(text, err)
+        self.extract_audio_track.assert_not_called()
+        return err
 
 
 class TestSampleClipFiles(RecommendCase):
@@ -324,14 +390,6 @@ class TestRecommendMain(RecommendCase):
 
 
 class TestRecommendUsageErrors(RecommendCase):
-    def assert_usage_error(self, argv, *expected):
-        with mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: "human"}):
-            code, out, err = run_main(argv)
-        self.assertEqual(code, EXIT_USAGE, err)
-        for text in expected:
-            self.assertIn(text, err)
-        self.extract_audio_track.assert_not_called()
-        return err
 
     def test_each_refused_flag_exits_2_and_is_named(self):
         cases = {
@@ -418,6 +476,219 @@ class TestRecommendUsageErrors(RecommendCase):
         self.assert_usage_error(
             [str(self.root / "ep.srt"), "--check", "--sample-clips", "3"], "--sample-clips"
         )
+
+
+NEEDS_TWO = "--recommend needs at least 2 engines; list them in engines.yaml (see docs/engines.md)"
+
+
+class TestRecommendEngines(RecommendCase):
+    def run_human(self, argv):
+        with mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: "human"}), \
+                self.assertLogs("video_subtitles", level="INFO") as logs:
+            code, _, err = run_main(argv)
+        return code, err, "\n".join(logs.output)
+
+    def labels(self):
+        return [(label, wav) for label, wav, _ in self.transcriptions]
+
+    def test_three_engines_on_three_clips_make_nine_transcriptions(self):
+        code, err, _ = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        # Engine by engine, in the order of the engines file, each over every clip
+        self.assertEqual(self.labels(), [
+            (label, f"clip{n}.wav") for label in ("small", "large-v3", "api:parakeet") for n in (1, 2, 3)
+        ])
+        self.assertEqual(self.overlaps, [])
+        self.assertEqual(self.temp_files(), [])
+
+    def test_each_transcription_has_the_language_and_no_repair_fill_or_fallback(self):
+        code, err, _ = self.run_human(["--recommend", str(self.video), "--api-timeout", "42"])
+        self.assertEqual(code, 0, err)
+        for label, _, options in self.transcriptions:
+            with self.subTest(engine=label):
+                self.assertEqual(options["language"], "fr")
+                self.assertIs(options["repair_holes"], False)
+                self.assertIs(options["fill_gaps"], False)
+                self.assertIsNone(options["fallback_engines"])
+                self.assertEqual(options["api_timeout"], 42.0)
+                self.assertEqual(options["task"], "transcribe")
+        api = [options for label, _, options in self.transcriptions if label == "api:parakeet"]
+        self.assertEqual({(o["api_url"], o["remote_model"], o["api_key"]) for o in api},
+                         {("http://gpu:8000", "parakeet", API_KEY)})
+        local = [options for label, _, options in self.transcriptions if not label.startswith("api:")]
+        self.assertTrue(all(o["api_url"] is None and o["api_key"] is None for o in local))
+
+    def test_the_language_option_reaches_every_engine(self):
+        self.spoken_language.return_value = ("it", "--language")
+        code, err, _ = self.run_human(["--recommend", str(self.video), "--language", "it"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual({o["language"] for _, _, o in self.transcriptions}, {"it"})
+
+    def test_an_unknown_language_lets_each_engine_detect_it(self):
+        self.spoken_language.return_value = (None, "unknown")
+        code, err, _ = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.transcriptions), 9)
+        self.assertEqual({o["language"] for _, _, o in self.transcriptions}, {None})
+
+    def test_local_engines_are_loaded_one_at_a_time(self):
+        engines = dict(ENGINES, tiny={"type": "local", "model": "tiny"})
+        self.engines_file.write_text(json.dumps({"engines": engines, "default": ["small"]}), encoding="utf-8")
+        code, err, _ = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        # fake_load_whisper_model records any earlier model still alive when the next one loads
+        self.assertEqual(self.overlaps, [])
+        self.assertEqual(len(self.transcriptions), 12)
+        self.assertEqual([c.kwargs["model_size"] for c in self.load_whisper_model.call_args_list],
+                         ["small", "large-v3", "tiny"])
+        gc.collect()
+        self.assertEqual([ref() for ref in self.live_models], [None, None, None])
+
+    def test_one_log_line_per_engine_and_clip_with_the_time(self):
+        code, err, logs = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        for engine in ("small", "large", "remote"):
+            for n in (1, 2, 3):
+                with self.subTest(engine=engine, clip=n):
+                    self.assertRegex(logs, rf"recommend: {engine} on clip {n}: 1 cues in \d+\.\d s")
+
+    def test_an_engine_that_raises_is_recorded_as_failed_and_the_others_run(self):
+        self.failing["large-v3"] = video_subtitles.InferenceError("CUDA out of memory")
+        code, err, logs = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(self.transcriptions), 9)
+        for n in (1, 2, 3):
+            self.assertRegex(logs, rf"recommend: large on clip {n}: failed: CUDA out of memory \(\d+\.\d s\)")
+            self.assertRegex(logs, rf"recommend: remote on clip {n}: 1 cues in")
+
+    def test_an_api_timeout_is_recorded_as_failed(self):
+        # What a timed-out API request raises (requests' ReadTimeout is not installed in CI)
+        self.failing["api:parakeet"] = TimeoutError("Read timed out. (read timeout=600.0)")
+        code, err, logs = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(logs.count("recommend: remote on clip"), 3)
+        self.assertEqual(logs.count("failed: Read timed out."), 3)
+
+    def test_an_api_key_in_an_error_is_redacted(self):
+        self.failing["api:parakeet"] = RuntimeError(f"401 Unauthorized: bad key {API_KEY}")
+        code, err, logs = self.run_human(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        self.assertIn("recommend: remote on clip 1: failed: 401 Unauthorized: bad key", logs)
+        self.assertNotIn(API_KEY, logs)
+        self.assertNotIn(API_KEY, err)
+
+    def test_an_engine_that_does_not_load_fails_every_clip_and_the_others_run(self):
+        self.check_remote_api_health.return_value = False
+        code, err, logs = self.run_human(["--recommend", str(self.video), "--engines", "remote,small"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.labels(), [("small", f"clip{n}.wav") for n in (1, 2, 3)])
+        for n in (1, 2, 3):
+            self.assertIn(f"recommend: remote on clip {n}: failed: Failed to connect to remote Whisper server", logs)
+
+    def test_engines_limits_the_list_in_the_order_given(self):
+        code, err, _ = self.run_human(["--recommend", str(self.video), "--engines", "remote, small,remote"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([label for label, _ in self.labels()], ["api:parakeet"] * 3 + ["small"] * 3)
+        self.assertEqual([c.kwargs["model_size"] for c in self.load_whisper_model.call_args_list], ["small"])
+
+    def test_an_unknown_engine_name_exits_2(self):
+        err = self.assert_usage_error(
+            ["--recommend", str(self.video), "--engines", "small,nope"],
+            "--engines: unknown engine 'nope'", "large, remote, small",
+        )
+        self.assertEqual(self.transcriptions, [])
+        self.assertNotIn(API_KEY, err)
+
+    def test_one_engine_named_exits_2(self):
+        self.assert_usage_error(
+            ["--recommend", str(self.video), "--engines", "small"], NEEDS_TWO
+        )
+
+    def test_a_one_engine_config_exits_2(self):
+        self.write_engines({"small": ENGINES["small"]})
+        self.assert_usage_error(["--recommend", str(self.video)], NEEDS_TWO)
+        self.load_whisper_model.assert_not_called()
+
+    def test_the_built_in_default_has_one_engine_and_exits_2(self):
+        with mock.patch.dict("os.environ"), mock.patch.object(video_subtitles, "ENGINES_CONFIG_DIR", self.root / "none"):
+            del video_subtitles.os.environ[video_subtitles.ENGINES_CONFIG_ENV]
+            self.assert_usage_error(["--recommend", str(self.video)], NEEDS_TWO)
+
+    def test_engines_file_wins_over_the_environment(self):
+        other = self.root / "two.json"
+        other.write_text(json.dumps({"engines": {"tiny": {"type": "local", "model": "tiny"},
+                                                 "base": {"type": "local", "model": "base"}}}), encoding="utf-8")
+        code, err, _ = self.run_human(["--recommend", str(self.video), "--engines-file", str(other)])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c.kwargs["model_size"] for c in self.load_whisper_model.call_args_list], ["tiny", "base"])
+
+    def test_a_bad_engines_file_exits_2(self):
+        self.engines_file.write_text("{not json", encoding="utf-8")
+        self.assert_usage_error(["--recommend", str(self.video)], "invalid JSON")
+
+    def test_engines_without_recommend_exits_2(self):
+        self.assert_usage_error(
+            [str(self.video), "--engines", "small,large"], "--engines works only with --recommend"
+        )
+
+    def test_show_engines_refuses_engines(self):
+        self.assert_usage_error(["--show-engines", "--engines", "small,large"], "--engines works only with --recommend.")
+
+    def test_check_refuses_engines(self):
+        self.assert_usage_error(
+            [str(self.root / "ep.srt"), "--check", "--engines", "small,large"], "--engines"
+        )
+
+
+class TestRunEnginesOnClips(RecommendCase):
+    def clips(self):
+        return [SampleClip(pieces=[(100.0, 160.0)], wav_path=self.root / "clip1.wav"),
+                SampleClip(pieces=[(10.0, 20.0), (50.0, 100.0)], wav_path=self.root / "clip2.wav")]
+
+    def runtime(self):
+        return video_subtitles.EngineRuntime(video_subtitles.resolve_engines_config(), api_timeout=30.0)
+
+    def test_results_hold_video_clock_cues_and_a_status(self):
+        self.failing["api:parakeet"] = RuntimeError(f"boom {API_KEY}")
+        results = run_engines_on_clips(self.runtime(), ["small", "remote"], self.clips(), "fr")
+        self.assertEqual([(r.engine, r.clip) for r in results],
+                         [("small", 1), ("small", 2), ("remote", 1), ("remote", 2)])
+        ok = results[:2]
+        self.assertEqual([r.status for r in ok], ["ok", "ok"])
+        self.assertEqual([(c.start, c.end) for c in ok[0].cues], [(101.0, 103.0)])
+        self.assertEqual([(c.start, c.end) for c in ok[1].cues], [(11.0, 13.0)])
+        self.assertEqual([r.status for r in results[2:]], ["failed: boom <redacted>"] * 2)
+        self.assertEqual([r.cues for r in results[2:]], [[], []])
+        self.assertTrue(all(r.seconds >= 0 for r in results))
+        self.assertEqual({o["api_timeout"] for _, _, o in self.transcriptions}, {30.0})
+
+    def test_the_runtime_holds_no_engine_after_the_run(self):
+        runtime = self.runtime()
+        run_engines_on_clips(runtime, ["small", "large"], self.clips(), "fr")
+        self.assertEqual(runtime.cache, {})
+        self.assertIsNone(runtime.current)
+
+    def test_an_interrupt_still_releases_the_engine(self):
+        runtime = self.runtime()
+        self.failing["small"] = KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt):
+            run_engines_on_clips(runtime, ["small", "large"], self.clips(), "fr")
+        self.assertEqual(runtime.cache, {})
+
+
+class TestEngineRuntimeLoadRelease(unittest.TestCase):
+    def test_release_drops_the_engine_and_its_model(self):
+        config = video_subtitles.parse_engines_config({"engines": ENGINES}, "test")
+        runtime = video_subtitles.EngineRuntime(config)
+        with mock.patch.object(video_subtitles, "load_whisper_model", return_value=(FakeModel("small"), "cpu", "int8")):
+            loaded = runtime.load("small")
+        self.assertIs(runtime.load("small"), loaded)  # cached until released
+        runtime.current = loaded
+        runtime.release("small")
+        self.assertIsNone(loaded.model)
+        self.assertEqual(runtime.cache, {})
+        self.assertIsNone(runtime.current)
+        runtime.release("small")  # releasing twice is harmless
 
 
 if __name__ == "__main__":

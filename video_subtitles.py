@@ -9,6 +9,7 @@ import contextlib
 import dataclasses
 import functools
 import difflib
+import gc
 import json
 import logging
 import math
@@ -2204,6 +2205,20 @@ class EngineRuntime:
             )
         self.cache[name] = loaded
         return loaded
+
+    def load(self, name: str) -> LoadedEngine:
+        """Initializes one named engine (cached until release)."""
+        return self._load(name)
+
+    def release(self, name: str) -> None:
+        """Drops one engine from the cache and frees its local model, so the next one loads alone."""
+        loaded = self.cache.pop(name, None)
+        if loaded is None:
+            return
+        if self.current is loaded:
+            self.current = None
+        loaded.model = None
+        gc.collect()
 
     def select(self, wav_path: Path, language: Optional[str]) -> Tuple[LoadedEngine, Optional[str]]:
         self.current = None
@@ -5359,6 +5374,107 @@ def log_sample_clips(sample: RecommendSample) -> None:
         logger.info(f"recommend: clip {number}: {spans} ({clip.duration:.1f} s)")
 
 
+RECOMMEND_NEEDS_TWO_ENGINES = "--recommend needs at least 2 engines; list them in engines.yaml (see docs/engines.md)"
+
+
+@dataclasses.dataclass
+class ClipTranscription:
+    """One engine's transcription of one sample clip: cues on the video clock, or the error."""
+
+    engine: str
+    clip: int  # 1-based, in the order of the sample's clips
+    seconds: float
+    cues: List[SubtitleCue]
+    error: Optional[str] = None
+
+    @property
+    def status(self) -> str:
+        return "ok" if self.error is None else f"failed: {self.error}"
+
+
+def recommend_engine_names(config: EnginesConfig, requested: Optional[str]) -> List[str]:
+    """
+    The engines --recommend compares: the names in --engines (comma-separated, in that order), else
+    every engine of the resolved engines config. Raises EnginesError on an unknown name or when fewer
+    than 2 engines are left.
+    """
+    if requested is None:
+        names = list(config.engines)
+    else:
+        names = list(dict.fromkeys(name.strip() for name in requested.split(",") if name.strip()))
+        for name in names:
+            if name not in config.engines:
+                raise EnginesError(
+                    f"--engines: unknown engine '{name}' (the engines in {config.source}: "
+                    f"{', '.join(sorted(config.engines))})"
+                )
+    if len(names) < 2:
+        raise EnginesError(RECOMMEND_NEEDS_TWO_ENGINES)
+    return names
+
+
+def run_engines_on_clips(
+    runtime: EngineRuntime,
+    names: Sequence[str],
+    clips: Sequence[SampleClip],
+    language: Optional[str],
+    **options: Any,
+) -> List[ClipTranscription]:
+    """
+    Transcribes every clip with every named engine, engine by engine, through build_cues with the
+    spoken language and no hole repair, gap fill or engine fallback. Each engine is released before
+    the next one loads, so two local models are never in memory at once. API calls time out after
+    runtime.api_timeout; a local model has no per-clip timeout (faster-whisper cannot be
+    interrupted). An engine that fails to load or to transcribe a clip is recorded as failed, with
+    API keys redacted, and the run goes on. options go to build_cues (decoding and line settings).
+    """
+    results: List[ClipTranscription] = []
+
+    def record(name: str, number: int, clock: float, cues: List[SubtitleCue], error: Optional[Exception]):
+        reason = None if error is None else str(runtime.redact_error(error)) or type(error).__name__
+        result = ClipTranscription(name, number, time.perf_counter() - clock, cues, reason)
+        results.append(result)
+        if reason is None:
+            logger.info(f"recommend: {name} on clip {number}: {len(cues)} cues in {result.seconds:.1f} s")
+        else:
+            logger.warning(f"recommend: {name} on clip {number}: {result.status} ({result.seconds:.1f} s)")
+
+    for name in names:
+        try:
+            clock = time.perf_counter()
+            try:
+                engine = runtime.load(name)
+            except Exception as e:
+                for number in range(1, len(clips) + 1):
+                    record(name, number, clock, [], e)
+                continue
+            for number, clip in enumerate(clips, 1):
+                clock = time.perf_counter()
+                try:
+                    result = build_cues(
+                        clip.wav_path,
+                        model=engine.model,
+                        api_url=engine.api_url,
+                        task="transcribe",
+                        language=language,
+                        remote_model=engine.model_size,
+                        api_timeout=runtime.api_timeout,
+                        api_key=engine.api_key,
+                        fallback_engines=None,
+                        fill_gaps=False,
+                        repair_holes=False,
+                        source_name=f"{name} clip {number}",
+                        **options,
+                    )
+                except Exception as e:
+                    record(name, number, clock, [], e)
+                else:
+                    record(name, number, clock, shift_clip_cues(result.cues, clip), None)
+        finally:
+            runtime.release(name)
+    return results
+
+
 def recommend_usage_error(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> Optional[str]:
@@ -5391,19 +5507,45 @@ def run_recommend(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> int:
     """
-    --recommend VIDEO: picks --sample-clips clips of --sample-seconds of speech from one video and
-    resolves its spoken language. Exit EXIT_USAGE (2) on usage errors, 1 when there is no speech or
-    the audio cannot be read.
+    --recommend VIDEO: picks --sample-clips clips of --sample-seconds of speech from one video,
+    resolves its spoken language and transcribes every clip with every engine of the engines config
+    (or --engines). Exit EXIT_USAGE (2) on usage errors, 1 when there is no speech or the audio
+    cannot be read.
     """
     error = recommend_usage_error(parser, args, argv)
     if error:
         parser.error(error)
+    try:
+        config = resolve_engines_config(str(args.engines_file) if args.engines_file else None)
+        names = recommend_engine_names(config, args.engines)
+    except EnginesError as e:
+        parser.error(str(e))
+    runtime = EngineRuntime(
+        config,
+        device=None if args.device == "auto" else args.device,
+        compute_type=args.compute_type,
+        api_timeout=args.api_timeout,
+    )
     video = args.recommend
     language, source = spoken_language(video, language=args.language)
     logger.info(f"recommend: spoken language {language or 'unknown'} (from {source})")
+    logger.info(f"recommend: engines {', '.join(names)} (from {config.source})")
     try:
         with sample_clips(video, args.sample_clips, args.sample_seconds, timeout=args.api_timeout) as sample:
             log_sample_clips(sample)
+            run_engines_on_clips(
+                runtime,
+                names,
+                sample.clips,
+                language,
+                vad_filter=not args.no_vad,
+                word_timestamps=not args.no_word_timestamps,
+                beam_size=args.beam_size,
+                temperature=args.temperature,
+                max_line_len=args.max_line_len,
+                max_lines=args.max_lines,
+                show_progress=not args.axi,
+            )
     except NoSpeechError as e:
         return _recommend_error("no_speech", str(e), "Pick a video with speech in its main audio track.", args)
     except (RuntimeError, OSError, ValueError) as e:
@@ -5687,6 +5829,13 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
         default=60,
         metavar="S",
         help="With --recommend: the length of each clip in seconds (10-300).",
+    )
+    parser.add_argument(
+        "--engines",
+        default=None,
+        metavar="NAMES",
+        help="With --recommend: the engines to compare, as comma-separated names from the engines file "
+             "(default: every engine in it; at least 2).",
     )
     parser.add_argument(
         "--against",
@@ -6057,6 +6206,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             parser.error("--check and --show-engines cannot be combined.")
         if args.recommend is not None:
             parser.error("--recommend cannot be combined with --show-engines.")
+        if args.engines is not None:
+            parser.error("--engines works only with --recommend.")
         refused_flags = [flag for flag, given in (("--axi", explicit_axi), ("--json", args.json), ("--min", args.min)) if given]
         if refused_flags:
             parser.error(f"--show-engines has no AXI schema; remove {', '.join(refused_flags)}.")
@@ -6097,6 +6248,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         parser.error("--against works only with --check.")
     if {"sample_clips", "sample_seconds"} & supplied_options(raw_argv):
         parser.error("--sample-clips and --sample-seconds work only with --recommend.")
+    if args.engines is not None:
+        parser.error("--engines works only with --recommend.")
     if args.repair_only:
         if not args.translate_to or not args.language:
             parser.error("--repair-only works on an existing pair: it needs --translate-to and --language.")
