@@ -2017,6 +2017,74 @@ class TestSubtitleParsing(unittest.TestCase):
             video_subtitles.parse_subtitle_file(path)
 
 
+class TestReadSourceSubtitles(unittest.TestCase):
+    CP1252_SRT = "1\r\n00:00:01,000 --> 00:00:02,500\r\nCafé – “déjà vu”\r\n\r\n2\r\n00:00:03,000 --> 00:00:04,000\r\nNästa\r\n"
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_source_"))
+
+    def tearDown(self):
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+
+    def test_cp1252_srt_parses_with_a_warning_naming_the_file(self):
+        path = self.temp_dir / "ep.sv.srt"
+        path.write_bytes(self.CP1252_SRT.encode("cp1252"))
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(
+            [(c.index, c.start, c.end, c.lines) for c in cues],
+            [(1, 1.0, 2.5, ["Café – “déjà vu”"]), (2, 3.0, 4.0, ["Nästa"])],
+        )
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn(str(path), logs.output[0])
+        self.assertIn("cp1252", logs.output[0])
+
+    def test_utf8_file_logs_no_warning(self):
+        path = self.temp_dir / "ep.sv.srt"
+        path.write_text(self.CP1252_SRT, encoding="utf-8")
+        with self.assertNoLogs("video_subtitles", level="WARNING"):
+            cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(cues[0].lines, ["Café – “déjà vu”"])
+
+    def test_parse_subtitle_file_still_refuses_cp1252(self):
+        path = self.temp_dir / "ep.sv.srt"
+        path.write_bytes(self.CP1252_SRT.encode("cp1252"))
+        with self.assertRaises(UnicodeDecodeError):
+            video_subtitles.parse_subtitle_file(path)
+
+    def test_styling_tags_are_stripped_and_other_text_kept(self):
+        path = self.temp_dir / "ep.ko.srt"
+        path.write_text(
+            "1\n00:00:01,000 --> 00:00:02,000\n{\\an8}<i>Top</i> <b>bold</b> <u>under</u>\n"
+            "<font color=\"#fff\">White</font> {\\pos(10,20)\\c&H00FFFF&}text\n\n"
+            "2\n00:00:03,000 --> 00:00:04,000\nQ&A <tag> {not a tag}\n<I>Upper</I> <FONT face=\"Arial\">case</FONT>\n",
+            encoding="utf-8",
+        )
+        cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(
+            [c.lines for c in cues],
+            [["Top bold under", "White text"], ["Q&A <tag> {not a tag}", "Upper case"]],
+        )
+
+    def test_vtt_file_works(self):
+        path = self.temp_dir / "ep.da.vtt"
+        path.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000 align:start\n<i>Hej</i> Q&amp;A &lt;tag&gt;\n\n"
+            "00:00:03.000 --> 00:00:04.000\n&lt;i&gt;literal&lt;/i&gt; <b>fed</b>\n",
+            encoding="utf-8",
+        )
+        cues = video_subtitles.read_source_subtitles(path)
+        self.assertEqual(
+            [(c.index, c.start, c.end, c.lines) for c in cues],
+            [(1, 1.0, 2.0, ["Hej Q&A <tag>"]), (2, 3.0, 4.0, ["<i>literal</i> fed"])],
+        )
+
+    def test_line_left_empty_by_stripping_is_dropped(self):
+        path = self.temp_dir / "ep.ko.srt"
+        path.write_text("1\n00:00:01,000 --> 00:00:02,000\n{\\an8}\nHello\n", encoding="utf-8")
+        self.assertEqual(video_subtitles.read_source_subtitles(path)[0].lines, ["Hello"])
+
+
 class TestLLMRequest(unittest.TestCase):
     def reply(self, content, status=200):
         return httpx.Response(
