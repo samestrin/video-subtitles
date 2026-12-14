@@ -3353,3 +3353,364 @@ class TestRemoteInferenceContentType(unittest.TestCase):
             request_remote_inference("http://host:1", flac, content_type="audio/flac")
             self.assertEqual(fake_post.call_args[1]["files"]["file"][0], "audio.flac")
             self.assertEqual(fake_post.call_args[1]["files"]["file"][2], "audio/flac")
+
+
+def source_srt(texts, step=2.0):
+    """An SRT file body with one cue per text, step seconds apart (third-party layout, CRLF)."""
+    blocks = [
+        f"{i}\r\n{format_timestamp((i - 1) * step)} --> {format_timestamp((i - 1) * step + 1.5)}\r\n{text}\r\n"
+        for i, text in enumerate(texts, start=1)
+    ]
+    return "\r\n".join(blocks)
+
+
+KOREAN_LINES = ["안녕하세요", "어디 가세요?", "괜찮아요", "고마워요"]
+SWEDISH_LINES = ["Hej där", "Vart ska du?", "Det är bra", "Tack så mycket"]
+
+
+class TestFromSubs(unittest.TestCase):
+    """Epic 09 T3: --from-subs translates existing sidecar subtitles and never transcribes."""
+
+    def setUp(self):
+        self.temp_dir = Path(tempfile.mkdtemp(prefix="test_fromsubs_"))
+        self.addCleanup(shutil.rmtree, self.temp_dir, True)
+        self.video = self.temp_dir / "ep.mkv"
+        self.video.write_bytes(b"video")
+
+    def write(self, name, texts=None, content=None, folder=None):
+        path = (folder or self.temp_dir) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content if content is not None else source_srt(texts or SWEDISH_LINES), encoding="utf-8")
+        return path
+
+    def run_main(self, extra=(), audio_tag="kor", target="en", from_subs="auto", input_path=None, load=None):
+        streams = [{"index": 1, "tags": {"language": audio_tag}}] if audio_tag else []
+        argv = [str(input_path or self.video)]
+        if from_subs is not None:
+            argv += ["--from-subs", from_subs]
+        if target is not None:
+            argv += ["--translate-to", target]
+        argv += ["--llm-url", "http://llm", "--llm-model", "m", *extra]
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+                mock.patch.object(video_subtitles, "probe_audio_streams", return_value=streams), \
+                mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[]), \
+                mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
+                mock.patch.object(video_subtitles, "check_remote_api_health", return_value=True) as health, \
+                mock.patch.object(
+                    video_subtitles, "load_whisper_model", side_effect=load,
+                    return_value=(object(), "cpu", "int8"),
+                ) as load, \
+                mock.patch.object(video_subtitles, "transcribe_video_file") as transcribe, \
+                mock.patch.object(video_subtitles, "request_llm_json", side_effect=echo_reply()) as llm, \
+                self.assertLogs(video_subtitles.logger, level="INFO") as logs:
+            code = main(argv)
+        self.mocks = SimpleNamespace(health=health, load=load, transcribe=transcribe, llm=llm)
+        return code, "\n".join(logs.output)
+
+    def translated_sources(self):
+        """The source texts the fake LLM was asked to translate, in call order."""
+        return [c["text"] for call in self.mocks.llm.call_args_list for c in call.kwargs["payload"]["cues"]]
+
+    def test_spoken_language_file_is_used_first_with_no_warning(self):
+        ko = self.write("ep.ko.srt", KOREAN_LINES)
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), KOREAN_LINES)
+        self.assertNotIn("a translation of a translation", logs)
+        self.assertNotIn("may be a translation", logs)
+        self.assertIn(str(ko.name), logs)
+        self.assertTrue((self.temp_dir / "ep.en.srt").exists())
+
+    def test_other_language_file_warns_translation_of_a_translation(self):
+        sv = self.write("ep.sv.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertIn(
+            f"WARNING:video_subtitles:no \"ko\" subtitles; translating from \"sv\" subtitles '{sv}' "
+            "(a translation of a translation can lose meaning)",
+            logs,
+        )
+
+    def test_unknown_spoken_language_warns_it_may_be_a_translation(self):
+        sv = self.write("ep.swe.srt", SWEDISH_LINES)
+        # --api-url alone: no local model for the 30 s probe, so the spoken language stays unknown
+        code, logs = self.run_main(["--skip-lang-check", "--api-url", "http://whisper"], audio_tag=None)
+        self.assertEqual(code, 0, logs)
+        self.assertIn(
+            f"WARNING:video_subtitles:spoken language unknown; translating from \"sv\" subtitles '{sv}', "
+            "which may be a translation",
+            logs,
+        )
+        self.mocks.health.assert_not_called()
+        self.mocks.transcribe.assert_not_called()
+
+    def run_with_probe(self, extra=(), detect=None, input_path=None, load=None):
+        """No audio tag: the 30 s probe decides, with audio extraction and detection mocked."""
+        wav = contextlib.nullcontext(self.temp_dir / "probe.wav")
+        with mock.patch.object(video_subtitles, "extract_audio_track", return_value=wav), \
+                mock.patch.object(video_subtitles, "detect_spoken_language", side_effect=detect) as detected:
+            code, logs = self.run_main(
+                ["--skip-lang-check", *extra], audio_tag=None, input_path=input_path, load=load
+            )
+        return code, logs, detected
+
+    def make_batch(self):
+        self.video.unlink()
+        videos = [self.temp_dir / "one.mkv", self.temp_dir / "two.mkv"]
+        for video in videos:
+            video.write_bytes(b"video")
+            self.write(f"{video.stem}.sv.srt", SWEDISH_LINES)
+        return videos
+
+    def test_probe_loads_the_local_model_once_for_the_batch(self):
+        self.make_batch()
+        code, logs, detected = self.run_with_probe(detect=lambda model, wav: "sv", input_path=self.temp_dir)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(detected.call_count, 2)
+        self.mocks.load.assert_called_once()
+        self.mocks.transcribe.assert_not_called()
+        self.assertIn("spoken language: sv (from detected)", logs)
+        self.assertNotIn("may be a translation", logs)
+
+    def test_failed_model_load_is_tried_once_and_the_language_stays_unknown(self):
+        self.make_batch()
+        code, logs, detected = self.run_with_probe(
+            detect=lambda model, wav: "sv", input_path=self.temp_dir, load=RuntimeError("no model")
+        )
+        self.assertEqual(code, 0, logs)
+        self.mocks.load.assert_called_once()
+        detected.assert_not_called()
+        self.assertEqual(logs.count("spoken language unknown; translating from"), 2)
+
+    def test_engines_config_probe_uses_its_local_default_engine_only(self):
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        local = self.temp_dir / "local.yaml"
+        local.write_text("engines:\n  w:\n    type: local\n    model: small\ndefault: [w]\n", encoding="utf-8")
+        remote = self.temp_dir / "remote.yaml"
+        remote.write_text("engines:\n  p:\n    type: api\n    url: http://stt/v1\ndefault: [p]\n", encoding="utf-8")
+        code, logs, detected = self.run_with_probe(["--engines-file", str(local)], detect=lambda model, wav: "sv")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.mocks.load.call_args.kwargs["model_size"], "small")
+        detected.assert_called_once()
+        code, logs, detected = self.run_with_probe(["--engines-file", str(remote), "--overwrite"])
+        self.assertEqual(code, 0, logs)
+        detected.assert_not_called()
+        self.mocks.load.assert_not_called()
+        self.mocks.health.assert_not_called()
+        self.assertIn("spoken language unknown; translating from", logs)
+
+    def test_language_list_order_wins_when_no_spoken_language_file(self):
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        self.write("ep.da.srt", ["Hej med dig", "Hvor skal du hen?", "Det er godt", "Mange tak"])
+        code, logs = self.run_main(["--skip-lang-check"], from_subs="da,sv")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources()[0], "Hej med dig")
+        self.assertIn('translating from "da" subtitles', logs)
+
+    def test_auto_takes_other_languages_in_name_order(self):
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        self.write("ep.da.srt", ["Hej med dig", "Hvor skal du hen?", "Det er godt", "Mange tak"])
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 0, logs)
+        self.assertIn('translating from "da" subtitles', logs)
+
+    def test_target_language_file_is_refused_by_the_existing_guard(self):
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        self.write("ep.en.srt", ["Hello"])
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code, _ = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, video_subtitles.EXIT_SUBTITLES_EXIST)
+        self.assertIn(
+            video_subtitles.existing_subtitles_message("the spoken language", self.temp_dir / "ep.en.srt"),
+            out.getvalue(),
+        )
+        self.mocks.llm.assert_not_called()
+
+    def test_output_keeps_source_timecodes_and_source_is_untouched(self):
+        sv = self.write("ep.sv.srt", SWEDISH_LINES)
+        before = sv.read_bytes()
+        code, logs = self.run_main(["--skip-lang-check", "--language", "sv"])
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(sv.read_bytes(), before)
+        source = video_subtitles.read_source_subtitles(sv)
+        target = video_subtitles.parse_subtitle_file(self.temp_dir / "ep.en.srt")
+        self.assertEqual(len(target), len(source))
+        self.assertEqual([(c.start, c.end) for c in target], [(c.start, c.end) for c in source])
+        self.assertEqual(sorted(p.name for p in self.temp_dir.iterdir()), ["ep.en.srt", "ep.mkv", "ep.sv.srt"])
+
+    def test_no_model_or_transcriber_when_language_is_known(self):
+        self.write("ep.ko.srt", KOREAN_LINES)
+        for extra, tag in ((["--language", "ko"], None), ([], "kor")):
+            with self.subTest(extra=extra):
+                code, logs = self.run_main(["--skip-lang-check", "--overwrite", *extra], audio_tag=tag)
+                self.assertEqual(code, 0, logs)
+                self.mocks.load.assert_not_called()
+                self.mocks.transcribe.assert_not_called()
+                self.mocks.health.assert_not_called()
+
+    def test_server_is_never_contacted_with_api_url(self):
+        self.write("ep.ko.srt", KOREAN_LINES)
+        code, logs = self.run_main(["--skip-lang-check", "--api-url", "http://whisper"])
+        self.assertEqual(code, 0, logs)
+        self.mocks.health.assert_not_called()
+        self.mocks.transcribe.assert_not_called()
+
+    def test_vtt_source_works(self):
+        self.write("ep.sv.vtt", content=(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.500\n<i>Hej där</i>\n\n00:00:03.000 --> 00:00:04.000\nTack\n"
+        ))
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), ["Hej där", "Tack"])
+        target = video_subtitles.parse_subtitle_file(self.temp_dir / "ep.en.srt")
+        self.assertEqual([(c.start, c.end) for c in target], [(1.0, 2.5), (3.0, 4.0)])
+
+    def test_srt_is_preferred_to_vtt_and_video_folder_to_output_dir(self):
+        out_dir = self.temp_dir / "out"
+        self.write("ep.sv.vtt", content="WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nfrom vtt\n")
+        self.write("ep.sv.srt", ["from out dir"], folder=out_dir)
+        self.write("ep.sv.srt", ["from video folder"])
+        code, logs = self.run_main(["--skip-lang-check", "--output-dir", str(out_dir)])
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), ["from video folder"])
+        self.assertTrue((out_dir / "ep.en.srt").exists())
+
+    def test_output_dir_is_searched_when_the_video_folder_has_none(self):
+        out_dir = self.temp_dir / "out"
+        self.write("ep.sv.srt", ["from out dir"], folder=out_dir)
+        code, logs = self.run_main(["--skip-lang-check", "--output-dir", str(out_dir)])
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), ["from out dir"])
+
+    def test_untagged_and_unmapped_files_are_not_used(self):
+        self.write("ep.srt", SWEDISH_LINES)
+        self.write("ep.xx.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 1)
+        self.assertIn("'ep.srt' has no language tag; not used as a source", logs)
+        self.assertIn("'ep.xx.srt': tag 'xx' is not a known language; not used as a source", logs)
+        self.mocks.transcribe.assert_not_called()
+
+    def test_target_language_file_is_never_a_source_with_overwrite(self):
+        # --overwrite skips 06's guard, so the target-language file must be left out here too
+        self.write("ep.en.srt", ["Hello", "Where are you going?"])
+        code, logs = self.run_main(["--skip-lang-check", "--overwrite"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"no usable subtitles for {self.video}: looked for ko in {self.temp_dir}", logs)
+        self.mocks.llm.assert_not_called()
+        self.mocks.transcribe.assert_not_called()
+
+    def test_upper_case_extensions_are_found(self):
+        for name, content in (("ep.sv.SRT", source_srt(SWEDISH_LINES)),
+                              ("ep.sv.VTT", "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHej där\n")):
+            with self.subTest(name=name):
+                source = self.write(name, content=content)
+                code, logs = self.run_main(["--skip-lang-check", "--overwrite"])
+                self.assertEqual(code, 0, logs)
+                self.assertEqual(self.translated_sources()[0], "Hej där")
+                self.assertIn(f"'{source}'", logs)
+                source.unlink()
+
+    def test_source_with_no_cue_text_is_skipped_for_the_next_candidate(self):
+        self.write("ep.da.srt", ["Hej med dig", "Mange tak"])
+        for name, content in (("ep.sv.srt", ""), ("ep.sv.vtt", "WEBVTT\n\n")):
+            with self.subTest(name=name):
+                empty = self.write(name, content=content)
+                code, logs = self.run_main(["--skip-lang-check", "--overwrite"], from_subs="sv,da")
+                self.assertEqual(code, 0, logs)
+                self.assertIn(f"'{empty.name}' has no subtitle text; not used as a source.", logs)
+                self.assertEqual(self.translated_sources(), ["Hej med dig", "Mange tak"])
+                empty.unlink()
+
+    def test_only_empty_sources_fail_with_no_usable_subtitles(self):
+        self.write("ep.sv.srt", content="1\r\n00:00:01,000 --> 00:00:02,000\r\n<i></i>\r\n")
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 1)
+        self.assertIn(f"no usable subtitles for {self.video}: looked for ko, sv in {self.temp_dir}", logs)
+        self.mocks.llm.assert_not_called()
+        self.assertFalse((self.temp_dir / "ep.en.srt").exists())
+
+    def test_looping_source_stops_at_the_loop_gate(self):
+        self.write("ep.sv.srt", ["Hej"] + ["Vi ses"] * 12 + ["Tack"])
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 1)
+        self.assertIn("cues 2-13", logs)
+        self.mocks.llm.assert_not_called()
+        self.assertFalse((self.temp_dir / "ep.en.srt").exists())
+
+    def test_wrong_language_source_stops_at_the_language_check(self):
+        # A file tagged Spanish that is 30% English: the expected language is the file's language
+        shutil.copy(LANG_GATE_FIXTURES / "es_30pct_english.srt", self.temp_dir / "ep.es.srt")
+        code, logs = self.run_main([], audio_tag="spa")
+        self.assertEqual(code, 1)
+        self.assertIn("9 of 30", logs)
+        self.mocks.llm.assert_not_called()
+        self.assertFalse((self.temp_dir / "ep.en.srt").exists())
+
+    def test_skip_lang_check_still_turns_the_check_off(self):
+        shutil.copy(LANG_GATE_FIXTURES / "es_30pct_english.srt", self.temp_dir / "ep.es.srt")
+        with mock.patch.object(video_subtitles, "detect_language_drift") as drift:
+            code, logs = self.run_main(["--skip-lang-check"], audio_tag="spa")
+        self.assertEqual(code, 0, logs)
+        drift.assert_not_called()
+
+    def test_no_candidate_fails_that_video_and_the_batch_goes_on(self):
+        (self.temp_dir / "a").mkdir()
+        (self.temp_dir / "b").mkdir()
+        self.video.unlink()
+        (self.temp_dir / "a" / "one.mkv").write_bytes(b"video")
+        (self.temp_dir / "b" / "two.mkv").write_bytes(b"video")
+        self.write("two.sv.srt", SWEDISH_LINES, folder=self.temp_dir / "b")
+        code, logs = self.run_main(["--skip-lang-check"], from_subs="da,sv", input_path=self.temp_dir)
+        self.assertEqual(code, 1)
+        self.assertIn(
+            f"no usable subtitles for {self.temp_dir / 'a' / 'one.mkv'}: looked for ko, da, sv in "
+            f"{self.temp_dir / 'a'}",
+            logs,
+        )
+        self.assertTrue((self.temp_dir / "b" / "two.en.srt").exists())
+        self.assertFalse((self.temp_dir / "a" / "one.en.srt").exists())
+        self.mocks.transcribe.assert_not_called()
+        self.mocks.load.assert_not_called()
+
+    def test_no_usable_subtitles_message(self):
+        self.assertEqual(
+            video_subtitles.no_usable_subtitles_message(Path("/v/ep.mkv"), [], [Path("/v"), Path("/o")]),
+            "no usable subtitles for /v/ep.mkv: looked for any language in /v, /o",
+        )
+
+    def test_each_usage_error_exits_2(self):
+        cases = {
+            "without --translate-to": (["--from-subs", "auto"], False),
+            "--repair-only": (["--from-subs", "auto", "--translate-to", "en", "--language", "ko", "--repair-only"], True),
+            "--task translate": (["--from-subs", "auto", "--translate-to", "en", "--task", "translate"], True),
+            "unknown language": (["--from-subs", "sv,klingon", "--translate-to", "en"], True),
+            "empty item": (["--from-subs", "sv,", "--translate-to", "en"], True),
+            "empty value": (["--from-subs", "", "--translate-to", "en"], True),
+        }
+        for name, (flags, llm) in cases.items():
+            with self.subTest(name), mock.patch("sys.stderr", new_callable=io.StringIO) as err, \
+                    mock.patch.object(video_subtitles, "ensure_ffmpeg") as ffmpeg:
+                argv = [str(self.video), *flags] + (["--llm-url", "http://llm", "--llm-model", "m"] if llm else [])
+                with self.assertRaises(SystemExit) as raised:
+                    main(argv)
+            self.assertEqual(raised.exception.code, 2, err.getvalue())
+            self.assertIn("--from-subs", err.getvalue())
+            ffmpeg.assert_not_called()
+
+    def test_value_is_normalised(self):
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"], from_subs="Swedish")
+        self.assertEqual(code, 0, logs)
+
+    def test_check_refuses_from_subs(self):
+        srt = self.write("ep.en.srt", ["Hello"])
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err, self.assertRaises(SystemExit) as raised:
+            main([str(srt), "--check", "--from-subs", "auto"])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("cannot be combined with --from-subs", err.getvalue())
+
+    def test_flag_is_in_help(self):
+        self.assertIn("--from-subs", build_parser().format_help())

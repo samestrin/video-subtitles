@@ -3261,6 +3261,82 @@ def spoken_language(
     return code, source
 
 
+def parse_from_subs(value: str) -> Optional[List[str]]:
+    """
+    The --from-subs value: None for 'auto', else the listed languages as Whisper codes, in order and
+    without repeats. Raises ValueError naming the item that is empty or not a known language.
+    """
+    if value.strip().lower() == "auto":
+        return None
+    languages: List[str] = []
+    for item in value.split(","):
+        code = normalize_language_code(item.strip()) if item.strip() else None
+        if code not in WHISPER_LANGUAGES:
+            raise ValueError(f"unknown language '{item.strip()}'" if item.strip() else "empty language in the list")
+        if code not in languages:
+            languages.append(code)
+    return languages
+
+
+def find_source_sidecars(video_path: Path, folders: Sequence[Path]) -> Dict[str, List[Path]]:
+    """
+    --from-subs: the existing '<stem>.<tag>.srt' and '<stem>.<tag>.vtt' files for video_path, by the
+    Whisper code their tag maps to (subtitle_track_language, so 'sv' and 'swe' both count). Each
+    language's files are in search order: folder, then .srt before .vtt, then tag name. Names are
+    built with planned_subtitle_paths. Files with no tag or a tag that does not map are logged and left out.
+    """
+    found: Dict[str, List[Path]] = {}
+    for folder in folders:
+        try:
+            names = sorted(p.name for p in folder.iterdir() if p.is_file())
+        except OSError:
+            continue
+        tags: Dict[str, str] = {}
+        for name in names:
+            suffix = Path(name).suffix
+            if suffix.lower() not in SUBTITLE_EXTENSIONS:
+                continue
+            if name == f"{video_path.stem}{suffix}":
+                logger.info(f"'{name}' has no language tag; not used as a source.")
+                continue
+            if not name.startswith(f"{video_path.stem}."):
+                continue
+            tag = name[len(video_path.stem) + 1:-len(suffix)]
+            language = subtitle_track_language({"language": tag})
+            if language is None:
+                logger.info(f"'{name}': tag '{tag}' is not a known language; not used as a source.")
+            else:
+                tags[tag] = language
+        # Extensions match in any case ('ep.sv.SRT'); the real name on disk is kept
+        by_lower = {name.lower(): name for name in reversed(names)}
+        for fmt in ("srt", "vtt"):
+            for tag, language in tags.items():
+                planned = planned_subtitle_paths(video_path, fmt, folder, tag)[fmt]
+                real = by_lower.get(planned.name.lower())
+                path = folder / real if real else None
+                if path is not None and path not in found.get(language, []):
+                    found.setdefault(language, []).append(path)
+    return found
+
+
+def from_subs_warning(spoken: Optional[str], lang: str, source: Any) -> Optional[str]:
+    """The warning for a --from-subs source in lang; None when lang is the spoken language."""
+    if spoken is None:
+        return f"spoken language unknown; translating from \"{lang}\" subtitles '{source}', which may be a translation"
+    if spoken != lang:
+        return (
+            f"no \"{spoken}\" subtitles; translating from \"{lang}\" subtitles '{source}' "
+            "(a translation of a translation can lose meaning)"
+        )
+    return None
+
+
+def no_usable_subtitles_message(video_path: Path, languages: Sequence[str], folders: Sequence[Path]) -> str:
+    """The failure for a --from-subs video with no source subtitles in any candidate language."""
+    looked_for = ", ".join(languages) or "any language"
+    return f"no usable subtitles for {video_path}: looked for {looked_for} in {', '.join(map(str, folders))}"
+
+
 def _probe_streams(video_path: Path, select: str, entries: str, timeout: float) -> List[Dict[str, Any]]:
     """ffprobe -select_streams select -show_entries entries as JSON; see probe_subtitle_streams."""
     cmd = [
@@ -6218,6 +6294,15 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
              "'<name>.<target>.srt'. Needs --llm-url and --llm-model.",
     )
     parser.add_argument(
+        "--from-subs",
+        type=str,
+        default=None,
+        metavar="auto|LANGS",
+        help="With --translate-to: translate existing '<name>.<lang>.srt' or '.vtt' subtitles instead of "
+             "transcribing. 'auto' uses the spoken language's subtitles first, then any other language; "
+             "or list languages to try, e.g. 'sv,da'. A video with none fails; it is never transcribed.",
+    )
+    parser.add_argument(
         "--llm-url",
         type=str,
         default=os.environ.get("VIDEO_SUBTITLES_LLM_URL"),
@@ -6441,6 +6526,18 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         parser.error("--sample-clips and --sample-seconds work only with --recommend.")
     if args.engines is not None:
         parser.error("--engines works only with --recommend.")
+    from_subs_languages: Optional[List[str]] = None
+    if args.from_subs is not None:
+        if not args.translate_to:
+            parser.error("--from-subs works only with --translate-to.")
+        if args.repair_only:
+            parser.error("--from-subs cannot be combined with --repair-only.")
+        if args.task == "translate":
+            parser.error("--from-subs cannot be combined with --task translate.")
+        try:
+            from_subs_languages = parse_from_subs(args.from_subs)
+        except ValueError as e:
+            parser.error(f"--from-subs: {e}.")
     if args.repair_only:
         if not args.translate_to or not args.language:
             parser.error("--repair-only works on an existing pair: it needs --translate-to and --language.")
@@ -6621,7 +6718,9 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         for video_path in video_files
         for path in planned_outputs(video_path)[0].values()
     )
-    if engine_runtime is None and video_files and needs_engine:
+    # --from-subs never transcribes: no model or server is set up front, only a local model for
+    # the 30-second spoken-language probe, loaded by the first video that needs it.
+    if engine_runtime is None and video_files and needs_engine and args.from_subs is None:
         if args.api_url:
             logger.info(f"Connecting to remote Whisper server at '{args.api_url}'...")
             if not check_remote_api_health(args.api_url, api_key=args.api_key):
@@ -6759,10 +6858,16 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
 
     axi_files: List[Dict[str, Any]] = []
 
+    def axi_engine() -> str:
+        # No engine runs with --from-subs (owner decision 2026-12-14)
+        if args.from_subs is not None:
+            return "from-subs"
+        return engine_runtime.current.spec.name if engine_runtime is not None and engine_runtime.current else model_size
+
     def record_axi_outputs(result: TranscriptionResult, exported: dict[str, Path]) -> None:
         if not args.axi:
             return
-        engine = engine_runtime.current.spec.name if engine_runtime is not None and engine_runtime.current else model_size
+        engine = axi_engine()
         for path in exported.values():
             axi_files.append({
                 "path": str(path),
@@ -6816,12 +6921,73 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         write_cues(video_path, source_lang_arg, repaired)
         write_cues(video_path, target_lang, translated)
 
+    probe_model_failed = False
+
+    def probe_model() -> Any:
+        """A local Whisper model for spoken_language's 30-second probe, loaded on first use only."""
+        nonlocal model, active_device, probe_model_failed
+        if probe_model_failed:
+            raise RuntimeError("the Whisper model could not be loaded")
+        if engine_runtime is not None:
+            return engine_runtime._load(engine_runtime.config.default[0]).model
+        if model is None:
+            try:
+                model, active_device, _ = load_whisper_model(
+                    model_size=model_size,
+                    device=None if args.device == "auto" else args.device,
+                    compute_type=args.compute_type,
+                )
+            except Exception:
+                probe_model_failed = True
+                raise
+        return model
+
+    # The probe runs only when a local model is available to the run: not with --api-url alone
+    # or an engines config whose default engine is remote
+    if engine_runtime is not None:
+        default_names = engine_runtime.config.default
+        local_probe = bool(default_names) and engine_runtime.config.engines[default_names[0]].type == "local"
+    else:
+        local_probe = not args.api_url
+
+    def source_subtitles(video_path: Path) -> Tuple[str, List[SubtitleCue]]:
+        """--from-subs: the first existing sidecar in candidate order, read with read_source_subtitles."""
+        spoken, _ = spoken_language(video_path, args.language, model_loader=probe_model if local_probe else None)
+        folders = [video_path.parent]
+        out_dir = output_dir_for(video_path)
+        if out_dir is not None and out_dir.resolve() != video_path.parent.resolve():
+            folders.append(out_dir)
+        found = find_source_sidecars(video_path, folders)
+        found.pop(target_lang, None)  # target-language subtitles are never a source
+        candidates = [spoken] if spoken and spoken != target_lang else []
+        if from_subs_languages is None:
+            # auto: every other language found, by the name of its first file
+            others = sorted((paths[0].name, lang) for lang, paths in found.items() if lang not in candidates)
+            candidates += [lang for _, lang in others]
+        else:
+            candidates += [lang for lang in from_subs_languages if lang not in candidates and lang != target_lang]
+        for lang in candidates:
+            for path in found.get(lang, []):
+                cues = read_source_subtitles(path)
+                if not any(cue.lines for cue in cues):
+                    logger.info(f"'{path.name}' has no subtitle text; not used as a source.")
+                    continue
+                warning = from_subs_warning(spoken, lang, path)
+                if warning:
+                    logger.warning(warning)
+                logger.info(f"Translating from existing subtitles '{path}' (no transcription).")
+                return lang, cues
+        raise RuntimeError(no_usable_subtitles_message(video_path, candidates, folders))
+
     def translate_video(video_path: Path, missing_formats: Sequence[str]) -> None:
         """Two-pass mode: source-language cues (reused or transcribed), loop and language gates, then LLM translation."""
         source_cues: Optional[List[SubtitleCue]] = None
         source_lang = source_lang_arg
         duration = 0.0
-        if source_lang and not args.overwrite:
+        if args.from_subs is not None:
+            # Existing subtitles replace transcription and the reuse below; no hole repair without a transcript
+            source_lang, source_cues = source_subtitles(video_path)
+        elif source_lang and not args.overwrite:
             # Reuse an earlier source file, so a failed translation does not cost another Whisper pass
             existing = [p for p in subtitle_paths(video_path, source_lang).values() if p in pre_existing]
             if existing:
@@ -6864,7 +7030,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             raise RuntimeError(loop_gate_error(loops, source_cues, source_lang))
 
         if not args.skip_lang_check:
-            expected = source_lang_arg or source_lang
+            # A --from-subs source is checked against its own file's language, not --language
+            expected = source_lang if args.from_subs is not None else source_lang_arg or source_lang
             drift = detect_language_drift(source_cues, expected)
             if not drift.supported:
                 logger.warning(
@@ -6986,13 +7153,9 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                     timeout=args.api_timeout,
                 )
                 if args.axi and embedded_path is not None:
-                    engine = (
-                        engine_runtime.current.spec.name
-                        if engine_runtime is not None and engine_runtime.current else model_size
-                    )
                     axi_files.append({
                         "path": str(embed_path), "language": sub_language or "und",
-                        "cues": len(sub_cues), "duration": round(sub_duration, 3), "engine": engine,
+                        "cues": len(sub_cues), "duration": round(sub_duration, 3), "engine": axi_engine(),
                     })
 
             successful_count += 1
