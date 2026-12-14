@@ -3192,7 +3192,55 @@ def probe_subtitle_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -
     argument list on the resolved absolute path, never a shell string. Raises RuntimeError when
     ffprobe is missing, fails, times out or prints something other than the expected JSON.
     """
-    return _probe_streams(video_path, "s", "stream=index:stream_tags", timeout)
+    return _probe_streams(video_path, "s", "stream=index,codec_name:stream_tags", timeout)
+
+
+# --from-subs: embedded subtitle codecs ffmpeg can write out as SRT text, and image codecs (no OCR)
+TEXT_SUBTITLE_CODECS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
+IMAGE_SUBTITLE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
+
+
+def image_track_message(lang: str, number: int, codec: str) -> str:
+    """The info line for a --from-subs candidate track that holds images, not text."""
+    return f'the "{lang}" subtitle track #{number} is an image track ({codec}); it cannot be translated as text'
+
+
+def extract_subtitle_track(video_path: Path, stream_index: int, timeout: float = 600.0) -> List[SubtitleCue]:
+    """
+    --from-subs: the cues of the input's text subtitle stream stream_index (ffprobe's absolute index),
+    written by ffmpeg to a temporary .srt and read with read_source_subtitles. The command is an
+    argument list on the resolved absolute path. The temporary file is deleted on every path.
+    Raises RuntimeError when ffmpeg is missing, fails or times out.
+    """
+    fd, temp_name = tempfile.mkstemp(prefix="from-subs-", suffix=".srt")
+    os.close(fd)
+    temp_path = Path(temp_name)
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-i",
+        str(video_path.resolve()),
+        "-map",
+        f"0:{stream_index}",
+        "-c:s",
+        "srt",
+        str(temp_path),
+    ]
+    try:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"ffmpeg timed out after {timeout:g} s") from e
+        except OSError as e:
+            raise RuntimeError(f"ffmpeg could not run: {e}") from e
+        if proc.returncode != 0:
+            raise RuntimeError(proc.stderr.strip() or f"ffmpeg exited with code {proc.returncode}")
+        return read_source_subtitles(temp_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def probe_audio_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -> List[Dict[str, Any]]:
@@ -6950,8 +6998,51 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
     else:
         local_probe = not args.api_url
 
+    def source_tracks(video_path: Path) -> List[Tuple[str, int, Dict[str, Any]]]:
+        """--from-subs: (language, track number, stream) of each tagged subtitle track, in track order."""
+        try:
+            streams = probe_subtitle_streams(video_path)
+        except RuntimeError as e:
+            logger.warning(
+                f"Could not read the subtitle tracks of '{video_path.name}' ({e}); using subtitle files only."
+            )
+            return []
+        tracks = []
+        for number, stream in enumerate(streams, start=1):
+            tags = stream.get("tags")
+            lang = subtitle_track_language(tags if isinstance(tags, dict) else {})
+            if lang is None:
+                logger.info(f"'{video_path.name}': untagged subtitle track #{number}; not used as a source.")
+            elif lang != target_lang:  # target-language subtitles are never a source
+                tracks.append((lang, number, stream))
+        return tracks
+
+    def track_cues(video_path: Path, lang: str, number: int, stream: Dict[str, Any]) -> Optional[List[SubtitleCue]]:
+        """The cues of one candidate track, or None (logged) when it cannot be used as a text source."""
+        codec = str(stream.get("codec_name") or "unknown")
+        if codec in IMAGE_SUBTITLE_CODECS:
+            logger.info(image_track_message(lang, number, codec))
+            return None
+        if codec not in TEXT_SUBTITLE_CODECS or not isinstance(stream.get("index"), int):
+            logger.info(
+                f'the "{lang}" subtitle track #{number} has codec {codec}, which is not a text subtitle codec; '
+                "not used as a source."
+            )
+            return None
+        try:
+            return extract_subtitle_track(video_path, stream["index"])
+        except RuntimeError as e:
+            logger.warning(
+                f"Could not extract the \"{lang}\" subtitle track #{number} from '{video_path.name}' ({e}); "
+                "trying the next candidate."
+            )
+            return None
+
     def source_subtitles(video_path: Path) -> Tuple[str, List[SubtitleCue]]:
-        """--from-subs: the first existing sidecar in candidate order, read with read_source_subtitles."""
+        """
+        --from-subs: for each candidate language, its sidecars first, then its embedded text tracks;
+        the first one with cue text is used.
+        """
         spoken, _ = spoken_language(video_path, args.language, model_loader=probe_model if local_probe else None)
         folders = [video_path.parent]
         out_dir = output_dir_for(video_path)
@@ -6959,11 +7050,16 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             folders.append(out_dir)
         found = find_source_sidecars(video_path, folders)
         found.pop(target_lang, None)  # target-language subtitles are never a source
+        tracks = source_tracks(video_path)
         candidates = [spoken] if spoken and spoken != target_lang else []
         if from_subs_languages is None:
-            # auto: every other language found, by the name of its first file
+            # auto: every other language found, by the name of its first file, then each other
+            # language of a text track, in track order
             others = sorted((paths[0].name, lang) for lang, paths in found.items() if lang not in candidates)
             candidates += [lang for _, lang in others]
+            for lang, _, stream in tracks:
+                if lang not in candidates and stream.get("codec_name") in TEXT_SUBTITLE_CODECS:
+                    candidates.append(lang)
         else:
             candidates += [lang for lang in from_subs_languages if lang not in candidates and lang != target_lang]
         for lang in candidates:
@@ -6977,6 +7073,22 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                     logger.warning(warning)
                 logger.info(f"Translating from existing subtitles '{path}' (no transcription).")
                 return lang, cues
+            for track_lang, number, stream in tracks:
+                if track_lang != lang:
+                    continue
+                track_cues_found = track_cues(video_path, lang, number, stream)
+                if track_cues_found is None:
+                    continue
+                if not any(cue.lines for cue in track_cues_found):
+                    logger.info(f'the "{lang}" subtitle track #{number} has no subtitle text; not used as a source.')
+                    continue
+                warning = from_subs_warning(spoken, lang, f"track #{number}")
+                if warning:
+                    logger.warning(warning)
+                logger.info(
+                    f"Translating from existing subtitles: track #{number} of '{video_path.name}' (no transcription)."
+                )
+                return lang, track_cues_found
         raise RuntimeError(no_usable_subtitles_message(video_path, candidates, folders))
 
     def translate_video(video_path: Path, missing_formats: Sequence[str]) -> None:
