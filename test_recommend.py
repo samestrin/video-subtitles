@@ -987,6 +987,8 @@ class TestValidatedLlmRanking(unittest.TestCase):
             {"ranking": ["B", "A", "C", "D"], "reasons": reasons},  # an extra label
             {"ranking": ["B", "A", "A"], "reasons": reasons},  # a label twice
             {"ranking": ["B", "A", 3], "reasons": reasons},
+            {"ranking": ["B", "A", ["C"]], "reasons": reasons},  # unhashable entries
+            {"ranking": ["B", "A", {"C": 1}], "reasons": reasons},
             {"ranking": ["B", "A", "C"]},
             {"ranking": ["B", "A", "C"], "reasons": {"A": "x", "B": "y"}},
             {"ranking": ["B", "A", "C"], "reasons": {**reasons, "D": "w"}},
@@ -1096,6 +1098,13 @@ class TestLlmTieBreak(unittest.TestCase):
         text = "\n".join(logs.output)
         self.assertIn("[401]", text)
         self.assertNotIn(LLM_KEY, text)
+
+    def test_a_ranking_of_lists_is_a_warning_not_a_crash(self):
+        reply = {"ranking": [["A"], ["B"], ["C"]], "reasons": {"A": "x", "B": "y", "C": "z"}}
+        with self.assertLogs("video_subtitles", level="WARNING") as logs:
+            result, _ = self.tie_break(reply=reply)
+        self.assertEqual([s.engine for s in result], ["best", "b", "c", "loop"])
+        self.assertIn("recommend: LLM tie-break skipped", "\n".join(logs.output))
 
     def test_a_timeout_is_a_warning(self):
         with self.assertLogs("video_subtitles", level="WARNING"):
