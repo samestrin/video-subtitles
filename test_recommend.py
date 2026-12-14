@@ -676,6 +676,233 @@ class TestRunEnginesOnClips(RecommendCase):
         self.assertEqual(runtime.cache, {})
 
 
+SCORE_CLIPS = [SampleClip(pieces=[(100.0, 160.0)]), SampleClip(pieces=[(200.0, 260.0)]),
+               SampleClip(pieces=[(300.0, 360.0)])]
+FRENCH = [
+    "le chat dort sur le canapé depuis ce matin",
+    "nous irons au marché demain avec ma sœur",
+    "il fait très froid dans cette vieille maison",
+]
+ENGLISH = [
+    "the cat has been sleeping on the sofa since this morning",
+    "we will go to the market tomorrow with my sister",
+    "it is very cold in this old house tonight",
+]
+
+
+def clip_results(engine, texts, clips=SCORE_CLIPS, seconds=2.0):
+    """One ClipTranscription per clip: a cue covering the whole clip per text (a list of texts = several cues)."""
+    results = []
+    for number, (clip, text) in enumerate(zip(clips, texts), 1):
+        lines = text if isinstance(text, list) else [text]
+        step = (clip.end - clip.start) / len(lines)
+        cues = [SubtitleCue(i + 1, clip.start + i * step, clip.start + (i + 1) * step, [line])
+                for i, line in enumerate(lines)]
+        results.append(video_subtitles.ClipTranscription(engine, number, seconds, cues))
+    return results
+
+
+def score(engines, reference=None, language="fr", speech=None):
+    """score_engines over {name: texts} in dict order, the clips fully spoken unless speech is given."""
+    transcriptions = [r for name, texts in engines.items() for r in clip_results(name, texts)]
+    return video_subtitles.score_engines(
+        list(engines), transcriptions, SCORE_CLIPS,
+        speech if speech is not None else [clip.pieces[0] for clip in SCORE_CLIPS], language, reference,
+    )
+
+
+def write_srt(path, cues):
+    path.write_text(video_subtitles.render_srt([SubtitleCue(i, a, b, [t]) for i, (a, b, t) in enumerate(cues, 1)]),
+                    encoding="utf-8")
+    return path
+
+
+class TestWordErrorRate(unittest.TestCase):
+    def test_text_is_lowercased_nfkc_without_punctuation_and_single_spaced(self):
+        self.assertEqual(video_subtitles.normalize_words("  Le CHAT, dort…  «ici» ! ﬁn  "),
+                         ["le", "chat", "dort", "ici", "fin"])
+
+    def test_wer_is_one_minus_matched_over_reference_words(self):
+        # 3 of the 4 reference words are matched
+        self.assertAlmostEqual(video_subtitles.word_error_rate(["a", "b", "x", "d"], ["a", "b", "c", "d"]), 0.25)
+        self.assertEqual(video_subtitles.word_error_rate(["a", "b"], ["a", "b"]), 0.0)
+        self.assertEqual(video_subtitles.word_error_rate([], ["a", "b"]), 1.0)
+
+    def test_an_empty_reference_has_no_wer(self):
+        self.assertIsNone(video_subtitles.word_error_rate(["a"], []))
+
+
+class TestReferenceWindows(unittest.TestCase):
+    def test_reference_text_is_cut_to_each_clips_window(self):
+        reference = [
+            SubtitleCue(1, 90.0, 99.0, ["avant le premier clip"]),
+            SubtitleCue(2, 101.0, 104.0, ["Dans le clip un,"]),
+            SubtitleCue(3, 158.0, 170.0, ["à cheval mais surtout dehors"]),  # middle at 164 s: outside
+            SubtitleCue(4, 150.0, 162.0, ["à cheval surtout dedans"]),  # middle at 156 s: inside
+            SubtitleCue(5, 180.0, 190.0, ["entre deux clips"]),
+            SubtitleCue(6, 250.0, 255.0, ["dans le clip deux"]),
+        ]
+        self.assertEqual(video_subtitles.clip_reference_texts(reference, SCORE_CLIPS),
+                         ["Dans le clip un, à cheval surtout dedans", "dans le clip deux", ""])
+
+    def test_a_piecewise_clip_takes_the_cues_of_each_piece(self):
+        clip = SampleClip(pieces=[(10.0, 20.0), (50.0, 60.0)])
+        reference = [SubtitleCue(1, 12.0, 14.0, ["un"]), SubtitleCue(2, 30.0, 32.0, ["trou"]),
+                     SubtitleCue(3, 55.0, 57.0, ["deux"])]
+        self.assertEqual(video_subtitles.clip_reference_texts(reference, [clip]), ["un deux"])
+
+
+class TestScoreEngines(unittest.TestCase):
+    def ranking(self, scores):
+        return [s.engine for s in scores]
+
+    def test_an_engine_with_a_ten_cue_loop_ranks_last_even_with_the_best_agreement(self):
+        tail = " ".join(["merci"] * 10)
+        consensus = [f"{FRENCH[0]} {tail}", FRENCH[1], FRENCH[2]]
+        engines = {
+            # The same words as the consensus, but "merci" is ten identical cues: a loop
+            "loop": [[FRENCH[0]] + ["merci"] * 10, FRENCH[1], FRENCH[2]],
+            "b": [consensus[0], FRENCH[1].replace("demain", "hier"), FRENCH[2]],
+            "c": [consensus[0], FRENCH[1], FRENCH[2].replace("froid", "chaud")],
+        }
+        scores = score(engines)
+        by_name = {s.engine: s for s in scores}
+        self.assertLess(by_name["loop"].agreement_wer, by_name["b"].agreement_wer)
+        self.assertLess(by_name["loop"].agreement_wer, by_name["c"].agreement_wer)
+        self.assertEqual(self.ranking(scores), ["b", "c", "loop"])
+        self.assertFalse(by_name["loop"].passed)
+        self.assertEqual(by_name["loop"].failures, ["loop"])
+        self.assertEqual(by_name["loop"].checks, "fails checks: loop")
+        self.assertEqual([s.rank for s in scores], [1, 2, 3])
+
+    def test_a_short_repeat_is_reported_but_is_not_a_loop(self):
+        scores = score({"a": [[FRENCH[0]] + ["oui"] * 3, FRENCH[1], FRENCH[2]], "b": FRENCH})
+        by_name = {s.engine: s for s in scores}
+        self.assertTrue(by_name["a"].passed)
+        self.assertIn("repeated_cues", [f["check"] for f in by_name["a"].findings])
+
+    def test_an_engine_in_the_wrong_language_is_marked(self):
+        scores = score({"english": ENGLISH, "a": FRENCH, "b": FRENCH})
+        by_name = {s.engine: s for s in scores}
+        self.assertEqual(by_name["english"].failures, ["language"])
+        self.assertEqual(by_name["english"].checks, "fails checks: language")
+        self.assertIn(video_subtitles.LANGUAGE_DRIFT_CHECK, [f["check"] for f in by_name["english"].findings])
+        self.assertEqual(self.ranking(scores), ["a", "b", "english"])
+        self.assertEqual(by_name["a"].checks, "passes")
+
+    def test_an_unknown_language_skips_the_language_check(self):
+        scores = score({"english": ENGLISH, "a": FRENCH}, language=None)
+        self.assertTrue(all(s.passed for s in scores))
+        self.assertEqual({s.language_check for s in scores}, {video_subtitles.LANGUAGE_UNKNOWN})
+
+    def test_with_three_engines_where_two_agree_the_third_ranks_last(self):
+        odd = ["un chien court dans le jardin vert", "les enfants jouent au ballon", "la pluie tombe enfin ce soir"]
+        scores = score({"odd": odd, "a": FRENCH, "b": FRENCH})
+        self.assertEqual(self.ranking(scores), ["a", "b", "odd"])
+        by_name = {s.engine: s for s in scores}
+        self.assertTrue(by_name["odd"].passed)
+        self.assertLess(by_name["a"].agreement_wer, by_name["odd"].agreement_wer)
+
+    def test_agreement_is_the_mean_of_both_directions(self):
+        # Clip 1: "a" has 2 words, "b" 4 words with those 2 inside: a->b WER 0.5, b->a WER 0
+        engines = {"a": ["chat noir", FRENCH[1], FRENCH[2]], "b": ["le chat noir dort", FRENCH[1], FRENCH[2]]}
+        scores = score(engines, language=None)
+        self.assertEqual([s.agreement_wer for s in scores], [0.25 / 3, 0.25 / 3])
+
+    def test_a_clip_with_empty_text_is_skipped_in_that_direction(self):
+        engines = {"a": ["", FRENCH[1], FRENCH[2]], "b": FRENCH}
+        scores = score(engines, language=None)
+        # Clip 1: only a against b counts (WER 1.0); clips 2 and 3 agree (0.0)
+        self.assertEqual([s.agreement_wer for s in scores], [1 / 3, 1 / 3])
+
+    def test_a_failed_clip_fails_the_engine(self):
+        transcriptions = clip_results("a", FRENCH) + clip_results("b", FRENCH) + clip_results("c", FRENCH)
+        transcriptions[1] = video_subtitles.ClipTranscription("a", 2, 1.0, [], "CUDA out of memory")
+        scores = video_subtitles.score_engines(
+            ["a", "b", "c"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr"
+        )
+        self.assertEqual(self.ranking(scores), ["b", "c", "a"])
+        self.assertEqual(scores[-1].failures, ["failed clip"])
+
+    def test_one_passing_engine_has_no_agreement_and_ranks_above_the_failing(self):
+        transcriptions = clip_results("a", FRENCH) + clip_results("b", ENGLISH)
+        transcriptions += [video_subtitles.ClipTranscription("c", n, 0.5, [], "boom") for n in (1, 2, 3)]
+        scores = video_subtitles.score_engines(
+            ["c", "b", "a"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr"
+        )
+        self.assertEqual(self.ranking(scores), ["a", "c", "b"])  # failing engines keep the config order
+        self.assertIsNone(scores[0].agreement_wer)
+        self.assertEqual(scores[0].agreement, "-")
+        self.assertTrue(scores[0].passed)
+        self.assertEqual(scores[1].failures, ["failed clip"])
+
+    def test_speech_holes_are_reported_and_scored_but_never_fail(self):
+        # Every clip is speech from end to end; a's only cue on clip 1 starts 30 s after the speech does
+        speech = [(100.0, 160.0), (200.0, 260.0), (300.0, 360.0)]
+        transcriptions = clip_results("a", FRENCH) + clip_results("b", FRENCH)
+        transcriptions[0].cues = [SubtitleCue(1, 130.0, 160.0, [FRENCH[0]])]
+        scores = video_subtitles.score_engines(["a", "b"], transcriptions, SCORE_CLIPS, speech, "fr")
+        by_name = {s.engine: s for s in scores}
+        self.assertTrue(by_name["a"].passed)
+        self.assertAlmostEqual(by_name["a"].hole_seconds, 30.0)
+        self.assertIn(video_subtitles.SPEECH_HOLE_CHECK, [f["check"] for f in by_name["a"].findings])
+        self.assertEqual(by_name["b"].hole_seconds, 0.0)
+
+    def test_speech_outside_the_clips_is_not_a_hole(self):
+        scores = score({"a": FRENCH, "b": FRENCH}, speech=[(0.0, 400.0)])
+        self.assertEqual([s.hole_seconds for s in scores], [0.0, 0.0])
+
+    def test_the_engine_closest_to_the_reference_ranks_first_against_agreement(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        truth = ["Un chien court dans le jardin.", "Les enfants jouent au ballon !", "La pluie tombe enfin."]
+        path = write_srt(root / "ep.fr.srt", [(105.0, 110.0, truth[0]), (205.0, 210.0, truth[1]),
+                                              (305.0, 310.0, truth[2])])
+        reference = video_subtitles.read_source_subtitles(path)
+        engines = {"a": FRENCH, "b": FRENCH, "close": [t.lower() for t in truth]}
+        self.assertEqual(self.ranking(score(engines)), ["a", "b", "close"])  # agreement alone
+        scores = score(engines, reference=reference)
+        self.assertEqual(self.ranking(scores), ["close", "a", "b"])
+        self.assertEqual(scores[0].reference_wer, 0.0)
+        self.assertGreater(scores[1].reference_wer, 0.0)
+
+    def test_a_reference_with_no_text_in_any_clip_falls_back_to_agreement(self):
+        reference = [SubtitleCue(1, 10.0, 20.0, ["loin des clips"])]
+        odd = ["un chien court dans le jardin vert", "les enfants jouent au ballon", "la pluie tombe enfin ce soir"]
+        scores = score({"odd": odd, "a": FRENCH, "b": FRENCH}, reference=reference)
+        self.assertEqual(self.ranking(scores), ["a", "b", "odd"])
+        self.assertEqual({s.reference_wer for s in scores}, {None})
+
+    def test_equal_scores_keep_the_config_order(self):
+        self.assertEqual(self.ranking(score({"z": FRENCH, "m": FRENCH, "a": FRENCH})), ["z", "m", "a"])
+
+    def test_scores_are_stable_across_two_runs(self):
+        odd = ["un chien court dans le jardin vert", "les enfants jouent au ballon", "la pluie tombe enfin ce soir"]
+        engines = {"english": ENGLISH, "odd": odd, "a": FRENCH, "b": [FRENCH[0], FRENCH[1].upper(), FRENCH[2]]}
+        first, second = score(engines), score(engines)
+        self.assertEqual(first, second)
+        self.assertEqual(self.ranking(first), ["a", "b", "odd", "english"])
+
+    def test_seconds_per_clip_is_the_mean_time(self):
+        transcriptions = clip_results("a", FRENCH, seconds=3.0) + clip_results("b", FRENCH, seconds=1.0)
+        scores = video_subtitles.score_engines(["a", "b"], transcriptions, SCORE_CLIPS, [], "fr")
+        self.assertEqual([s.seconds_per_clip for s in scores], [3.0, 1.0])
+
+
+class TestRecommendScoresInMain(RecommendCase):
+    def test_the_run_logs_each_engine_with_its_rank_and_checks(self):
+        with mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: "human"}), \
+                self.assertLogs("video_subtitles", level="INFO") as logs:
+            self.failing["large-v3"] = RuntimeError("boom")
+            code, _, err = run_main(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        text = "\n".join(logs.output)
+        self.assertIn("recommend: no reference subtitles; ranking by agreement", text)
+        self.assertRegex(text, r"recommend: #1 small: passes, agreement WER \d\.\d{3}, reference WER -")
+        self.assertRegex(text, r"recommend: #2 remote: passes")
+        self.assertRegex(text, r"recommend: #3 large: fails checks: failed clip")
+
+
 class TestEngineRuntimeLoadRelease(unittest.TestCase):
     def test_release_drops_the_engine_and_its_model(self):
         config = video_subtitles.parse_engines_config({"engines": ENGINES}, "test")
