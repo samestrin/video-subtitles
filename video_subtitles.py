@@ -4959,7 +4959,7 @@ CHECK_ENGINE_BY_LANGUAGE = {"es": "whisper", "it": "parakeet"}
 CHECK_DEFAULT_ENGINE = "whisper"
 
 
-def _loop_settings(language, target, min_hole, fill_gaps_url):
+def _loop_settings(language, target, min_hole, fill_gaps_url, current):
     """
     Loops: sampling decoding, and a different engine, in the language's order. For Italian
     Parakeet comes first: a Whisper decoding tweak cannot fix a language Whisper loops on.
@@ -4972,7 +4972,7 @@ def _loop_settings(language, target, min_hole, fill_gaps_url):
     return [sampling, {"model": "large-v3"}]
 
 
-def _hole_settings(language, target, min_hole, fill_gaps_url):
+def _hole_settings(language, target, min_hole, fill_gaps_url, current):
     """Holes: fill them, with a Whisper server when one is known, a lower --min-hole, no VAD."""
     return [
         {"fill_gaps": True},
@@ -4983,12 +4983,12 @@ def _hole_settings(language, target, min_hole, fill_gaps_url):
     ]
 
 
-def _drift_settings(language, target, min_hole, fill_gaps_url):
+def _drift_settings(language, target, min_hole, fill_gaps_url, current):
     """Language drift: force the file's language instead of detecting it."""
     return [{"language": language or TEMPLATE_LANGUAGE}]
 
 
-def _llm_settings(language, target, min_hole, fill_gaps_url):
+def _llm_settings(language, target, min_hole, fill_gaps_url, current):
     """
     Translation problems: another model, or another chat server. Which other models a server
     offers cannot be known here, so the names are labelled templates.
@@ -5000,11 +5000,22 @@ def _llm_settings(language, target, min_hole, fill_gaps_url):
     ]
 
 
-def _fixed_settings(*settings):
-    """A suggestion builder for finding types whose settings never depend on the run."""
-    def build(language, target, min_hole, fill_gaps_url):
-        return [dict(s) for s in settings]
-    return build
+def _no_settings(language, target, min_hole, fill_gaps_url, current):
+    return []
+
+
+def _smaller_line_settings(language, target, min_hole, fill_gaps_url, current):
+    return [
+        {"max_line_len": max(1, current["max_line_len"] - 6)},
+        {"max_lines": max(1, current["max_lines"] - 1)},
+    ]
+
+
+def _larger_line_settings(language, target, min_hole, fill_gaps_url, current):
+    return [
+        {"max_line_len": current["max_line_len"] + 6},
+        {"max_lines": current["max_lines"] + 1},
+    ]
 
 
 # Every finding type the engine emits, to its suggestions in the order to try them.
@@ -5022,12 +5033,12 @@ SETTINGS_BY_CHECK = {
     "split_cue": _llm_settings,
     "extra_cue": _llm_settings,
     "misaligned": _llm_settings,
-    "overlap": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
-    "long_cue": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
-    "reading_speed": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
-    "empty_cue": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
-    "past_media_end": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
-    "over_line_limits": _fixed_settings({"max_line_len": 36}, {"max_lines": 1}),
+    "overlap": _no_settings,
+    "long_cue": _smaller_line_settings,
+    "reading_speed": _smaller_line_settings,
+    "empty_cue": _no_settings,
+    "past_media_end": _no_settings,
+    "over_line_limits": _larger_line_settings,
 }
 
 
@@ -5038,18 +5049,34 @@ def suggestions_for(
     min_hole: float = HOLE_MIN_SECONDS,
     fill_gaps_url: Optional[str] = None,
     translated: bool = False,
+    in_force: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     The ordered suggested settings for one finding type: each a dict of parser dests to values,
     from the fixed table above. language is the file's language, target the translation's,
     min_hole the run's --min-hole, fill_gaps_url a known Whisper endpoint for --fill-gaps.
     translated marks a translated file: its drift came from the translation, so it gets the
-    translation's settings, never --language <target>. An unknown check has no suggestion.
+    translation's settings, never --language <target>. in_force holds the supplied settings and
+    effective defaults; a suggestion that changes none of them is omitted. An unknown check has
+    no suggestion.
     """
+    current = dict(in_force or {})
+    current["min_hole"] = min_hole
+    current.setdefault("max_line_len", 42)
+    current.setdefault("max_lines", 2)
+    current["model"] = current.get("model") or (
+        "large-v3" if current.get("api_url") else "medium"
+    )
+    if current.get("fill_gaps_url") is None:
+        current["fill_gaps_url"] = fill_gaps_url
     builder = SETTINGS_BY_CHECK.get(check)
     if translated and check == LANGUAGE_DRIFT_CHECK:
         builder = _llm_settings
-    return builder(language, target, min_hole, fill_gaps_url) if builder else []
+    candidates = builder(language, target, min_hole, fill_gaps_url, current) if builder else []
+    return [
+        settings for settings in candidates
+        if any(current.get(dest) != value for dest, value in settings.items())
+    ]
 
 
 def _is_template(value: str) -> bool:
@@ -5124,11 +5151,20 @@ def check_suggestions(
     target = target or getattr(args, "translate_to", None)
     if min_hole is None:
         min_hole = getattr(args, "min_hole", HOLE_MIN_SECONDS)
+    in_force = vars(args).copy()
+    if getattr(args, "language", None) is not None:
+        in_force["language"] = normalize_language_code(args.language)
+    if getattr(args, "translate_to", None) is not None:
+        in_force["translate_to"] = target
+    in_force["fill_gaps_url"] = fill_gaps_url
     suggestions: Dict[str, List[Dict[str, Any]]] = {}
     for finding in report.findings:
         commands: List[Dict[str, Any]] = []
         seen = set()
-        for settings in suggestions_for(finding["check"], language, target, min_hole, fill_gaps_url, translated):
+        for settings in suggestions_for(
+            finding["check"], language, target, min_hole, fill_gaps_url, translated,
+            in_force=in_force,
+        ):
             record = retry_command(settings, args, supplied, media)
             if record["command"] not in seen:
                 seen.add(record["command"])
