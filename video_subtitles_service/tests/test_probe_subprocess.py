@@ -15,16 +15,16 @@ Every place the service or the CLI builds an ffmpeg or ffprobe command:
 | scripts/check_demo.py cut_clip                       | a sample under REPO_ROOT (absolute)      |
 
 Each command is an argument list, never a shell string, and each input is an absolute
-path, so a name that starts with `-` can never be read as an option. The first six run
+path, so a name that starts with `-` can never be read as an option. Every call site runs
 here against fake ffmpeg and ffprobe binaries that record their argv; the fakes come
-first on PATH, so the real ones (CI has them) are never needed. servers/parakeet imports
-torch and NeMo at load time, so it is checked from its source only.
+first on PATH, so the real ones (CI has them) are never needed, and every subprocess.run
+call is checked to be a list without shell=True. servers/parakeet imports torch, NeMo and
+soundfile at load time, so it runs with stand-ins for those three.
 
 The service routes are walked too: no route may take a command, a path or a URL, and
 the only request fields that exist (`language`, `translate_to`) never reach a command.
 """
 
-import ast
 import json
 import os
 import re
@@ -32,6 +32,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -292,57 +293,74 @@ def test_real_tools_process_hostile_names(tmp_path, monkeypatch, name):
 
 
 # ----------------------------------------------------------------------
-# Source checks: every command is a list literal, never a shell
+# servers/parakeet load_audio: run with torch, NeMo and soundfile stubbed out
 # ----------------------------------------------------------------------
 
-def _calls(tree, *names):
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            func = node.func
-            dotted = (f"{func.value.id}.{func.attr}" if isinstance(func, ast.Attribute)
-                      and isinstance(func.value, ast.Name) else getattr(func, "id", None))
-            if dotted in names:
-                yield dotted, node
+def _load_parakeet_server(monkeypatch):
+    """servers/parakeet/server.py with stand-ins for the GPU libraries it imports at load time."""
+    import importlib.util
+    import types
+    from unittest import mock
+
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    torch.inference_mode = mock.MagicMock()
+    asr = types.ModuleType("nemo.collections.asr")
+    asr.models = types.SimpleNamespace(ASRModel=mock.MagicMock())
+    nemo = types.ModuleType("nemo")
+    collections = types.ModuleType("nemo.collections")
+    nemo.collections, collections.asr = collections, asr
+    for name, module in (("torch", torch), ("soundfile", types.ModuleType("soundfile")), ("nemo", nemo),
+                         ("nemo.collections", collections), ("nemo.collections.asr", asr)):
+        monkeypatch.setitem(sys.modules, name, module)
+    spec = importlib.util.spec_from_file_location("parakeet_server_t3", REPO_ROOT / "servers" / "parakeet" / "server.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
-@pytest.mark.parametrize("path", COMMAND_SOURCES, ids=lambda p: p.name)
-def test_every_command_is_an_argument_list(path):
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    runs = list(_calls(tree, "subprocess.run", "subprocess.Popen", "subprocess.call",
-                       "subprocess.check_call", "subprocess.check_output"))
-    assert runs, f"no subprocess call found in {path.name}; update the audit list"
-    for name, call in runs:
-        first = call.args[0] if call.args else next(k.value for k in call.keywords if k.arg == "args")
-        # extract_audio_track, probe_subtitle_streams and embed build `cmd` as a list first
-        assert isinstance(first, (ast.List, ast.Name)), f"{path.name}:{call.lineno} {name} is not given a list"
-        if isinstance(first, ast.Name):
-            assigned = [n.value for n in ast.walk(tree) if isinstance(n, ast.Assign)
-                        and any(isinstance(t, ast.Name) and t.id == first.id for t in n.targets)]
-            assert assigned and all(isinstance(v, ast.List) for v in assigned), f"{path.name}:{call.lineno}"
-        for kw in call.keywords:
-            assert kw.arg != "shell", f"{path.name}:{call.lineno} passes shell="
-    assert not list(_calls(tree, "os.system", "os.popen", "os.execv", "os.execvp", "os.spawnv")), path.name
+@pytest.mark.parametrize("name", HOSTILE_NAMES)
+def test_parakeet_decodes_a_temp_file_never_the_client_name(fake_ff, monkeypatch, name):
+    """The upload is saved to a NamedTemporaryFile and only that absolute path reaches ffmpeg."""
+    server = _load_parakeet_server(monkeypatch)
+    with TestClient(server.app) as client:
+        r = client.post("/v1/audio/transcriptions", files={"file": (name, b"RIFF not really audio", "audio/wav")},
+                        data={"response_format": "verbose_json"})
+    assert r.status_code == 200, r.text
+    assert r.json()["segments"] == []  # the fake ffmpeg decodes to no samples
+    calls = fake_ff.calls()
+    assert [c[0] for c in calls] == ["ffmpeg"]
+    source = calls[0][calls[0].index("-i") + 1]
+    assert Path(source).is_absolute() and Path(source).parent == Path(tempfile.gettempdir())
+    for arg in calls[0]:
+        assert "evil" not in arg and "touch" not in arg, calls[0]
+    assert fake_ff.side_effects() == []
 
 
-def test_parakeet_load_audio_gets_a_temp_file_path():
-    """servers/parakeet/server.py:45 cannot be imported here (torch, NeMo); its only
-    caller hands it the absolute path of a NamedTemporaryFile, never a client name."""
-    tree = ast.parse((REPO_ROOT / "servers" / "parakeet" / "server.py").read_text(encoding="utf-8"))
-    callers = [c for _, c in _calls(tree, "load_audio")]
-    assert len(callers) == 1
-    assert ast.unparse(callers[0].args[0]) == "Path(tmp.name)"
+def test_the_service_package_starts_only_the_duration_probe(fake_ff, monkeypatch, tmp_path):
+    """A full upload runs ffprobe from limits.probe_duration and ffmpeg from the CLI's
+    extract_audio_track; no other module of the service package starts a command."""
+    callers = []
+    checked_run, real_popen = subprocess.run, subprocess.Popen
 
+    def recording_run(args, *a, **kw):
+        callers.append((sys._getframe(1).f_globals["__name__"], Path(args[0]).name))
+        return checked_run(args, *a, **kw)
 
-def test_service_runs_no_command_but_the_duration_probe():
-    """The service package itself starts one subprocess: limits.probe_duration."""
-    found = []
-    for path in sorted(SERVICE_DIR.glob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for fn in ast.walk(tree):
-            if isinstance(fn, ast.FunctionDef) and any(True for _ in _calls(fn, "subprocess.run", "subprocess.Popen")):
-                found.append(f"{path.name}:{fn.name}")
-        assert not list(_calls(tree, "os.system", "os.popen")), path.name
-    assert found == ["limits.py:probe_duration"]
+    class RecordingPopen(real_popen):
+        def __init__(self, args, *a, **kw):
+            caller = sys._getframe(1).f_globals["__name__"]
+            if caller != "subprocess":  # subprocess.run starts its own Popen
+                callers.append((caller, Path(args[0]).name))
+            super().__init__(args, *a, **kw)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    monkeypatch.setattr(subprocess, "Popen", RecordingPopen)
+    r = post_upload(monkeypatch, tmp_path, "talk.wav", {"language": "en", "translate_to": "es"})
+    assert r.status_code == 200, r.text
+    service = sorted({c for c in callers if c[0].startswith("video_subtitles_service")})
+    assert service == [("video_subtitles_service.limits", "ffprobe")]
+    assert ("video_subtitles", "ffmpeg") in callers
 
 
 # ----------------------------------------------------------------------
@@ -431,12 +449,44 @@ def test_service_has_only_the_known_routes():
     assert all(m.path == "" and isinstance(m.app, StaticFiles) for m in mounts)
 
 
-def test_subtitles_reads_only_declared_form_fields():
-    """The multipart fields the job reads are exactly the declared ones, so the walk above sees them all."""
-    tree = ast.parse((SERVICE_DIR / "main.py").read_text(encoding="utf-8"))
-    read = {node.args[0].value for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get"
-            and ast.unparse(node.func.value).endswith(".fields") and isinstance(node.args[0], ast.Constant)}
+class RecordingFields(dict):
+    """The multipart fields of a job, noting every key the job reads."""
+
+    def __init__(self, fields):
+        super().__init__(fields)
+        self.read = set()
+
+    def get(self, key, default=None):
+        self.read.add(key)
+        return super().get(key, default)
+
+    def __getitem__(self, key):
+        self.read.add(key)
+        return super().__getitem__(key)
+
+
+def test_subtitles_reads_only_declared_form_fields(fake_ff, monkeypatch, tmp_path):
+    """The job reads exactly the declared multipart fields, so the walk above sees them all;
+    undeclared fields a client sends are carried but never read."""
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    monkeypatch.setenv(main.TMPDIR_ENV, str(jobs))
+    real_run_job, seen = main.run_job, []
+
+    def recording_run_job(job):
+        job.fields = RecordingFields(job.fields)
+        seen.append(job.fields)
+        return real_run_job(job)
+
+    monkeypatch.setattr(main, "run_job", recording_run_job)
+    monkeypatch.setattr(main, "build_cues", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("stt down")))
+    sent = {"language": "en", "translate_to": "es", "command": "touch x", "model": "large", "path": "/etc/passwd"}
+    with TestClient(main.app, raise_server_exceptions=False) as client:
+        client.post("/v1/subtitles", files={"audio": ("talk.wav", b"RIFF not really audio", "audio/wav")},
+                    data=sent, headers=VISITOR)
+    [fields] = seen
+    assert set(fields) == set(sent)
     declared = set(main.REQUEST_BODY["content"]["multipart/form-data"]["schema"]["properties"])
-    assert read == {"language", "translate_to"}
-    assert read <= declared
+    assert fields.read == {"language", "translate_to"}
+    assert fields.read <= declared
+    assert fake_ff.side_effects() == []
