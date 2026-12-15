@@ -5349,7 +5349,7 @@ RECOMMEND_REFUSED = {
     "translate_to", "embed", "overwrite", "repair_only", "check", "from_subs",
     "against", "fill_gaps", "fill_gaps_url", "fill_gaps_model", "api_key", "no_engine_fallback",
     "output_format", "output_dir", "sub_lang_tag", "skip_lang_check", "lang_check_threshold",
-    "skip_hole_repair", "min_hole", "min_gap", "min_music_gap",
+    "skip_hole_repair", "min_hole", "min_gap", "min_music_gap", "min",
 }
 RECOMMEND_ENGINE_OPTIONS_MESSAGE = "--recommend compares the engines in the engines file; drop --model/--api-url"
 NO_SPEECH_MESSAGE = "no speech found in {video}; nothing to compare"
