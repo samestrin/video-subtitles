@@ -68,6 +68,7 @@ usage: video_subtitles.py [-h] [--engines-file ENGINES_FILE] [--show-engines]
 | `--language` | ISO 639-1 language code (e.g. `en`, `es`, `fr`, `de`) | Auto-detect |
 | `--task` | Task: `transcribe` (original language) or `translate` (to English) | `transcribe` |
 | `--translate-to` | Two-pass mode: transcribe in the original language, then translate the subtitle text to this language with a text LLM. Writes `<name>.<source>.srt` and `<name>.<target>.srt`. Cannot be used with `--task translate` or `--sub-lang-tag`. See [Two-pass translation](translation.md). | None |
+| `--from-subs` | With `--translate-to`: translate existing `<name>.<lang>.srt` or `.vtt` subtitles, or the video's text subtitle tracks, instead of transcribing. `auto` uses the spoken language's subtitles first, then any other language found; or list languages to try, e.g. `sv,da`. A video with no source fails and is never transcribed. Cannot be used with `--repair-only`, `--task translate`, `--recommend`, `--check` or without `--translate-to`. See [Translate existing subtitles](translation.md#translate-existing-subtitles). | None |
 | `--llm-url` | URL of an OpenAI-compatible chat API for `--translate-to`, and for the optional tie-break of `--recommend` (with `--llm-model`; the request times out after `--api-timeout`) | `$VIDEO_SUBTITLES_LLM_URL` |
 | `--llm-model` | Model name for `--translate-to` and the `--recommend` tie-break | `$VIDEO_SUBTITLES_LLM_MODEL` |
 | `--llm-api-key` | Bearer token for the chat API | `$VIDEO_SUBTITLES_LLM_API_KEY` |

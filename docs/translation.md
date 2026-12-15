@@ -26,6 +26,69 @@ For reasoning models, thinking improved the translation in testing, at about 1.8
 
 Before translation, the source subtitles also go through [hole repair](hole-repair.md), which finds speech with no caption and transcribes it again.
 
+## Translate existing subtitles
+
+`--from-subs` replaces the transcription pass: the tool translates subtitles that already exist, as sidecar files (`<name>.<lang>.srt` or `.vtt`) or as text subtitle tracks inside the video. Subtitle timecodes follow the video, not the language, so the translated files keep the source's timecodes. Nothing is transcribed, and with a known spoken language no Whisper model is loaded at all.
+
+```bash
+python video_subtitles.py episode.mkv \
+  --from-subs auto \
+  --translate-to en \
+  --llm-url http://litellm:4000 \
+  --llm-model your-model-name
+```
+
+The value is `auto`, or a comma-separated list of language codes to try in order (`sv,da,no`). The loop gate, the language check (`--skip-lang-check` still turns it off) and the refusal of existing target-language subtitles all still apply. Hole repair does not run: it needs a transcript of the audio.
+
+### The candidate order
+
+The spoken language is looked up first, in this order: `--language`, else the language tag of the default audio track, else a 30-second local Whisper probe (only when a local model is available to the run), else unknown. Then, for each candidate language:
+
+1. **Sidecar files of that language**, `<name>.<tag>.srt` before `<name>.<tag>.vtt`, in the video's folder and then in `--output-dir` when it is set and different. Tags are read as ISO 639-1/2/3, so `ep.swe.srt` and `ep.sv.srt` both count. Files with no tag, or a tag that maps to no language, are logged and not used.
+2. **Embedded text tracks of that language** (`subrip`, ASS/SSA, MP4 `mov_text`, WebVTT), after the sidecars of the same language.
+
+With `auto`, the spoken language's subtitles come first, then every other language found: sidecar languages in name order, then track languages in track order. With a list, the spoken language comes first when it is listed too, then the listed languages in the given order. Subtitles in the target language are never a source: the existing-subtitles refusal runs first and stops the video (see [Existing subtitles](existing-subtitles.md)).
+
+### The warnings
+
+When the spoken language is known and differs from the source's language:
+
+```text
+no "ko" subtitles; translating from "sv" subtitles '/videos/ep.sv.srt' (a translation of a translation can lose meaning)
+```
+
+When the spoken language is unknown:
+
+```text
+spoken language unknown; translating from "sv" subtitles '/videos/ep.sv.srt', which may be a translation
+```
+
+For an embedded track, `track #2` names the source in place of the file name:
+
+```text
+no "ko" subtitles; translating from "sv" subtitles 'track #2' (a translation of a translation can lose meaning)
+```
+
+Subtitles in the spoken language are used with no warning: they are a transcript, not a translation.
+
+### When nothing is found
+
+A video with no source in any candidate language fails, and the batch goes on with the other videos. It is never transcribed as a fallback:
+
+```text
+no usable subtitles for /videos/ep.mkv: looked for ko, sv in /videos, /videos/out
+```
+
+### Image tracks
+
+Image-only subtitle tracks (PGS, VobSub, DVB) are not supported; there is no OCR. The track is skipped with an info line and the next candidate is tried:
+
+```text
+the "sv" subtitle track #2 is an image track (hdmv_pgs_subtitle); it cannot be translated as text
+```
+
+In [AXI mode](axi.md), files written from existing subtitles are reported with `engine: "from-subs"`: no engine ran.
+
 ## Choosing a translation model
 
 Any chat model behind an OpenAI-compatible API works. These are single-maintainer measurements, documented 2026-12-08; each row names its hardware. These are the results of one test, German to English: the FSFE's own German subtitles of the animated film "[Ada & Zangemann](https://commons.wikimedia.org/wiki/File:Ada-zangemann-ein-maerchen-ueber-software-skateboards-und-himbeereis.webm)" (856 cues, made by people, CC BY-SA 4.0) were translated with this tool's own `translate_cues`, and scored against the FSFE's English subtitles of the same film (783 cues). The two subtitle files split the text differently, so both were grouped into 30-second windows by time before scoring.
