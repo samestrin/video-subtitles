@@ -21,6 +21,7 @@ README_PAGE = REPO_ROOT / "README.md"
 
 REAL_KEY_HEADING = "### Run the real-key test against the hosted demo\n"
 REAL_KEY_SPEC = "web/tests/e2e/real-key.spec.js"
+REAL_KEY_SPEC_PAGE = REPO_ROOT / REAL_KEY_SPEC
 REAL_KEY_REQUIRED = {
     "the spec file path": REAL_KEY_SPEC,
     "the key variable": "VISITOR_KEY",
@@ -28,6 +29,11 @@ REAL_KEY_REQUIRED = {
     "the run command": "npx playwright test real-key",
     "the no-echo key read": "read -rs VISITOR_KEY && export VISITOR_KEY",
     "the unset instruction": "unset VISITOR_KEY SERVICE_URL",
+}
+REAL_KEY_SPEC_REQUIRED = {
+    "the no-echo key read": REAL_KEY_REQUIRED["the no-echo key read"],
+    "the local run command": "SERVICE_URL=http://127.0.0.1:8000 npx playwright test real-key --project chromium",
+    "the unset instruction": REAL_KEY_REQUIRED["the unset instruction"],
 }
 
 
@@ -143,6 +149,21 @@ KNOWN_GOOD_CHANGELOG = (
     "- README gains a Web demo section.\n\n"
     "- README gains a Hosting the demo section.\n"
 )
+KNOWN_GOOD_REAL_KEY_SPEC = "\n".join(
+    f"// {text}" for text in REAL_KEY_SPEC_REQUIRED.values()
+) + "\n"
+
+
+def check_real_key_spec_instructions(spec: str) -> list[str]:
+    """Return problems for the spec header's manual real-key instructions."""
+    header = spec.split("import ", 1)[0]
+    problems = []
+    for description, text in REAL_KEY_SPEC_REQUIRED.items():
+        if text not in header:
+            problems.append(f"real-key spec is missing {description}")
+    if re.search(r"^//\s*VISITOR_KEY=", header, re.M):
+        problems.append("real-key spec still uses an inline visitor-key assignment")
+    return problems
 
 
 def check_readme_real_key_docs(readme: str) -> list[str]:
@@ -252,6 +273,24 @@ class TestWebDocs(unittest.TestCase):
                     f"Hosting the demo section is missing {description}",
                     check_web_docs(KNOWN_GOOD_WEB_DEMO, bad_page, KNOWN_GOOD_CHANGELOG),
                 )
+
+    def test_real_key_spec_uses_no_echo_instructions(self):
+        self.assertEqual(
+            check_real_key_spec_instructions(REAL_KEY_SPEC_PAGE.read_text(encoding="utf-8")), []
+        )
+
+    def test_known_good_real_key_spec_instructions_pass(self):
+        self.assertEqual(check_real_key_spec_instructions(KNOWN_GOOD_REAL_KEY_SPEC), [])
+
+    def test_inline_real_key_spec_instruction_fails(self):
+        bad_spec = KNOWN_GOOD_REAL_KEY_SPEC.replace(
+            REAL_KEY_SPEC_REQUIRED["the no-echo key read"],
+            "VISITOR_KEY=<your key> SERVICE_URL=http://127.0.0.1:8000",
+        )
+        self.assertIn(
+            "real-key spec still uses an inline visitor-key assignment",
+            check_real_key_spec_instructions(bad_spec),
+        )
 
     def test_readme_real_key_section_pins_the_spec_on_disk(self):
         # The real README's section names the spec, and the path exists in the repo.
