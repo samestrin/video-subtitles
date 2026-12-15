@@ -221,6 +221,7 @@ class RecommendCase(unittest.TestCase):
             ("extract_audio_track", {"side_effect": fake_extract}),
             ("detect_speech_regions", {"side_effect": lambda wav: list(self.SPEECH)}),
             ("spoken_language", {"return_value": ("fr", "audio track")}),
+            ("probe_subtitle_streams", {"return_value": []}),
             ("load_whisper_model", {"side_effect": self.fake_load_whisper_model}),
             ("check_remote_api_health", {"return_value": True}),
             ("build_cues", {"new": self.fake_build_cues}),
@@ -1000,6 +1001,85 @@ class TestRecommendReferenceLookup(RecommendCase):
             self.assertIsNone(video_subtitles.recommend_reference(self.video, None))
         find.assert_not_called()
         read.assert_not_called()
+        self.probe_subtitle_streams.assert_not_called()
+
+    def track_cues(self, text_for_clip):
+        return [SubtitleCue(i, a, b, [t]) for i, (a, b, t) in enumerate(self.reference_cues(text_for_clip), 1)]
+
+    def test_an_embedded_text_track_is_the_reference_when_no_sidecar_exists(self):
+        self.probe_subtitle_streams.return_value = [
+            {"index": 2, "codec_name": "subrip", "tags": {"language": "eng"}},
+            {"index": 3, "codec_name": "subrip", "tags": {"language": "fre"}},
+        ]
+        cues = self.track_cues(lambda n: f"api:parakeet clip{n}")
+        with mock.patch.object(video_subtitles, "extract_subtitle_track", return_value=cues) as extract:
+            report, logs = self.run_json()
+        extract.assert_called_once_with(self.video, 3)  # the French track only, by its stream index
+        self.assertIs(report["reference"], True)
+        self.assertEqual(report["engines"][0]["name"], "remote")
+        self.assertEqual(report["engines"][0]["reference_wer"], 0.0)
+        self.assertIn("recommend: reference subtitles: embedded track #2 (stream 3,", logs)
+
+    def test_a_sidecar_comes_before_an_embedded_track(self):
+        sidecar = write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
+        self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "fr"}}]
+        with mock.patch.object(video_subtitles, "extract_subtitle_track") as extract:
+            report, logs = self.run_json()
+        extract.assert_not_called()
+        self.assertIs(report["reference"], True)
+        self.assertIn(f"recommend: reference subtitles '{sidecar}'", logs)
+
+    def test_an_image_track_is_skipped_and_the_next_text_track_used(self):
+        self.probe_subtitle_streams.return_value = [
+            {"index": 2, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "fr"}},
+            {"index": 3, "codec_name": "ass", "tags": {"language": "fr"}},
+        ]
+        cues = self.track_cues(lambda n: f"api:parakeet clip{n}")
+        with mock.patch.object(video_subtitles, "extract_subtitle_track", return_value=cues) as extract:
+            report, logs = self.run_json()
+        extract.assert_called_once_with(self.video, 3)
+        self.assertIs(report["reference"], True)
+        self.assertIn("embedded track #1 is not a text track (hdmv_pgs_subtitle)", logs)
+
+    def test_an_image_track_alone_gives_no_reference(self):
+        self.probe_subtitle_streams.return_value = [
+            {"index": 2, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "fr"}}]
+        with mock.patch.object(video_subtitles, "extract_subtitle_track") as extract:
+            report, _ = self.run_json()
+        extract.assert_not_called()
+        self.assertIs(report["reference"], False)
+
+    def test_a_track_with_no_text_is_skipped(self):
+        self.probe_subtitle_streams.return_value = [
+            {"index": 2, "codec_name": "subrip", "tags": {"language": "fr"}},
+            {"index": 3, "codec_name": "subrip", "tags": {"language": "fr"}},
+        ]
+        cues = self.track_cues(lambda n: f"api:parakeet clip{n}")
+        with mock.patch.object(video_subtitles, "extract_subtitle_track", side_effect=[[], cues]):
+            report, logs = self.run_json()
+        self.assertIs(report["reference"], True)
+        self.assertIn("embedded track #1 has no text", logs)
+        self.assertIn("recommend: reference subtitles: embedded track #2", logs)
+
+    def test_an_extraction_failure_falls_back_to_no_reference(self):
+        self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "fr"}}]
+        with mock.patch.object(video_subtitles, "extract_subtitle_track", side_effect=RuntimeError("ffmpeg broke")):
+            report, logs = self.run_json()
+        self.assertIs(report["reference"], False)
+        self.assertIn("ffmpeg broke", logs)
+
+    def test_a_probe_failure_falls_back_to_no_reference(self):
+        self.probe_subtitle_streams.side_effect = RuntimeError("ffprobe could not run")
+        report, logs = self.run_json()
+        self.assertIs(report["reference"], False)
+        self.assertIn("ffprobe could not run", logs)
+
+    def test_an_embedded_track_in_another_language_is_not_used(self):
+        self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "en"}}]
+        with mock.patch.object(video_subtitles, "extract_subtitle_track") as extract:
+            report, _ = self.run_json()
+        extract.assert_not_called()
+        self.assertIs(report["reference"], False)
 
     def test_an_unreadable_sidecar_is_a_warning_and_the_run_goes_on(self):
         write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
