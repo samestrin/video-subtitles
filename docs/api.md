@@ -118,7 +118,6 @@ Every non-200 answer is this object.
 | 429 | `too_many_jobs` | `MAX_CONCURRENT_JOBS` jobs are already running. The response carries a `Retry-After` header; retry later. |
 | 500 | `internal_error` | Anything unexpected. The fixed wording only; the exception text is logged as a fixed line with its type name, never its message. |
 | 502 | `stt_failed` | Speech-to-text failed (rejected visitor key, provider rate limit, provider 5xx). The provider's error text is dropped. |
-| 502 | `translation_failed` | The wording the error mapper keeps for a translation failure that escapes the route. In practice a failed translation never answers 502: it answers `200` with the source subtitles and `translation_error` set to `translation_failed` or `translation_timeout`. |
 | 503 | `demo_unavailable` | A demo code was sent but `DEMO_GATEWAY_URL` is not set. Demo codes fail closed; they never fall back to a server-side key. |
 | 504 | `stt_timeout` | Speech-to-text did not answer within 120 s. |
 

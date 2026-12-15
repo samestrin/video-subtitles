@@ -10,7 +10,6 @@ ERROR_MESSAGES = {
     "internal_error": "Something went wrong on our side. Please try again.",
     "stt_failed": "Speech-to-text failed. Please try again.",
     "stt_timeout": "Speech-to-text took too long to answer. Please try again.",
-    "translation_failed": "Translation failed. Please try again.",
     "invalid_request": "The request is not valid.",
     "audio_too_large": "The audio is larger than the {limit} limit ({bytes} bytes).",
     "audio_too_long": "The audio is longer than the {seconds} s limit for this kind of access.",
