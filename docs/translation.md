@@ -24,7 +24,7 @@ Each video gets `<name>.it.srt` and `<name>.en.srt`. How it works:
 
 For reasoning models, thinking improved the translation in testing, at about 1.8x the time. Set it on the server side (for example in a litellm model alias).
 
-Before translation, the source subtitles also go through [hole repair](hole-repair.md), which finds speech with no caption and transcribes it again.
+Before translation, freshly transcribed source subtitles also go through [hole repair](hole-repair.md), which finds speech with no caption and transcribes it again. A reused `<name>.<source>.srt` and `--from-subs` sources are translated unchanged, with no hole repair: use `--overwrite` to transcribe and repair the source again, or `--repair-only` to repair an existing pair.
 
 ## Translate existing subtitles
 
