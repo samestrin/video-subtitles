@@ -6054,6 +6054,29 @@ def recommend_usage_error(
     return None
 
 
+def recommend_reference(video: Path, language: Optional[str]) -> Optional[List[SubtitleCue]]:
+    """
+    --recommend: the reference cues, from the first '<stem>.<tag>.srt|vtt' sidecar next to video in
+    the spoken language that has text (find_source_sidecars order, read with read_source_subtitles).
+    None when the language is unknown or no sidecar has text. A sidecar that cannot be read is a
+    warning and the next one is tried. Embedded subtitle tracks are not read (no reader for them yet).
+    """
+    if language is None:
+        return None
+    for path in find_source_sidecars(video, [video.parent]).get(language, []):
+        try:
+            cues = read_source_subtitles(path)
+        except (OSError, ValueError) as e:
+            logger.warning(f"recommend: could not read '{path}' ({e}); not used as the reference")
+            continue
+        if any(line.strip() for cue in cues for line in cue.lines):
+            logger.info(f"recommend: reference subtitles '{path}' ({len(cues)} cues)")
+            return cues
+        logger.info(f"recommend: '{path}' has no text; not used as the reference")
+    logger.info(f"recommend: no \"{language}\" reference subtitles next to {video.name}")
+    return None
+
+
 def run_recommend(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> int:
@@ -6082,6 +6105,7 @@ def run_recommend(
     language, source = spoken_language(video, language=args.language)
     logger.info(f"recommend: spoken language {language or 'unknown'} (from {source})")
     logger.info(f"recommend: engines {', '.join(names)} (from {config.source})")
+    reference = recommend_reference(video, language)
     try:
         with sample_clips(video, args.sample_clips, args.sample_seconds, timeout=args.api_timeout) as sample:
             log_sample_clips(sample)
@@ -6098,8 +6122,6 @@ def run_recommend(
                 max_lines=args.max_lines,
                 show_progress=not args.axi,
             )
-            # The reference (spoken-language subtitles from epic 09's lookup) is not wired yet
-            reference: Optional[List[SubtitleCue]] = None
             scores = score_engines(names, transcriptions, sample.clips, sample.speech_regions, language, reference)
             use_reference = any(clip_reference_texts(reference or [], sample.clips))
             if args.llm_url and args.llm_model:
