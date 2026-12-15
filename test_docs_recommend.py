@@ -11,7 +11,6 @@ import re
 import unittest
 from pathlib import Path
 
-import video_subtitles
 from video_subtitles import (
     NO_ENGINE_PASSED_MESSAGE,
     NO_SPEECH_MESSAGE,
