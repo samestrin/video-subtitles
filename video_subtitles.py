@@ -4309,7 +4309,7 @@ def check_timing(cues: Sequence[SubtitleCue], media_duration: Optional[float] = 
     latest: Optional[SubtitleCue] = None  # the earlier cue that ends last
     for cue in cues:
         duration = cue.end - cue.start
-        text = " ".join(cue.lines)
+        text = " ".join(line.strip() for line in cue.lines if line.strip())
         if latest is not None and cue.start < latest.end - CHECK_TIME_SLACK:
             findings.append(check_finding(
                 "overlap", "warn", [latest, cue],
@@ -4915,6 +4915,11 @@ def check_targets(
     if suffix in SUBTITLE_EXTENSIONS:
         return [path], None
     if suffix in VIDEO_EXTENSIONS:
+        try:
+            with path.open("rb"):
+                pass
+        except OSError as e:
+            raise CheckUsageError(f"Cannot read '{path}': {e}") from e
         files = find_check_subtitle_files(path, output_dir, output_format, tags)
         if not files:
             looked = output_dir if output_dir is not None else path.parent
