@@ -54,9 +54,12 @@ def documented_keys(text: str, marker: str):
     return [key.strip() for key in match.group(1).split(",")] if match else None
 
 
-def unreleased_section(changelog: str) -> str:
-    """The CHANGELOG text between the Unreleased heading and the next release heading."""
-    match = re.search(r"## \[Unreleased\]\n(.*?)\n## ", changelog, re.S)
+RELEASE = "0.5.0"
+
+
+def release_section(changelog: str) -> str:
+    """The CHANGELOG text under the RELEASE heading, up to the next release heading."""
+    match = re.search(r"## \[" + re.escape(RELEASE) + r"\][^\n]*\n(.*?)(?=\n## |\Z)", changelog, re.S)
     return match.group(1) if match else ""
 
 
@@ -84,10 +87,10 @@ def check_recommend_docs(page: str, readme: str, changelog: str) -> list:
         problems.append("the README usage table has no --recommend row")
     if "docs/engines.md" not in readme:
         problems.append("the README does not link docs/engines.md")
-    entry = unreleased_section(changelog)
+    entry = release_section(changelog)
     if "--recommend" not in entry or "docs/engines.md" not in entry:
         problems.append(
-            "CHANGELOG.md does not record the --recommend documentation under Unreleased"
+            f"CHANGELOG.md does not record the --recommend documentation under {RELEASE}"
         )
     return problems
 
@@ -117,9 +120,9 @@ KNOWN_GOOD_README = (
 )
 
 KNOWN_GOOD_CHANGELOG = (
-    "# Changelog\n\n## [Unreleased]\n\n### Added\n\n"
+    "# Changelog\n\n## [Unreleased]\n\n## [0.5.0] - 2026-12-15\n\n### Added\n\n"
     "- Docs: the \"Find the best engine: `--recommend`\" section in `docs/engines.md`.\n\n"
-    "## [0.5.0] - 2026-12-12\n"
+    "## [0.4.0] - 2026-12-08\n"
 )
 
 
@@ -208,15 +211,17 @@ class TestRecommendDocs(unittest.TestCase):
                     check_recommend_docs(known_good_page(), bad_readme, KNOWN_GOOD_CHANGELOG), []
                 )
 
-    def test_changelog_entry_outside_unreleased_fails(self):
-        released_only = (
-            "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Something else.\n\n"
-            "## [0.5.0] - 2026-12-12\n\n"
+    def test_changelog_entry_outside_the_release_fails(self):
+        unreleased_only = (
+            "# Changelog\n\n## [Unreleased]\n\n"
+            "- Docs: the --recommend section in docs/engines.md.\n\n"
+            "## [0.5.0] - 2026-12-15\n\n### Added\n\n- Something else.\n\n"
+            "## [0.4.0] - 2026-12-08\n\n"
             "- Docs: the --recommend section in docs/engines.md.\n"
         )
         self.assertEqual(
-            check_recommend_docs(known_good_page(), KNOWN_GOOD_README, released_only),
-            ["CHANGELOG.md does not record the --recommend documentation under Unreleased"],
+            check_recommend_docs(known_good_page(), KNOWN_GOOD_README, unreleased_only),
+            [f"CHANGELOG.md does not record the --recommend documentation under {RELEASE}"],
         )
 
 
