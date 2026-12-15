@@ -5,7 +5,7 @@ A model route never runs on a key from the server's environment. It depends on
 `require_credentials`, which reads two ways in, from the headers only:
 
 - X-Demo-Code: the gateway's virtual key, sent to DEMO_GATEWAY_URL with the
-  `demo` preset's models. No gateway URL set means demo codes are refused.
+  `demo` preset's models. A missing or invalid gateway URL means demo codes are refused.
 - X-Model-Key plus X-Model-Preset: the visitor's own key, sent to the base URL
   of that preset in presets.json. The preset is an id, never a URL, so the
   request cannot choose where the key (or the audio) goes.
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -30,6 +31,7 @@ from video_subtitles_service.limits import LimitError, duration_cap_for
 
 PRESETS_PATH = Path(__file__).with_name("presets.json")
 GATEWAY_ENV = "DEMO_GATEWAY_URL"
+INVALID_GATEWAY_URL_WARNING = "DEMO_GATEWAY_URL is invalid; demo codes are unavailable"
 DEMO_PRESET = "demo"
 DEMO_CODE = "demo_code"
 MODEL_KEY = "model_key"
@@ -37,6 +39,8 @@ GATEWAY_ERROR_PREFIXES = (
     "remote whisper api request failed [",
     "chat api request failed [",
 )
+log = logging.getLogger("video_subtitles.service")
+
 DEMO_CODE_ERROR_MARKERS = (
     "budget has been exceeded",
     "budget_exceeded",
@@ -171,7 +175,19 @@ def demo_code_error(exc: RuntimeError, creds: Credentials) -> Optional[LimitErro
 
 
 def _gateway_url() -> str:
-    return (os.environ.get(GATEWAY_ENV) or "").strip()
+    value = (os.environ.get(GATEWAY_ENV) or "").strip()
+    if not value:
+        return ""
+    try:
+        parsed = urlsplit(value)
+        host = parsed.hostname
+    except ValueError:
+        parsed = None
+        host = None
+    if host and (parsed.scheme == "https" or (parsed.scheme == "http" and _is_lan_host(host))):
+        return value
+    log.warning(INVALID_GATEWAY_URL_WARNING)
+    return ""
 
 
 def _clean(value: Optional[str]) -> str:
