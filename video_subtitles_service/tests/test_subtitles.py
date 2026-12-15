@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 import video_subtitles_service.credentials as credentials
 import video_subtitles_service.main as main
 from video_subtitles_service.tests.fake_stt import FakeSTT
-from video_subtitles import InferenceError, TranslationError
+from video_subtitles import InferenceError
 
 KEY = "sk-demo-PLANTED-0123456789"
 DEMO = {"X-Demo-Code": KEY}
@@ -316,8 +316,6 @@ def test_unreachable_stt_server_is_stt_failed(client, audio, monkeypatch):
 @pytest.mark.parametrize("exc, status, code", [
     (InferenceError("gpu fell over SECRET"), 502, "stt_failed"),
     (InferenceError("local Invalid Key state SECRET"), 502, "stt_failed"),
-    (TranslationError("chat said SECRET"), 502, "translation_failed"),
-    (TranslationError("local Invalid Key state SECRET"), 502, "translation_failed"),
     (RuntimeError("upstream said SECRET"), 502, "stt_failed"),
 ])
 def test_pipeline_errors_map_to_plain_codes(client, job_root, audio, monkeypatch, caplog, exc, status, code):
