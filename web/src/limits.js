@@ -1,5 +1,5 @@
 // The length check, before anything is decoded or sent. Mirrors the service
-// (service/limits.py): 180 s with a demo code, 900 s with a visitor key, and
+// (video_subtitles_service/limits.py): 180 s with a demo code, 900 s with a visitor key, and
 // the stricter demo cap when the credential is not known.
 
 import { MAX_SOURCE_BYTES } from './audio.js';

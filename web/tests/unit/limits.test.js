@@ -1,5 +1,5 @@
 // The length check: both sides of each cap, and a plain refusal for a
-// duration that could not be read. Mirrors service/limits.py duration_cap_for.
+// duration that could not be read. Mirrors video_subtitles_service/limits.py duration_cap_for.
 import { describe, expect, test } from 'vitest';
 import {
   DEMO_DURATION_CAP,

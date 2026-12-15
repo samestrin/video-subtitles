@@ -1,5 +1,5 @@
 // The languages the service knows, code -> name. Generated from
-// video_subtitles.WHISPER_LANGUAGES; service/tests/test_web_languages.py
+// video_subtitles.WHISPER_LANGUAGES; video_subtitles_service/tests/test_web_languages.py
 // fails if the two lists drift apart.
 export const LANGUAGES = {
   "af": "afrikaans",

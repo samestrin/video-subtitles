@@ -1,5 +1,5 @@
 // The recorded service answers in tests/fixtures/subtitles/, read through their
-// manifest. service/tests/test_web_fixtures.py keeps them in step with the API.
+// manifest. video_subtitles_service/tests/test_web_fixtures.py keeps them in step with the API.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
