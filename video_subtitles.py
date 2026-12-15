@@ -7522,20 +7522,6 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 continue
 
             sub_paths, embed_path = planned_outputs(video_path)
-            # Sidecar guard (review follow-up): a final subtitle file that already exists refuses the
-            # video unless --overwrite. In two-pass mode only the target files are final; an
-            # existing source file is still reused to resume a failed translation. With --embed
-            # an existing sidecar is reused as before, and --repair-only works on existing files.
-            if not args.overwrite and not args.embed and not args.repair_only:
-                existing = [path for path in sub_paths.values() if path in pre_existing]
-                if existing:
-                    for path in existing:
-                        message = existing_subtitles_message(guard_lang, path)
-                        refusal_messages.append(message)
-                        if not args.axi:
-                            print(message)
-                    refused.append((video_path, [str(path) for path in existing]))
-                    continue
             # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
             missing_formats = [
                 fmt for fmt, path in sub_paths.items() if args.overwrite or path not in pre_existing
@@ -7544,13 +7530,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 embed_path is None or args.overwrite or embed_path not in pre_existing
             )
 
-            if not missing_formats and not needs_embed:
-                logger.info(
-                    f"Skipping '{video_path.name}': outputs already exist (use --overwrite to reprocess)."
-                )
-                skipped_count += 1
-                continue
-
+            # The pre-loop filter already refused or skipped every video with nothing to write
             if missing_formats and target_lang:
                 sub_language = target_lang
                 sub_cues, sub_duration = translate_video(video_path, missing_formats)
