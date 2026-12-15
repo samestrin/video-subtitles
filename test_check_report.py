@@ -46,7 +46,7 @@ LOOP_IT_REPORT = (
     "loop.srt: 1 finding(s) (1 error, 0 warn, 0 info)\n"
     "  repeated_cues (1):\n"
     '    [error] repeated_cues 00:00:06,000 --> 00:00:29,800: cues 3-14 repeat "Thank you for watching."\n'
-    "    try (template): python video_subtitles.py '<your-video-file>' --api-url '<your-parakeet-url>' --language it --overwrite\n"
+    "    try (template; alternative engine (Parakeet)): python video_subtitles.py '<your-video-file>' --api-url '<your-parakeet-url>' --language it --overwrite\n"
     "    try (template): python video_subtitles.py '<your-video-file>' --beam-size 1 --language it --overwrite --temperature 0.2\n"
     "  past_media_end: skipped: no media duration\n"
     "  speech_hole: skipped: no audio\n"
@@ -208,9 +208,10 @@ class TestJsonSchema(ReportCase):
             for commands in file_report["suggestions"].values():
                 self.assertIsInstance(commands, list)
                 for record in commands:
-                    self.assertEqual(set(record), {"command", "template"})
+                    self.assertEqual(set(record), {"command", "template", "label"})
                     self.assertIsInstance(record["command"], str)
                     self.assertIsInstance(record["template"], bool)
+                    self.assertTrue(record["label"] is None or isinstance(record["label"], str))
 
     def test_schema_with_findings_and_empty_suggestions(self):
         self.copy(CHECK_FIXTURES / "overlap.srt")

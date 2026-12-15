@@ -66,6 +66,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The subtitle service no longer lists `502 translation_failed`, which it could never return: it is gone from the service errors, `docs/api.md` and the web page's `SERVICE_ERRORS`. Service errors with a fixed code and wording share a new `ServiceError` base (`LimitError` is one), and a failure while sending the fixed 500 answer is contained (#37).
 - The subtitle service answers a `translate_to` equal to the source language with the source cues and 0 chat calls, and source cues that drift into another language answer `200` with `translation_error: translation_language_drift` and 0 chat calls; `translation_error` stays a `200` value. An invalid `DEMO_GATEWAY_URL` is treated as unset, so demo codes fail closed with `demo_unavailable` and the warning never includes the value. The catch-all middleware's fixed `500` send is wrapped so a raising send cannot carry key text into a traceback (#41, #44).
 - `--check` reports a cue that holds only whitespace as `empty_cue` instead of `reading_speed`, and a video `PATH` that exists but cannot be read exits 2 with a usage error (#38).
+- `--check` retry commands no longer reuse `--api-url` as `--fill-gaps-url`; Italian loop retries keep the Parakeet URL template and name Parakeet as the alternative engine (#42).
 - Docs: the `--check` examples in `docs/check-report.md` and the suggestion table in `docs/check.md` match the suggestions `--check` now gives.
 
 ### Changed

@@ -611,6 +611,9 @@ class TestReportSuggestions(unittest.TestCase):
         self.assertNotIn("--fill-gaps-url http://gpu:8000", variant["command"])
         self.assertIn(f"--fill-gaps-url '{TEMPLATE_WHISPER_URL}'", variant["command"])
         self.assertTrue(variant["template"])
+        printed = "\n".join(check_report_lines(hole_report, hole_commands))
+        self.assertNotIn("--fill-gaps-url http://gpu:8000", printed)
+        self.assertIn(f"--fill-gaps-url '{TEMPLATE_WHISPER_URL}'", printed)
 
 
 if __name__ == "__main__":

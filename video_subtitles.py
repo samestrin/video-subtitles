@@ -5106,13 +5106,13 @@ def retry_command(
     flag), and always --overwrite, without which a run refuses files that exist. A supplied key
     is never copied: its flag carries a labelled template instead. media is the
     video to run on; without one the command carries a quoted, labelled template. Returns
-    {"command": str, "template": bool}; a template command is not runnable as printed.
+    {"command": str, "template": bool, "label": Optional[str]}; a template command is not
+    runnable as printed.
     """
     parser = build_parser()
-    actions = {a.dest: a for a in parser._actions if a.option_strings}
     flags: Dict[str, Tuple[str, Optional[str]]] = {}
     for dest in sorted(supplied - {"check", "against", "json", "axi", "input", "full"}):
-        action = actions[dest]
+        action = PUBLIC_FLAG_TABLE[dest]
         value = getattr(args, dest)
         flag = max(action.option_strings, key=len)
         if action.nargs == 0:
@@ -5123,7 +5123,7 @@ def retry_command(
         else:
             flags[dest] = (flag, str(value))
     for dest, value in settings.items():
-        flag = max(actions[dest].option_strings, key=len)
+        flag = max(PUBLIC_FLAG_TABLE[dest].option_strings, key=len)
         flags[dest] = (flag, None if value is True else str(value))
     flags["overwrite"] = ("--overwrite", None)
     positional = str(media) if media is not None else TEMPLATE_VIDEO
@@ -5136,7 +5136,8 @@ def retry_command(
         if value is not None:
             parts.append(shlex.quote(value))
             template = template or _is_template(value)
-    return {"command": " ".join(parts), "template": template}
+    label = "alternative engine (Parakeet)" if settings.get("api_url") == TEMPLATE_PARAKEET_URL else None
+    return {"command": " ".join(parts), "template": template, "label": label}
 
 
 def check_suggestions(
@@ -5152,11 +5153,10 @@ def check_suggestions(
     """
     The suggested commands for every finding of one report, keyed by finding id, in the table's
     order and without duplicates. Known values come from the run: the file's language (else
-    --language), the translation's target (else --translate-to), --min-hole, and a Whisper
-    endpoint for --fill-gaps (--fill-gaps-url, else --api-url). translated marks the report of
-    a translated file (see suggestions_for).
+    --language), the translation's target (else --translate-to), --min-hole, and an explicit
+    --fill-gaps-url. translated marks the report of a translated file (see suggestions_for).
     """
-    fill_gaps_url = getattr(args, "fill_gaps_url", None) or getattr(args, "api_url", None)
+    fill_gaps_url = getattr(args, "fill_gaps_url", None)
     language = language or normalize_language_code(getattr(args, "language", None))
     target = target or getattr(args, "translate_to", None)
     if min_hole is None:
@@ -5244,8 +5244,11 @@ def check_report_lines(report: CheckReport, suggestions: Dict[str, List[Dict[str
             lines.append(f"    [{f['severity']}] {f['check']} {format_timestamp(f['start'])} --> "
                          f"{format_timestamp(f['end'])}: {f['evidence']}")
         for record in suggestions.get(findings[0]["id"], []):
-            label = "try (template)" if record["template"] else "try"
-            lines.append(f"    {label}: {record['command']}")
+            labels = ["template"] if record["template"] else []
+            if record.get("label"):
+                labels.append(record["label"])
+            suffix = f" ({'; '.join(labels)})" if labels else ""
+            lines.append(f"    try{suffix}: {record['command']}")
     for check, reason in report.skipped.items():
         lines.append(f"  {check}: {reason}")
     return lines
@@ -5290,7 +5293,10 @@ def run_check(
     one is, EXIT_USAGE (2) on usage errors and on a PATH it cannot read.
     """
     supplied = supplied_options(argv)
-    option_names = {a.dest: max(a.option_strings, key=len) for a in parser._actions if a.option_strings}
+    option_names = {
+        dest: max(action.option_strings, key=len)
+        for dest, action in PUBLIC_FLAG_TABLE.items()
+    }
     refused = sorted(option_names[dest] for dest in supplied - CHECK_OPTIONS)
     if refused:
         parser.error(f"--check only reads subtitles; it cannot be combined with {', '.join(refused)}.")
@@ -6794,6 +6800,11 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
     )
 
     return parser
+
+
+PUBLIC_FLAG_TABLE = {
+    action.dest: action for action in build_parser()._actions if action.option_strings
+}
 
 
 def _stdout_is_terminal() -> bool:

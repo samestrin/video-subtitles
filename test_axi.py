@@ -157,15 +157,15 @@ def parse_check_toon(text):
     for i, line in enumerate(lines[suggestions_at + 1:], suggestions_at + 1):
         if i in consumed:
             continue
-        match = take(i, r'      ("[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\[(\d+)]\{command,template}:')
+        match = take(i, r'      ("[^"]+"|[A-Za-z_][A-Za-z0-9_.]*)\[(\d+)]\{command,template,label}:')
         rows = range(i + 1, i + 1 + int(match.group(2)))
         suggestions = []
         for row_index in rows:
             take(row_index, r"        .+")
             row = next(csv.reader([lines[row_index][8:]], skipinitialspace=True, strict=True))
-            if len(row) != 2:
+            if len(row) != 3:
                 raise AssertionError(f"unexpected TOON suggestion row: {lines[row_index]!r}")
-            suggestions.append(dict(zip(("command", "template"), map(toon_value, row))))
+            suggestions.append(dict(zip(("command", "template", "label"), map(toon_value, row))))
         report["suggestions"][toon_value(match.group(1))] = suggestions
 
     for i, line in enumerate(lines):
@@ -576,7 +576,7 @@ class TestCheckAXI(AXICase):
         self.assertIn("files[1]:", proc.stdout)
         self.assertEqual(proc.stderr, "")
 
-    def test_check_json_schema_is_unchanged_and_default_axi_is_toon(self):
+    def test_check_json_schema_and_default_axi_is_toon(self):
         fixture = Path(video_subtitles.__file__).resolve().parent / "fixtures" / "check" / "loop.srt"
         argv = [str(fixture), "--check", "--language", "en"]
         json_code, json_out, json_err = run_cli([*argv, "--axi", "--json"])
