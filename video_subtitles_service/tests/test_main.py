@@ -35,6 +35,11 @@ VISITOR_RAW = {k.lower(): v for k, v in VISITOR.items()}
 GENERIC_500 = "Something went wrong on our side. Please try again."
 
 
+def test_limit_errors_use_the_service_error_handler():
+    assert issubclass(limits.LimitError, limits.ServiceError)
+    assert main.app.exception_handlers[limits.ServiceError] is main.limit_error_handler
+
+
 # ----------------------------------------------------------------------
 # Fixtures
 # ----------------------------------------------------------------------
