@@ -115,6 +115,7 @@ python video_subtitles.py [options] [input]
 | `python video_subtitles.py VIDEO --translate-to en --llm-url URL --llm-model NAME` | Transcribes in the original language, then translates the text with a chat LLM. |
 | `python video_subtitles.py VIDEO --embed` | Also writes a copy of the video with the subtitles as a soft track. |
 | `python video_subtitles.py FILE --check` | Reports problems in subtitles you already have. Writes nothing. |
+| `python video_subtitles.py VIDEO --recommend` | Ranks every engine in the engines file on a few sample clips of VIDEO for its spoken language, and prints the `engines.yaml` line to copy. Writes nothing. |
 | `python video_subtitles.py --show-engines` | Prints which engine each language uses as a human-readable table, including in a pipe, then exits. |
 
 Transcribe a folder of Spanish videos into SRT and VTT:
@@ -254,7 +255,7 @@ A `tqdm` progress bar shows the audio processed, the speed and the current text.
 - [AXI output mode](docs/axi.md): TOON, JSON and paths-only output for agents, structured errors and exit codes.
 - [AXI audit](docs/axi-audit.md): the ten AXI principles, evidence and remaining gaps.
 - [Choosing a speech-to-text setup](docs/choosing-a-setup.md): results from real shows, how to choose, and Parakeet or Whisper.
-- [Choose the engine per language](docs/engines.md): the engines file, `--show-engines` and the fallback on loops.
+- [Choose the engine per language](docs/engines.md): the engines file, `--show-engines`, the fallback on loops, and [finding the best engine with `--recommend`](docs/engines.md#find-the-best-engine---recommend).
 - [Two-pass translation](docs/translation.md): how `--translate-to` works, the language check, and choosing a translation model (Qwen, Hy-MT3).
 - [Repairing caption holes](docs/hole-repair.md): hole repair, `--repair-only` and filling gaps.
 - [Existing subtitles](docs/existing-subtitles.md): when a video is refused, and `--overwrite`.

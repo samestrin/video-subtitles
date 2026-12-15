@@ -77,3 +77,73 @@ python video_subtitles.py /path/to/italian_show/ --language it
 ```
 
 Then `it` runs on Parakeet, and a span that loops on Parakeet falls back to Whisper.
+
+## Find the best engine: `--recommend`
+
+`--recommend VIDEO` tries every engine on a few short clips of one video and ranks them for the video's spoken language, so you know which `languages` entry to write. It never edits the engines file and writes no other file.
+
+```bash
+python video_subtitles.py /path/to/french_show.mp4 --recommend
+```
+
+### What it runs
+
+- The spoken language comes from `--language` when given, otherwise from the audio track's language tag or a 30-second local Whisper probe (the epic 09 lookup). The report names the language and where it came from.
+- The engines are every entry of the resolved engines file (the same precedence as a normal run: `--engines-file`, `$VIDEO_SUBTITLES_ENGINES`, `~/.config/video-subtitles/engines.yaml|json`, the built-in defaults), or only the names in `--engines a,b`. Fewer than 2 engines is a usage error:
+
+  ```text
+  --recommend needs at least 2 engines; list them in engines.yaml (see docs/engines.md)
+  ```
+
+- Each engine transcribes each clip with the spoken language: no engine fallback, no hole repair, no gap filling. Local engines load one at a time and are released before the next one loads. An API engine's request times out after `--api-timeout`; a local engine has no per-clip timeout (faster-whisper cannot be interrupted, and an abandoned thread would keep the model loaded). An engine that fails or times out on a clip is recorded as failed (its keys redacted) and the run goes on.
+- `--recommend` takes one video file and no `input`; a directory is a usage error. It cannot be combined with `--translate-to`, `--embed`, `--overwrite`, `--repair-only`, `--check`, `--from-subs`, `--show-engines` or `--task translate`; with `--model` or `--api-url` the usage error is:
+
+  ```text
+  --recommend compares the engines in the engines file; drop --model/--api-url
+  ```
+
+### The clips
+
+`--sample-clips N` (1-10, default 3) clips of `--sample-seconds S` (10-300, default 60) seconds each. The audio is extracted once and the speech regions found; the speech time is split into N equal parts and each clip is the window with the most speech in its part, so the clips are spread over the video and skip intro music and silence. A video with less speech than N x `--sample-seconds` gets one clip that concatenates all of its speech. Each clip is a temporary 16 kHz WAV, deleted when the run ends whatever happens, and its cue times are shifted back onto the video's clock before any check. A video with no speech exits 1 with:
+
+```text
+no speech found in music.mp4; nothing to compare
+```
+
+### How it scores
+
+Hard checks (the same epic 07 code a `--check` run uses, on the clip cues): loops, cues in another language than the spoken one, and failed clips. An engine that fails any of these is marked `fails checks: ...` and ranks below every engine that passes, whatever its other scores. Speech with no cues is reported and scored but never fails an engine.
+
+Passing engines rank by **agreement**: each engine's mean symmetric word error rate against every other passing engine on the same clips (the text normalised, `difflib.SequenceMatcher` over word lists, the mean of both directions). Equal scores keep the order of the engines file, so the same input always gives the same ranking.
+
+**The LLM only breaks ties.** A text LLM cannot hear the audio, so it never decides which engine is best. With `--llm-url` and `--llm-model` it is asked once, under shuffled labels seeded by the video name, which text reads as the most plausible and complete transcription in the spoken language, with a one-line reason each. Its order only reorders passing engines within 0.02 WER of each other; it never lifts a failing engine and never overrides a reference ranking. An invalid reply or an API error is a warning and the ranking stands. Without both flags the tie-break is skipped with an info line.
+
+**The reference.** When subtitles in the spoken language exist (sidecar or embedded), each engine is also scored by word error rate against their cues inside each clip, and passing engines rank by that reference WER instead of agreement. The reference ranking is implemented, but the lookup is not wired yet: every run today ranks by agreement, and the report says `reference: none; ranked by agreement between the engines`.
+
+### The report and the copy line
+
+The report is a table (rank, engine, model, checks, agreement WER, reference WER or `-`, time per clip, LLM reason or `-`), then the clips used, the spoken language and its source, and whether a reference was used. It ends with the line to copy into your engines file — the passing engines in rank order:
+
+```yaml
+fr: [parakeet, whisper]
+```
+
+For an unknown language the copy line uses `default:` instead. `--json` prints the same data as one JSON object (TOON in AXI mode); the keys are:
+
+The `--json` keys of the report, in order:
+version, video, language, language_source, clips, reference, engines, copy_line
+
+Each entry of `engines` has these keys, in order:
+rank, name, model, passed, checks, agreement_wer, reference_wer, seconds_per_clip, reason
+
+Exit codes: 0 when at least one engine passes; 1 when no speech is found or no engine passes:
+
+```text
+no engine passed the checks on music.mp4
+```
+
+and 2 for a usage error. Nothing is written; the temporary clips are deleted.
+
+### What it costs
+
+Every engine transcribes every clip, so the cost is engines x clips x seconds of transcription: the defaults with three engines are 3 x 3 x 60 = 540 seconds (9 minutes) of audio, plus one audio extraction and one speech detection of the video. Use `--engines` and a smaller `--sample-clips` to keep a comparison short.
