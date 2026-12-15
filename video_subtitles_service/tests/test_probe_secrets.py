@@ -143,8 +143,6 @@ def expected(failure: str, credential: str):
         return 401, "demo_code_used_up"  # the gateway's invalid-key answer, demo codes only
     if failure == "stt_timeout":
         return 504, "stt_timeout"
-    if failure == "stt_malformed_json":
-        return 500, "internal_error"
     if failure == "stt_json_without_segments":
         return 200, None  # read as a transcript with no speech: zero cues, nothing to translate
     if failure.startswith("stt_"):
