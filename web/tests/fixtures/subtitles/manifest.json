@@ -1,5 +1,5 @@
 {
-  "about": "Recorded service answers for the web tests. Every file here is listed below; service/tests/test_web_fixtures.py checks each one against the service's models and wording.",
+  "about": "Recorded service answers for the web tests. Every file here is listed below; video_subtitles_service/tests/test_web_fixtures.py checks each one against the service's models and wording.",
   "fixtures": [
     {
       "file": "fr-translated-en.json",

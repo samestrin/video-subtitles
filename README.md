@@ -294,11 +294,12 @@ npm run test:e2e
 
 ### Run the real-key test against the hosted demo
 
-`web/tests/e2e/real-key.spec.js` has one more opt-in run: with a real visitor key, it runs the bundled `sonnet-18-en` sample against a running service and checks that the captions switch in sync and that the key never appears in a request URL, the page, local storage or the service's answers. It skips whenever `CI` is set or `VISITOR_KEY` or `SERVICE_URL` is unset, so a real key never runs in CI. To run it against the hosted demo, pass the key inline for a single command so it is never written to a file, then unset both variables:
+`web/tests/e2e/real-key.spec.js` has one more opt-in run: with a real visitor key, it runs the bundled `sonnet-18-en` sample against a running service and checks that the captions switch in sync and that the key never appears in a request URL, the page, local storage or the service's answers. It skips whenever `CI` is set or `VISITOR_KEY` or `SERVICE_URL` is unset, so a real key never runs in CI. To run it against the hosted demo without putting the key in shell history, read the key without echo and export it for the test process, then unset both variables:
 
 ```bash
 cd web
-VISITOR_KEY=<your key> SERVICE_URL=https://demo.example.com npx playwright test real-key --project chromium
+read -rs VISITOR_KEY && export VISITOR_KEY
+SERVICE_URL=https://demo.example.com npx playwright test real-key --project chromium
 unset VISITOR_KEY SERVICE_URL
 ```
 

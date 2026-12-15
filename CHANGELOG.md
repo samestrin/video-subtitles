@@ -6,10 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added
-
-- README section "Run the real-key test against the hosted demo": how to run `web/tests/e2e/real-key.spec.js` against a hosted demo with `VISITOR_KEY` and `SERVICE_URL`, passing the key inline so it is never written down and unsetting the variables afterwards. A new check in `test_web_docs.py` pins the section and the spec path against the file on disk.
-
 ## [0.5.0] - 2026-12-15
 
 ### Added
@@ -40,6 +36,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `--recommend` prints its report: a table (rank, engine, model, checks, agreement WER, reference WER, time per clip, LLM reason), the clips used, the spoken language and its source, whether a reference was used, and last the `engines.yaml` line to copy (`<lang>: [...]` with the passing engines in rank order, `default: [...]` for an unknown language). `--json` prints the same data as one JSON object; off a terminal it is TOON. It writes no file, and exits 1 with `no engine passed the checks on <video>` when every engine fails.
 - Docs: `--from-subs` is documented — a README usage-table row and a "Translate existing subtitles" note, a `--from-subs` section in `docs/translation.md` with the candidate order, both warnings, the failure message and the image-track line, the `files[].engine` row in `docs/axi.md`, the `--from-subs` row in the `docs/usage.md` option table, and a line in `docs/existing-subtitles.md`. `test_docs_from_subs.py` keeps the documented messages equal to the code's templates.
 
+- Opt-in real-key browser test in `web/tests/e2e/real-key.spec.js`, with shared helpers in `web/tests/helpers/real-key.js`, unit coverage in `web/tests/unit/real-key.test.js` and a `docs/web-demo.md` paragraph. Normal runs use a planted key against the mock service; a real visitor key is used only when `VISITOR_KEY` and `SERVICE_URL` are set outside CI. The test checks caption synchronization and that the key never appears in a request URL, the page, local storage or the service's answers.
+- README section "Run the real-key test against the hosted demo": how to run `web/tests/e2e/real-key.spec.js` against a hosted demo with `VISITOR_KEY` and `SERVICE_URL`, reading the key without echo and exporting it for the test process, then unsetting the variables afterwards. A new check in `test_web_docs.py` pins the section and the spec path against the file on disk.
+
 ### Fixed
 
 - `--version` answers without importing the speech-to-text libraries (about 0.2 s instead of 0.26 s).
@@ -58,7 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Docs: `VIDEO_SUBTITLES_OUTPUT` overrides the terminal rule, `.env` applies only in a source checkout, duration is 0 with `--repair-only`, `--check` may write the runtime's own cache, one Python recommendation (3.12), and the README pins the install to `v0.5.0` and the Docker image to `0.5.0`.
 - `docs/axi-audit.md` is rewritten against the fixed behavior, with each exception justified.
 - Review fixes: reused source subtitles remain in memory without `--overwrite`; completed work is refused before engine setup; embed output rows name only files actually written; AXI stderr suppresses dependency INFO logs; paths-only no-ops are explicit; suggestions use the console-script name and omit `--axi`; unknown flags suggest close matches; unreadable inputs and output-name collisions are usage errors; dependency and OS error details are sanitized; overridden engine files warn; `--version`/`-V` and the no-argument home view are available; empty TOON arrays are verified with the official TOON 4.4 decoder.
-- Install metadata restricts Python to `>=3.9,<3.14`; installation documents Python 3.12 and `uv tool upgrade`; the service package is named `video_subtitles_service`; release publishing anonymously verifies the public GHCR manifest.
+- Install metadata restricts Python to `>=3.9,<3.14`; installation documents Python 3.12 and `uv tool upgrade`; release publishing anonymously verifies the public GHCR manifest.
 - The media-length probes (`probe_media_duration`, the service's `probe_duration`) and the voice-clip cut pass ffprobe/ffmpeg the resolved absolute path, so an input named like an option (`-i evil.wav`) is never read as one; a new audit test checks every ffmpeg/ffprobe call with hostile names and walks the service routes for command, path or URL fields.
 - AXI mode follows the parsed `--axi` option: abbreviated flags are usage errors, and a path named `--axi` after `--` keeps legacy terminal output (review follow-up).
 - `POST /v1/subtitles` refuses more hostile input with a plain 4xx (found by the odd-input probe, epic 05). An unknown `language` is now `400 unsupported_language`, like `translate_to` already was; before, any text was passed on to speech-to-text. Both language fields are now checked before the audio is probed and before any model call. An upload with more than 16 multipart parts, or an audio file name with `..`, a control character (NUL included) or over 255 bytes, is `400 bad_request`. A WAV whose header claims more audio than the file holds (truncated, or a size that lies) is `422 audio_unreadable`.
@@ -68,6 +67,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- The subtitle API service package is renamed from `service` to `video_subtitles_service`; run it with `uvicorn video_subtitles_service.main:app` instead of `uvicorn service.main:app`.
 - Output is now AXI (TOON) when stdout is not a terminal. This changes what scripts and pipes receive; set `VIDEO_SUBTITLES_OUTPUT=human` to keep the old output (review follow-up).
 - Docs: the speed row of the Parakeet/Whisper table in `docs/choosing-a-setup.md` now compares both engines on the same GPU and the same clip (an RTX 3090, the 3-minute "Ada & Zangemann" clip): about 0.75 s for Parakeet and about 8 s for Whisper `large-v3`. The old row gave Whisper's time with no GPU and on a different file. In `docs/translation.md`, the model table notes say times compare only on the same machine, Hy-MT3 is called the slower of the two Mac runs (not the slowest of all four), and the thinking-on score is explained.
 - Docs: `docs/translation.md` has a new section, "Choosing a translation model": Qwen4-35B-A3B (thinking on and off), Qwen3.6-35B-A3B and Tencent's Hy-MT3-30B-A3B, scored on the FSFE's German subtitles of "Ada & Zangemann" against its English subtitles, with times and failed replies. It notes that `mlx_lm.server` cuts replies at 512 tokens unless it is started with `--max-tokens 4096`, and that Hy-MT3 works best as Tencent's official GGUF on llama.cpp.
