@@ -51,7 +51,7 @@ A completed generation run prints one object with `files` and `summary`. Each su
 | `files[].language` | string | Subtitle language code, or `und` if it cannot be determined. |
 | `files[].cues` | integer | Number of subtitle cues represented by the output. |
 | `files[].duration` | number | Media duration in seconds, rounded to milliseconds. It is `0` when existing subtitles are reused (including `--repair-only`) and no duration was measured. |
-| `files[].engine` | string | The selected model name, or the engine name from the engines file. |
+| `files[].engine` | string | The selected model name, or the engine name from the engines file. `from-subs` when the cues came from existing subtitles (`--from-subs`): no engine ran. |
 | `summary.videos` | integer | Number of videos discovered for this run. |
 | `summary.succeeded` | integer | Videos processed successfully, including runs that wrote no file because nothing needed repair. |
 | `summary.skipped` | integer | Videos whose requested outputs were already complete. |

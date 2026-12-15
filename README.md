@@ -113,10 +113,13 @@ python video_subtitles.py [options] [input]
 | `python video_subtitles.py FOLDER --output-format both` | Writes SRT and VTT for every video in the folder, loading the model once. |
 | `python video_subtitles.py VIDEO --api-url URL` | Sends the audio to an OpenAI-compatible speech-to-text server instead. |
 | `python video_subtitles.py VIDEO --translate-to en --llm-url URL --llm-model NAME` | Transcribes in the original language, then translates the text with a chat LLM. |
+| `python video_subtitles.py VIDEO --from-subs auto --translate-to en --llm-url URL --llm-model NAME` | Translates existing `<name>.<lang>.srt`/`.vtt` subtitles, or the video's text subtitle tracks, instead of transcribing. |
 | `python video_subtitles.py VIDEO --embed` | Also writes a copy of the video with the subtitles as a soft track. |
 | `python video_subtitles.py FILE --check` | Reports problems in subtitles you already have. Writes nothing. |
 | `python video_subtitles.py VIDEO --recommend` | Ranks every engine in the engines file on a few sample clips of VIDEO for its spoken language, and prints the `engines.yaml` line to copy. Writes nothing. |
 | `python video_subtitles.py --show-engines` | Prints which engine each language uses as a human-readable table, including in a pipe, then exits. |
+
+**Translate existing subtitles:** `--from-subs` works only with `--translate-to`. `--from-subs auto` uses the subtitles in the spoken language first — the spoken language comes from `--language`, else the default audio track's tag, else a 30-second Whisper probe when a local model is available — and then any other language it finds; or list the languages to try, in order, for example `sv,da,no`. Nothing is transcribed, and the translated files keep the source's timecodes. When the source is not in the spoken language, the tool warns that a translation of a translation can lose meaning. Image-only tracks (PGS, VobSub, DVB) are not supported; there is no OCR. See [Two-pass translation](docs/translation.md#translate-existing-subtitles).
 
 Transcribe a folder of Spanish videos into SRT and VTT:
 
@@ -256,7 +259,7 @@ A `tqdm` progress bar shows the audio processed, the speed and the current text.
 - [AXI audit](docs/axi-audit.md): the ten AXI principles, evidence and remaining gaps.
 - [Choosing a speech-to-text setup](docs/choosing-a-setup.md): results from real shows, how to choose, and Parakeet or Whisper.
 - [Choose the engine per language](docs/engines.md): the engines file, `--show-engines`, the fallback on loops, and [finding the best engine with `--recommend`](docs/engines.md#find-the-best-engine---recommend).
-- [Two-pass translation](docs/translation.md): how `--translate-to` works, the language check, and choosing a translation model (Qwen, Hy-MT3).
+- [Two-pass translation](docs/translation.md): how `--translate-to` works, the language check, translating existing subtitles with `--from-subs`, and choosing a translation model (Qwen, Hy-MT3).
 - [Repairing caption holes](docs/hole-repair.md): hole repair, `--repair-only` and filling gaps.
 - [Existing subtitles](docs/existing-subtitles.md): when a video is refused, and `--overwrite`.
 - [Check your subtitles](docs/check.md): every check, an example report, and the try-again loop.

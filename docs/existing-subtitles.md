@@ -29,6 +29,6 @@ Refused 2 video(s) with existing subtitles (use --overwrite to recreate):
 
 The exit code is **3** when any video was refused, **1** for a runtime failure (which takes precedence), **2** for a usage error, and **0** when everything was written.
 
-Some cases are exempt on purpose: `--embed` reuses existing subtitle files instead of refusing them, an existing source-language file in two-pass mode is reused to resume a failed translation, an existing `<name>_subtitled` video keeps its quiet skip, and `--repair-only` works on existing files.
+Some cases are exempt on purpose: `--embed` reuses existing subtitle files instead of refusing them, an existing source-language file in two-pass mode is reused to resume a failed translation, an existing `<name>_subtitled` video keeps its quiet skip, `--repair-only` works on existing files, and `--from-subs` reads existing files as a translation source while the guard still refuses the video when the target language's subtitles exist.
 
 With `--embed --overwrite`, the new video keeps only the new subtitle track: every source subtitle track, in any language, is dropped.
