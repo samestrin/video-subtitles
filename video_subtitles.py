@@ -6060,6 +6060,60 @@ def recommend_usage_error(
     return None
 
 
+def recommend_reference(video: Path, language: Optional[str]) -> Optional[List[SubtitleCue]]:
+    """
+    --recommend: the reference cues in the spoken language, as --from-subs finds a source: first the
+    '<stem>.<tag>.srt|vtt' sidecars next to video (find_source_sidecars order, read with
+    read_source_subtitles), then the video's embedded text tracks in that language (track order,
+    extract_subtitle_track); the first one with text is used and logged. None when the language is
+    unknown or nothing has text. A file or track that cannot be read, image tracks and a failed probe
+    are logged and skipped.
+    """
+    if language is None:
+        return None
+
+    def has_text(cues: Sequence[SubtitleCue]) -> bool:
+        return any(line.strip() for cue in cues for line in cue.lines)
+
+    for path in find_source_sidecars(video, [video.parent]).get(language, []):
+        try:
+            cues = read_source_subtitles(path)
+        except (OSError, ValueError) as e:
+            logger.warning(f"recommend: could not read '{path}' ({e}); not used as the reference")
+            continue
+        if has_text(cues):
+            logger.info(f"recommend: reference subtitles '{path}' ({len(cues)} cues)")
+            return cues
+        logger.info(f"recommend: '{path}' has no text; not used as the reference")
+    try:
+        streams = probe_subtitle_streams(video)
+    except RuntimeError as e:
+        logger.warning(f"recommend: could not read the subtitle tracks of '{video.name}' ({e})")
+        streams = []
+    for number, stream in enumerate(streams, start=1):
+        tags = stream.get("tags")
+        if subtitle_track_language(tags if isinstance(tags, dict) else {}) != language:
+            continue
+        codec = str(stream.get("codec_name") or "unknown")
+        if codec not in TEXT_SUBTITLE_CODECS or not isinstance(stream.get("index"), int):
+            logger.info(f"recommend: embedded track #{number} is not a usable text track ({codec}); not used as the reference")
+            continue
+        try:
+            cues = extract_subtitle_track(video, stream["index"])
+        except (RuntimeError, ValueError, OSError) as e:
+            logger.warning(f"recommend: could not extract embedded track #{number} ({e}); not used as the reference")
+            continue
+        if has_text(cues):
+            logger.info(
+                f"recommend: reference subtitles: embedded track #{number} (stream {stream['index']}, "
+                f"{codec}, {len(cues)} cues)"
+            )
+            return cues
+        logger.info(f"recommend: embedded track #{number} has no text; not used as the reference")
+    logger.info(f"recommend: no \"{language}\" reference subtitles next to or inside {video.name}")
+    return None
+
+
 def run_recommend(
     parser: argparse.ArgumentParser, args: argparse.Namespace, argv: Optional[Sequence[str]]
 ) -> int:
@@ -6088,6 +6142,7 @@ def run_recommend(
     language, source = spoken_language(video, language=args.language)
     logger.info(f"recommend: spoken language {language or 'unknown'} (from {source})")
     logger.info(f"recommend: engines {', '.join(names)} (from {config.source})")
+    reference = recommend_reference(video, language)
     try:
         with sample_clips(video, args.sample_clips, args.sample_seconds, timeout=args.api_timeout) as sample:
             log_sample_clips(sample)
@@ -6104,8 +6159,6 @@ def run_recommend(
                 max_lines=args.max_lines,
                 show_progress=not args.axi,
             )
-            # The reference (spoken-language subtitles from epic 09's lookup) is not wired yet
-            reference: Optional[List[SubtitleCue]] = None
             scores = score_engines(names, transcriptions, sample.clips, sample.speech_regions, language, reference)
             use_reference = any(clip_reference_texts(reference or [], sample.clips))
             if args.llm_url and args.llm_model:
