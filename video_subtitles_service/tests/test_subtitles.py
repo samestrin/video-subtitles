@@ -342,3 +342,49 @@ def test_unexpected_pipeline_error_is_still_the_generic_500(client, audio, monke
     r = post(client, audio)
     assert r.status_code == 500
     assert r.json() == {"error": "internal_error", "message": main.GENERIC_ERROR}
+
+
+# ----------------------------------------------------------------------
+# STT and log hygiene (epic 12 T1)
+# ----------------------------------------------------------------------
+
+def test_non_json_stt_reply_is_stt_failed(client, job_root, audio, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    with FakeSTT(status=200, body="not json NOT-JSON-PLANTED") as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio)
+    assert r.status_code == 502
+    assert r.json() == {"error": "stt_failed", "message": main.STT_FAILED_MESSAGE}
+    assert "NOT-JSON-PLANTED" not in r.text and "NOT-JSON-PLANTED" not in caplog.text
+    assert list(job_root.iterdir()) == []
+
+
+def segment(start: float, end: float, text: str) -> dict:
+    return {"start": start, "end": end, "text": f" {text}"}
+
+
+# An identical-cue run (Whisper repeating one line over noise), then a word loop
+# whose phrase is split across cues in different ways.
+IDENTICAL = "Merci beaucoup PLANTEDRUN"
+WORD_LOOP = ["zebramango kiwiplant zebramango kiwiplant", "kiwiplant zebramango kiwiplant",
+             "zebramango kiwiplant zebramango", "kiwiplant zebramango kiwiplant zebramango"]
+LOOP_REPLY = {
+    "duration": 60.0,
+    "language": "french",
+    "text": "",
+    "segments": [segment(2.0 * i, 2.0 * i + 1.5, IDENTICAL) for i in range(5)]
+    + [segment(20.0 + 2.0 * i, 21.5 + 2.0 * i, WORD_LOOP[i % 4]) for i in range(8)],
+}
+
+
+def test_loop_warnings_log_no_cue_text(client, audio, monkeypatch, caplog):
+    caplog.set_level(logging.DEBUG)
+    with FakeSTT(LOOP_REPLY) as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio)
+    assert r.status_code == 200, r.text
+    loops = [rec.getMessage() for rec in caplog.records if "transcription loop" in rec.getMessage()]
+    assert len(loops) == 2, caplog.text  # the identical-run and the word-loop warning both fired
+    assert "identical cue text" in loops[0] and "one short phrase" in loops[1]
+    for word in ("PLANTEDRUN", "Merci", "zebramango", "kiwiplant"):
+        assert word.lower() not in caplog.text.lower()
