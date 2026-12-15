@@ -96,7 +96,7 @@ python video_subtitles.py /path/to/french_show.mp4 --recommend
   ```
 
 - Each engine transcribes each clip with the spoken language: no engine fallback, no hole repair, no gap filling. Local engines load one at a time and are released before the next one loads. An API engine's request times out after `--api-timeout`; a local engine has no per-clip timeout (faster-whisper cannot be interrupted, and an abandoned thread would keep the model loaded). An engine that fails or times out on a clip is recorded as failed (its keys redacted) and the run goes on.
-- `--recommend` takes one video file and no `input`; a directory is a usage error. It cannot be combined with `--translate-to`, `--embed`, `--overwrite`, `--repair-only`, `--check`, `--from-subs`, `--show-engines` or `--task translate`; with `--model` or `--api-url` the usage error is:
+- `--recommend` takes one video file and no `input`; a directory is a usage error. It cannot be combined with `--translate-to`, `--embed`, `--overwrite`, `--repair-only`, `--check`, `--from-subs`, `--show-engines` or `--task translate`, nor with the options it does not use (`--against`, `--fill-gaps`, `--fill-gaps-url`, `--fill-gaps-model`, `--api-key`, `--no-engine-fallback`, `--output-format`, `--output-dir`, `--sub-lang-tag`, `--skip-lang-check`, `--lang-check-threshold`, `--skip-hole-repair`, `--min-hole`, `--min-gap`, `--min-music-gap`): each is a usage error (exit 2) before any audio is read; with `--model` or `--api-url` the usage error is:
 
   ```text
   --recommend compares the engines in the engines file; drop --model/--api-url

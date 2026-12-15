@@ -17,11 +17,14 @@ from video_subtitles import (
     RECOMMEND_ENGINE_OPTIONS_MESSAGE,
     RECOMMEND_JSON_KEYS,
     RECOMMEND_NEEDS_TWO_ENGINES,
+    RECOMMEND_REFUSED,
+    build_parser,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent
 PAGE = REPO_ROOT / "docs" / "engines.md"
 README = REPO_ROOT / "README.md"
+USAGE = REPO_ROOT / "docs" / "usage.md"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 
 SECTION_HEADING = "## Find the best engine: `--recommend`"
@@ -215,6 +218,37 @@ class TestRecommendDocs(unittest.TestCase):
             check_recommend_docs(known_good_page(), KNOWN_GOOD_README, released_only),
             ["CHANGELOG.md does not record the --recommend documentation under Unreleased"],
         )
+
+
+def refused_flags() -> list:
+    """The option string of each dest in RECOMMEND_REFUSED, as the usage error names it."""
+    names = {a.dest: max(a.option_strings, key=len) for a in build_parser()._actions if a.option_strings}
+    return sorted(names[dest] for dest in RECOMMEND_REFUSED)
+
+
+def usage_recommend_row(usage: str) -> str:
+    """The --recommend row of the docs/usage.md option table, or ""."""
+    match = re.search(r"^\| `--recommend VIDEO` \|.*$", usage, re.M)
+    return match.group(0) if match else ""
+
+
+def missing_refused_flags(text: str) -> list:
+    """The refused options the text does not name in backticks."""
+    return [flag for flag in refused_flags() if f"`{flag}`" not in text]
+
+
+class TestRefusedOptionsAreDocumented(unittest.TestCase):
+    """Every option --recommend refuses is named in docs/engines.md and the docs/usage.md row."""
+
+    def test_real_documents_name_every_refused_option(self):
+        self.assertEqual(missing_refused_flags(recommend_section(PAGE.read_text(encoding="utf-8"))), [])
+        self.assertEqual(missing_refused_flags(usage_recommend_row(USAGE.read_text(encoding="utf-8"))), [])
+
+    def test_a_list_missing_an_option_is_caught(self):
+        listed = ", ".join(f"`{flag}`" for flag in refused_flags())
+        self.assertEqual(missing_refused_flags(listed), [])
+        self.assertEqual(missing_refused_flags(listed.replace("`--against`", "")), ["--against"])
+        self.assertEqual(missing_refused_flags(""), refused_flags())
 
 
 if __name__ == "__main__":
