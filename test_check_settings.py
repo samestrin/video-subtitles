@@ -520,6 +520,15 @@ class TestReportSuggestions(unittest.TestCase):
         commands = check_suggestions(drift, args, supplied, MEDIA)[drift.findings[0]["id"]]
         self.assertEqual(commands, [])
 
+    def test_file_language_retry_differs_from_the_supplied_language(self):
+        args, supplied = command_args("--language", "es")
+        drift = check_subtitle_cues(parse_subtitle_file(PAIRS / "wrong_language.en.srt"), language="en")
+        (finding,) = drift.findings
+        commands = check_suggestions(drift, args, supplied, MEDIA, language="en")[finding["id"]]
+        self.assertEqual(len(commands), 1)
+        self.assertIn("--language en", commands[0]["command"])
+        self.assertNotIn("--language es", commands[0]["command"])
+
     def test_translated_flag_switches_drift_suggestions(self):
         args, supplied = command_args("--language", "es", "--translate-to", "en")
         drift = check_subtitle_cues(parse_subtitle_file(PAIRS / "wrong_language.en.srt"), language="en")
