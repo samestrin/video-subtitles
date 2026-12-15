@@ -68,9 +68,9 @@ class TestGenerationRegressions(ReviewCase):
 
     def test_finished_video_refuses_before_engine_and_llm_setup(self):
         (self.root / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nDone\n", encoding="utf-8")
-        code, out, err, mocks = self.generate(load_whisper_model=AssertionError("model loaded"))
+        code, out, err, mocks = self.generate(["--json"], load_whisper_model=AssertionError("model loaded"))
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["error"]["code"], "subtitles_exist") if out.startswith("{") else None
+        self.assertEqual(json.loads(out)["error"]["code"], "subtitles_exist")
         mocks["load_whisper_model"].assert_not_called()
         mocks["transcribe_video_file"].assert_not_called()
 
