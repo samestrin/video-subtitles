@@ -225,6 +225,13 @@ class TestChecks(unittest.TestCase):
         cues = [self.cue(1, 1.0, 1.0, "A line nobody can read in no time at all."), self.cue(2, 2.0, 2.1)]
         self.assertEqual([f["check"] for f in check_subtitle_cues(cues).findings], ["empty_cue"])
 
+    def test_whitespace_only_cue_is_empty_not_too_fast(self):
+        # The constructor strips lines; one set afterwards (as mark_lyrics does) may still be blank.
+        # Its spaces over 0.1 s would read as 50 characters per second if counted as text.
+        cue = self.cue(1, 0.0, 0.1)
+        cue.lines = ["  ", " \t "]
+        self.assertEqual([f["check"] for f in check_subtitle_cues([cue]).findings], ["empty_cue"])
+
     def test_overlap_with_any_earlier_cue_and_unique_ids(self):
         cues = [self.cue(1, 0.0, 6.0, "A long line."), self.cue(2, 1.0, 2.0, "Two."), self.cue(3, 3.0, 4.0, "Three.")]
         findings = check_subtitle_cues(cues).findings
@@ -442,6 +449,23 @@ class TestCheckMode(unittest.TestCase):
         with no_network(), mock.patch.object(video_subtitles, "parse_subtitle_file", side_effect=PermissionError("denied")):
             code, _, _ = run_main([str(path), "--check"])
         self.assertEqual(code, EXIT_USAGE)
+
+    def test_unreadable_video_is_a_usage_error(self):
+        video = self.dir / "locked.mp4"
+        video.write_bytes(b"dummy")
+        shutil.copy(CHECK_FIXTURES / "good.srt", self.dir / "locked.srt")
+        real_open = Path.open
+
+        def deny_video(path, *args, **kwargs):
+            if path == video:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        with no_network(), mock.patch.object(Path, "open", deny_video):
+            code, out, err = run_main([str(video), "--check"])
+        self.assertEqual(code, EXIT_USAGE)
+        self.assertEqual(out, "")
+        self.assertIn("Cannot read", err)
 
     def test_empty_subtitle_file_is_clean(self):
         for name, content in (("empty.srt", ""), ("empty.vtt", "WEBVTT\n\n")):
