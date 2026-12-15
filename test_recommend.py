@@ -923,6 +923,84 @@ class TestRecommendScoresInMain(RecommendCase):
         self.assertRegex(text, r"recommend: #3 large: fails checks: failed clip")
 
 
+class TestRecommendReferenceLookup(RecommendCase):
+    """The reference: the first spoken-language sidecar with text, read with read_source_subtitles."""
+
+    def run_json(self):
+        # The report as print_recommend_report gets it (the --json keys); --json would quiet the log
+        with mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: "human"}), \
+                mock.patch.object(video_subtitles, "print_recommend_report") as printed, \
+                self.assertLogs("video_subtitles", level="INFO") as logs:
+            code, _, err = run_main(["--recommend", str(self.video)])
+        self.assertEqual(code, 0, err)
+        return printed.call_args.args[0], "\n".join(logs.output)
+
+    def reference_cues(self, text_for_clip):
+        """One cue in the middle of each clip's first piece (the clips pick_sample_clips gives the run)."""
+        cues = []
+        for n, clip in enumerate(pick_sample_clips(self.SPEECH, 3, 60), 1):
+            start, end = clip.pieces[0]
+            middle = (start + end) / 2
+            cues.append((middle - 1.0, middle + 1.0, text_for_clip(n)))
+        return cues
+
+    def test_the_engine_closest_to_the_sidecar_ranks_first_against_agreement(self):
+        agreement = [e["name"] for e in self.run_json()[0]["engines"]]
+        self.assertEqual(agreement[-1], "remote")  # last by agreement alone
+        self.transcriptions.clear()
+        # The remote engine says exactly what the sidecar says
+        sidecar = write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
+        report, logs = self.run_json()
+        self.assertIs(report["reference"], True)
+        self.assertEqual([e["name"] for e in report["engines"]][0], "remote")
+        self.assertEqual(report["engines"][0]["reference_wer"], 0.0)
+        for engine in report["engines"]:
+            self.assertIsNotNone(engine["reference_wer"], engine["name"])
+        self.assertIn(f"recommend: reference subtitles '{sidecar}'", logs)
+
+    def test_no_sidecar_ranks_by_agreement_as_before(self):
+        report, logs = self.run_json()
+        self.assertIs(report["reference"], False)
+        self.assertEqual({e["reference_wer"] for e in report["engines"]}, {None})
+        self.assertIn("recommend: no \"fr\" reference subtitles", logs)
+
+    def test_a_sidecar_with_no_text_is_not_used(self):
+        write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: "<i></i>"))
+        report, logs = self.run_json()
+        self.assertIs(report["reference"], False)
+        self.assertEqual({e["reference_wer"] for e in report["engines"]}, {None})
+        self.assertNotIn("recommend: reference subtitles '", logs)
+
+    def test_the_first_sidecar_with_text_is_used(self):
+        write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: "<i></i>"))
+        vtt = self.root / "ep.fr.vtt"
+        vtt.write_text(video_subtitles.render_vtt(
+            [SubtitleCue(i, a, b, [t]) for i, (a, b, t) in
+             enumerate(self.reference_cues(lambda n: f"api:parakeet clip{n}"), 1)]), encoding="utf-8")
+        report, logs = self.run_json()
+        self.assertIs(report["reference"], True)
+        self.assertEqual(report["engines"][0]["name"], "remote")
+        self.assertIn(f"recommend: reference subtitles '{vtt}'", logs)
+
+    def test_a_sidecar_in_another_language_is_not_used(self):
+        write_srt(self.root / "ep.en.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
+        report, _ = self.run_json()
+        self.assertIs(report["reference"], False)
+
+    def test_an_unknown_language_uses_no_sidecar(self):
+        self.spoken_language.return_value = (None, "unknown")
+        write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
+        report, _ = self.run_json()
+        self.assertIs(report["reference"], False)
+
+    def test_an_unreadable_sidecar_is_a_warning_and_the_run_goes_on(self):
+        write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
+        with mock.patch.object(video_subtitles, "read_source_subtitles", side_effect=OSError("denied")):
+            report, logs = self.run_json()
+        self.assertIs(report["reference"], False)
+        self.assertIn("denied", logs)
+
+
 LLM_KEY = "sk-fake-llm-key-for-tie-break-0123456789"  # "fake" marks it as a placeholder for the key scan
 LLM_OPTIONS = {"llm_url": "http://chat:4000", "model": "judge", "api_key": LLM_KEY, "timeout": 30.0}
 
