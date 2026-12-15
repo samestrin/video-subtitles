@@ -13,7 +13,7 @@ python video_subtitles.py episode.es.srt --check --language es
 python video_subtitles.py episode.es.srt --check --against episode.en.srt --language es --translate-to en
 ```
 
-For a video, `--check` checks every `<stem>.<lang>.srt` next to it. `<name>.srt`/`<name>.vtt`, or `<name>.<language>.srt`/`.vtt` when `--language` and `--translate-to` are given, in `--output-dir` when one is set. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
+For a video, `--check` checks `<name>.srt`/`.vtt` and `<name>.<lang>.srt`/`.vtt` for each known language tag (found among the files, or given with `--language` and `--translate-to`), in `--output-dir` when one is set, else next to the video. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
 
 Only read-only options can be combined with `--check` (`--language`, `--translate-to`, `--max-line-len`, `--max-lines`, `--min-hole`, `--output-dir`, `--output-format`, `--verbose`, `--axi`, `--json`, `--api-url`, `--llm-url`, `--llm-model`, `--fill-gaps*` and their keys). An option that would write files is a usage error, so checking can never overwrite a good file. `--axi` gives the same report as TOON; `--min` has no check form and is refused.
 

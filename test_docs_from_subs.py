@@ -60,9 +60,12 @@ def fences_of(text: str) -> list:
     return [line for line in text.splitlines() if line.lstrip().startswith("```")]
 
 
-def unreleased_section(changelog: str) -> str:
-    """The CHANGELOG text between the Unreleased heading and the next release heading."""
-    match = re.search(r"## \[Unreleased\]\n(.*?)\n## ", changelog, re.S)
+RELEASE = "0.5.0"
+
+
+def release_section(changelog: str) -> str:
+    """The CHANGELOG text under the RELEASE heading, up to the next release heading."""
+    match = re.search(r"## \[" + re.escape(RELEASE) + r"\][^\n]*\n(.*?)(?=\n## |\Z)", changelog, re.S)
     return match.group(1) if match else ""
 
 
@@ -111,10 +114,10 @@ def check_from_subs_docs(
     # docs/existing-subtitles.md must mention the flag
     if "--from-subs" not in existing:
         problems.append("docs/existing-subtitles.md does not name --from-subs")
-    entry = unreleased_section(changelog)
+    entry = release_section(changelog)
     if "--from-subs" not in entry or "docs/translation.md" not in entry:
         problems.append(
-            "CHANGELOG.md does not record the --from-subs documentation under Unreleased"
+            f"CHANGELOG.md does not record the --from-subs documentation under {RELEASE}"
         )
     return problems
 
@@ -163,9 +166,9 @@ KNOWN_GOOD_EXISTING = (
 )
 
 KNOWN_GOOD_CHANGELOG = (
-    "# Changelog\n\n## [Unreleased]\n\n### Added\n\n"
+    "# Changelog\n\n## [Unreleased]\n\n## [0.5.0] - 2026-12-15\n\n### Added\n\n"
     "- Docs: the --from-subs section in docs/translation.md.\n\n"
-    "## [0.5.0] - 2026-12-12\n"
+    "## [0.4.0] - 2026-12-08\n"
 )
 
 KNOWN_GOOD_DOCS = (
@@ -283,15 +286,17 @@ class TestFromSubsDocs(unittest.TestCase):
             check_from_subs_docs(*KNOWN_GOOD_DOCS[:4], no_line, *KNOWN_GOOD_DOCS[5:]),
         )
 
-    def test_changelog_entry_outside_unreleased_fails(self):
-        released_only = (
-            "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- Something else.\n\n"
-            "## [0.5.0] - 2026-12-12\n\n"
+    def test_changelog_entry_outside_the_release_fails(self):
+        unreleased_only = (
+            "# Changelog\n\n## [Unreleased]\n\n"
+            "- Docs: the --from-subs section in docs/translation.md.\n\n"
+            "## [0.5.0] - 2026-12-15\n\n### Added\n\n- Something else.\n\n"
+            "## [0.4.0] - 2026-12-08\n\n"
             "- Docs: the --from-subs section in docs/translation.md.\n"
         )
         self.assertEqual(
-            check_from_subs_docs(*KNOWN_GOOD_DOCS[:5], released_only),
-            ["CHANGELOG.md does not record the --from-subs documentation under Unreleased"],
+            check_from_subs_docs(*KNOWN_GOOD_DOCS[:5], unreleased_only),
+            [f"CHANGELOG.md does not record the --from-subs documentation under {RELEASE}"],
         )
 
 

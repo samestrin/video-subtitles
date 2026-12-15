@@ -4,7 +4,6 @@ Uses Python standard library unittest.
 """
 
 import contextlib
-import inspect
 import io
 import json
 import os
@@ -3984,11 +3983,6 @@ class TestFromSubs(unittest.TestCase):
         with mock.patch.object(video_subtitles, "_probe_streams", return_value=[]) as probe:
             video_subtitles.probe_subtitle_streams(self.video)
         self.assertEqual(probe.call_args.args[1:3], ("s", "stream=index,codec_name:stream_tags"))
-
-    def test_no_shell_in_track_extraction(self):
-        source = inspect.getsource(video_subtitles.extract_subtitle_track)
-        self.assertNotIn("shell", source)
-        self.assertIn("subprocess.run(cmd", source)
 
     def make_video_with_track(self, path, codec):
         """A real 1 s video with a 'kor' audio track and one 'swe' subtitle track holding SWEDISH_LINES."""

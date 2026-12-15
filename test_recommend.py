@@ -426,6 +426,7 @@ class TestRecommendUsageErrors(RecommendCase):
             "--min-gap": ["--min-gap", "10"],
             "--min-music-gap": ["--min-music-gap", "5"],
             "--no-engine-fallback": ["--no-engine-fallback"],
+            "--min": ["--min"],
         }
         for flag, extra in cases.items():
             for output in ("human", "axi"):
