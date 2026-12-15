@@ -49,7 +49,6 @@ export const SERVICE_ERRORS = new Set([
   'missing_audio',
   'internal_error',
   'stt_failed',
-  'translation_failed',
   'demo_unavailable',
   'stt_timeout',
   'too_many_jobs',

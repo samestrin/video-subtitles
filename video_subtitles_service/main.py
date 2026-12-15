@@ -37,6 +37,7 @@ from video_subtitles_service.limits import (
     BODY_SIZE_CAP,
     BodySizeLimitMiddleware,
     LimitError,
+    ServiceError,
     audio_too_long,
     audio_unreadable,
     probe_duration,
@@ -49,7 +50,6 @@ from video_subtitles import (
     InferenceError,
     PipelineResult,
     SubtitleCue,
-    TranslationError,
     build_cues,
     extract_audio_track,
     render_srt,
@@ -61,7 +61,6 @@ GENERIC_ERROR = ERROR_MESSAGES["internal_error"]
 STT_TIMEOUT = 120.0  # seconds for the speech-to-text call
 STT_FAILED_MESSAGE = ERROR_MESSAGES["stt_failed"]
 STT_TIMEOUT_MESSAGE = ERROR_MESSAGES["stt_timeout"]
-TRANSLATION_FAILED_MESSAGE = ERROR_MESSAGES["translation_failed"]
 TOO_MANY_JOBS_MESSAGE = ERROR_MESSAGES["too_many_jobs"]
 RETRY_AFTER_SECONDS = 1  # seconds a 429 from the concurrency cap asks the client to wait
 
@@ -150,7 +149,10 @@ class CatchAllMiddleware:
             # Type name and route only: never str(exc), never exc_info.
             log.error("unexpected %s in %s %s", type(exc).__name__, scope.get("method"), scope.get("path"))
             if not started:
-                await generic_error_response()(scope, receive, send)
+                try:
+                    await generic_error_response()(scope, receive, send)
+                except Exception:
+                    pass
 
 
 app = FastAPI(title="video-subtitles")
@@ -158,8 +160,8 @@ app.add_middleware(BodySizeLimitMiddleware, max_body=BODY_SIZE_CAP)
 app.add_middleware(CatchAllMiddleware)
 
 
-@app.exception_handler(LimitError)
-async def limit_error_handler(request: Request, exc: LimitError) -> JSONResponse:
+@app.exception_handler(ServiceError)
+async def limit_error_handler(request: Request, exc: ServiceError) -> JSONResponse:
     return exc.response()
 
 
@@ -191,13 +193,11 @@ def _ms(seconds: float) -> int:
 def pipeline_error(exc: RuntimeError, creds: Credentials) -> LimitError:
     """A fixed code and wording for a failed model call; the upstream text is dropped.
 
-    TranslationError and InferenceError are RuntimeErrors too, so they are matched first.
+    InferenceError is a RuntimeError too, so it is matched first.
     """
     used_up = demo_code_error(exc, creds)
     if used_up is not None:
         return used_up
-    if isinstance(exc, TranslationError):
-        return LimitError(502, "translation_failed", TRANSLATION_FAILED_MESSAGE)
     if isinstance(exc, InferenceError):
         return LimitError(502, "stt_failed", STT_FAILED_MESSAGE)
     if isinstance(exc.__cause__, httpx.TimeoutException):

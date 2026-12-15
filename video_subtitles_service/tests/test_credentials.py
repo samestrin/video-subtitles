@@ -515,3 +515,27 @@ def test_catch_all_after_the_response_started(caplog):
     assert [m["type"] for m in sent] == ["http.response.start"]
     assert "unexpected RuntimeError in GET /x" in caplog.text
     assert KEY not in caplog.text
+
+
+def test_catch_all_send_failure_cannot_leak_key_text(caplog, capfd):
+    """A broken send cannot carry either exception's secret into a server traceback."""
+    import asyncio
+
+    caplog.set_level(logging.DEBUG)
+
+    async def broken_app(scope, receive, send):
+        raise RuntimeError(f"upstream rejected {KEY}")
+
+    async def broken_send(message):
+        raise RuntimeError(f"send failed for {KEY}")
+
+    async def receive():  # pragma: no cover - never read
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    asyncio.run(main.CatchAllMiddleware(broken_app)(
+        {"type": "http", "method": "GET", "path": "/x"}, receive, broken_send,
+    ))
+    out = capfd.readouterr()
+    assert "unexpected RuntimeError in GET /x" in caplog.text
+    assert KEY not in caplog.text
+    assert KEY not in out.out and KEY not in out.err
