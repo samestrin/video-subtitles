@@ -14,7 +14,7 @@ from unittest import mock
 import video_subtitles
 from video_subtitles import SubtitleCue
 
-from test_axi import run_cli
+from test_axi import parse_error_toon, run_cli
 
 
 class ReviewCase(unittest.TestCase):
@@ -25,7 +25,7 @@ class ReviewCase(unittest.TestCase):
         self.video = self.root / "clip.mp4"
         self.video.write_bytes(b"video")
 
-    def generate(self, extra=None, video=None, **patches):
+    def generate(self, extra=None, video=None, axi=True, **patches):
         values = {
             "ensure_ffmpeg": None,
             "embedded_tracks_in_language": [],
@@ -44,7 +44,9 @@ class ReviewCase(unittest.TestCase):
                 mocks["transcribe_video_file"] = stack.enter_context(
                     mock.patch.object(video_subtitles, "transcribe_video_file", return_value=result)
                 )
-            code, out, err = run_cli([str(video or self.video), "--axi", *(extra or [])], terminal=True)
+            code, out, err = run_cli(
+                [str(video or self.video), *(["--axi"] if axi else []), *(extra or [])], terminal=True
+            )
         return code, out, err, mocks
 
 
@@ -66,9 +68,9 @@ class TestGenerationRegressions(ReviewCase):
 
     def test_finished_video_refuses_before_engine_and_llm_setup(self):
         (self.root / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nDone\n", encoding="utf-8")
-        code, out, err, mocks = self.generate(load_whisper_model=AssertionError("model loaded"))
+        code, out, err, mocks = self.generate(["--json"], load_whisper_model=AssertionError("model loaded"))
         self.assertEqual(code, 3)
-        self.assertEqual(json.loads(out)["error"]["code"], "subtitles_exist") if out.startswith("{") else None
+        self.assertEqual(json.loads(out)["error"]["code"], "subtitles_exist")
         mocks["load_whisper_model"].assert_not_called()
         mocks["transcribe_video_file"].assert_not_called()
 
@@ -128,6 +130,34 @@ class TestGenerationRegressions(ReviewCase):
         self.assertEqual(code, 1)
         self.assertNotIn("secret huggingface response", out + err)
         self.assertIn("model_load_failed", out)
+
+    def test_model_load_error_names_its_cause_in_human_mode(self):
+        with mock.patch.dict(os.environ, {video_subtitles.OUTPUT_ENV: "human"}), \
+                self.assertLogs("video_subtitles", level="ERROR") as logs:
+            code, out, err, _ = self.generate(axi=False, load_whisper_model=ValueError("Invalid model size 'tiny.x'"))
+        self.assertEqual(code, 1)
+        errors = [r for r in logs.records if r.levelno >= logging.ERROR]
+        self.assertEqual(
+            [r.getMessage() for r in errors], ["Failed to load the Whisper model: Invalid model size 'tiny.x'"]
+        )
+        self.assertFalse(errors[0].exc_info)
+
+    def test_verbose_logs_the_model_load_cause_with_traceback_in_every_mode(self):
+        for output, axi in (("human", False), ("axi", True)):
+            with self.subTest(output=output), \
+                    mock.patch.dict(os.environ, {video_subtitles.OUTPUT_ENV: output}), \
+                    self.assertLogs("video_subtitles", level="ERROR") as logs:
+                code, out, err, _ = self.generate(
+                    ["--verbose"], axi=axi, load_whisper_model=OSError("No space left on device")
+                )
+            self.assertEqual(code, 1)
+            causes = [r for r in logs.records if "No space left on device" in r.getMessage()]
+            self.assertEqual(len(causes), 1, [r.getMessage() for r in logs.records])
+            self.assertIsInstance(causes[0].exc_info[1], OSError)
+            if axi:
+                error = parse_error_toon(out)
+                self.assertEqual(error["code"], "model_load_failed")
+                self.assertEqual(error["message"], "Failed to load the Whisper model.")
 
     def test_processing_error_does_not_leak_os_path_details(self):
         code, out, err, _ = self.generate(transcribe_video_file=PermissionError(13, "denied", "/private/file.tmp"))

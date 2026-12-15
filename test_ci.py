@@ -96,6 +96,57 @@ def run_commands(workflow):
     ]
 
 
+SHELL_KEYWORDS = {"if", "!", "then", "else", "elif", "while", "until", "do"}
+GITHUB_EXPRESSION = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+
+
+def step_commands(step):
+    """The commands a run step executes, as argv lists.
+
+    A GitHub `${{ x }}` expression stays one word (`${{x}}`), leading shell
+    keywords (`if`, `!`, `then`) and inline comments are dropped and `var=$(cmd ...)` yields
+    `cmd ...`, so a test can match the command itself, never comment text.
+    """
+    run = GITHUB_EXPRESSION.sub(lambda m: "${{" + m.group(1).replace(" ", "") + "}}", step.get("run") or "")
+    commands = []
+    for argv in shell_commands(run):
+        # an inline comment: drop it and every word after it
+        argv = next((argv[:i] for i, word in enumerate(argv) if word.startswith("#")), argv)
+        while argv and argv[0] in SHELL_KEYWORDS:
+            argv = argv[1:]
+        if argv and re.match(r"^\w+=\$\(", argv[0]):
+            argv = [argv[0].split("$(", 1)[1], *argv[1:]]
+        if argv:
+            commands.append(argv)
+    return commands
+
+
+def job_commands(job):
+    """Every command a job's run steps execute, as step_commands parses them."""
+    return [argv for step in job.get("steps", []) for argv in step_commands(step)]
+
+
+class TestStepCommands(unittest.TestCase):
+    """step_commands reads what a run step executes, not text that looks like it."""
+
+    def test_reads_commands_behind_keywords_substitutions_and_expressions(self):
+        step = {"run": (
+            "c=$(docker run --detach img)\n"
+            "if ! curl --fail \"http://x:${port}/healthz\"; then\n  exit 1\nfi\n"
+            "docker manifest inspect ghcr.io/o/r:${{ steps.version.outputs.version }}\n"
+        )}
+        self.assertEqual(step_commands(step), [
+            ["docker", "run", "--detach", "img)"],
+            ["curl", "--fail", "http://x:${port}/healthz"],
+            ["exit", "1"],
+            ["fi"],
+            ["docker", "manifest", "inspect", "ghcr.io/o/r:${{steps.version.outputs.version}}"],
+        ])
+
+    def test_comments_are_not_commands(self):
+        self.assertEqual(step_commands({"run": "# uv run pytest\necho ok # uv run pytest\n"}), [["echo", "ok"]])
+
+
 class TestPyprojectCiConfig(unittest.TestCase):
     """pyproject.toml carries the coverage floor and the ruff section."""
 
@@ -314,12 +365,19 @@ class TestImageJob(unittest.TestCase):
     """The image job builds the real Dockerfile and probes its health route."""
 
     def assert_builds_and_checks_health(self, job):
-        runs = "\n".join(step.get("run", "") for step in job["steps"])
-        self.assertIn("docker build", runs)
-        self.assertIn("docker run", runs)
-        self.assertRegex(runs, r"curl[^\n]*(?:--fail|-f)[^\n]*/healthz")
-        self.assertIn("--retry-all-errors", runs)
-        self.assertRegex(runs, r'curl[^\n]*(?:--fail|-f)[^\n]*:\$\{port\}/"')
+        commands = job_commands(job)
+        self.assertTrue(any(argv[:2] == ["docker", "build"] for argv in commands), "no `docker build`")
+        self.assertTrue(any(argv[:2] == ["docker", "run"] for argv in commands), "no `docker run`")
+        probes = [argv for argv in commands if argv[0] == "curl" and ("--fail" in argv or "-f" in argv)]
+        health = [argv for argv in probes if any(word.endswith("/healthz") for word in argv)]
+        self.assertTrue(
+            any("--retry-all-errors" in argv for argv in health),
+            "no `curl --fail --retry-all-errors .../healthz`",
+        )
+        self.assertTrue(
+            any(any(word.endswith(":${port}/") for word in argv) for argv in probes),
+            "no `curl --fail` of the web page `/`",
+        )
 
     def test_dockerfile_sets_the_web_root_explicitly(self):
         env = dockerfile_env(DOCKERFILE.read_text(encoding="utf-8"))
@@ -351,6 +409,16 @@ class TestImageJob(unittest.TestCase):
 
     def test_check_rejects_a_missing_health_probe(self):
         job = {"steps": [{"run": "docker build -t video-subtitles:test .\ndocker run -d video-subtitles:test"}]}
+        with self.assertRaises(AssertionError):
+            self.assert_builds_and_checks_health(job)
+
+    def test_check_rejects_probes_that_are_only_comments(self):
+        job = {"steps": [{"run": (
+            "docker build -t video-subtitles:test .\n"
+            "docker run -d video-subtitles:test\n"
+            "# curl --fail --retry-all-errors http://127.0.0.1:${port}/healthz\n"
+            "# curl --fail http://127.0.0.1:${port}/\n"
+        )}]}
         with self.assertRaises(AssertionError):
             self.assert_builds_and_checks_health(job)
 
@@ -413,10 +481,14 @@ class TestReleaseWorkflow(unittest.TestCase):
 
     def test_verify_job_checks_the_tag_and_runs_the_tests_before_anything_is_built(self):
         jobs = self.workflow["jobs"]
-        runs = "\n".join(step.get("run", "") for step in jobs["verify"]["steps"])
-        self.assertIn("GITHUB_REF_NAME#v", runs)
-        self.assertIn("pyproject.toml", runs)
-        self.assertIn("uv run pytest", runs)
+        commands = job_commands(jobs["verify"])
+        self.assertIn(["tag=${GITHUB_REF_NAME#v}"], commands)
+        self.assertTrue(
+            any(argv[0] == "grep" and "pyproject.toml" in argv for argv in commands),
+            "the verify job must read the version from pyproject.toml",
+        )
+        self.assertIn(["[", "$tag", "!=", "$project", "]"], commands)
+        self.assertTrue(any(argv[:3] == ["uv", "run", "pytest"] for argv in commands), "no `uv run pytest`")
         self.assertEqual(jobs["build"]["needs"], "verify")
         self.assertEqual(jobs["publish-image"]["needs"], "verify")
 
@@ -450,11 +522,17 @@ class TestReleaseWorkflow(unittest.TestCase):
 
     def test_public_manifest_probe_does_not_use_registry_credentials(self):
         steps = self.workflow["jobs"]["publish-image"]["steps"]
-        probes = [step for step in steps if "docker manifest inspect" in step.get("run", "")]
+        probes = [
+            (step, argv)
+            for step in steps
+            for argv in step_commands(step)
+            if argv[:3] == ["docker", "manifest", "inspect"]
+        ]
         self.assertEqual(len(probes), 1)
-        probe = probes[0]
-        self.assertIn("ghcr.io/samestrin/video-subtitles:${{ steps.version.outputs.version }}", probe["run"])
-        self.assertIn("anonymous-docker-config", probe.get("env", {}).get("DOCKER_CONFIG", ""))
+        probe, argv = probes[0]
+        self.assertEqual(argv[3], "ghcr.io/samestrin/video-subtitles:${{steps.version.outputs.version}}")
+        self.assertEqual(probe.get("env", {}).get("DOCKER_CONFIG"), "${{ runner.temp }}/anonymous-docker-config")
+        self.assertFalse(any(argv[:2] == ["docker", "login"] for argv in step_commands(probe)))
 
 
 class TestPublishImageJob(unittest.TestCase):

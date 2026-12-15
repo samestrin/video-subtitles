@@ -5349,7 +5349,7 @@ RECOMMEND_REFUSED = {
     "translate_to", "embed", "overwrite", "repair_only", "check", "from_subs",
     "against", "fill_gaps", "fill_gaps_url", "fill_gaps_model", "api_key", "no_engine_fallback",
     "output_format", "output_dir", "sub_lang_tag", "skip_lang_check", "lang_check_threshold",
-    "skip_hole_repair", "min_hole", "min_gap", "min_music_gap",
+    "skip_hole_repair", "min_hole", "min_gap", "min_music_gap", "min",
 }
 RECOMMEND_ENGINE_OPTIONS_MESSAGE = "--recommend compares the engines in the engines file; drop --model/--api-url"
 NO_SPEECH_MESSAGE = "no speech found in {video}; nothing to compare"
@@ -7104,7 +7104,12 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                     device=None if args.device == "auto" else args.device,
                     compute_type=args.compute_type,
                 )
-            except Exception:
+            except Exception as e:
+                # AXI keeps the sanitized message; the terminal and --verbose also name the cause
+                if args.verbose or not args.axi:
+                    logger.error(f"Failed to load the Whisper model: {e}", exc_info=args.verbose)
+                if not args.axi:
+                    return 1
                 return runtime_error(
                     "model_load_failed", "Failed to load the Whisper model.",
                     "Check --model, --device and --compute-type.",
@@ -7517,20 +7522,6 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 continue
 
             sub_paths, embed_path = planned_outputs(video_path)
-            # Sidecar guard (review follow-up): a final subtitle file that already exists refuses the
-            # video unless --overwrite. In two-pass mode only the target files are final; an
-            # existing source file is still reused to resume a failed translation. With --embed
-            # an existing sidecar is reused as before, and --repair-only works on existing files.
-            if not args.overwrite and not args.embed and not args.repair_only:
-                existing = [path for path in sub_paths.values() if path in pre_existing]
-                if existing:
-                    for path in existing:
-                        message = existing_subtitles_message(guard_lang, path)
-                        refusal_messages.append(message)
-                        if not args.axi:
-                            print(message)
-                    refused.append((video_path, [str(path) for path in existing]))
-                    continue
             # Without --overwrite, only missing outputs are written so existing files (and hand edits) are kept
             missing_formats = [
                 fmt for fmt, path in sub_paths.items() if args.overwrite or path not in pre_existing
@@ -7539,13 +7530,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 embed_path is None or args.overwrite or embed_path not in pre_existing
             )
 
-            if not missing_formats and not needs_embed:
-                logger.info(
-                    f"Skipping '{video_path.name}': outputs already exist (use --overwrite to reprocess)."
-                )
-                skipped_count += 1
-                continue
-
+            # The pre-loop filter already refused or skipped every video with nothing to write
             if missing_formats and target_lang:
                 sub_language = target_lang
                 sub_cues, sub_duration = translate_video(video_path, missing_formats)
