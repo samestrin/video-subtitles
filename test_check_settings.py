@@ -2,9 +2,10 @@
 test_check_settings.py - Settings to try (epic 07 T4): the fixed, code-owned table from finding
 type to suggested settings, and the retry commands built from the flags supplied with --check.
 
-Every finding type the engine emits must have at least one suggestion; every command without a
-template must parse with build_parser(); every template must be quoted and labelled. No model
-decides any of this and nothing touches the network.
+Every suggestion must change a setting from the run's supplied or effective defaults, or be absent
+where no setting can fix the finding. Every command without a template must parse with
+build_parser(); every template must be quoted and labelled. No model decides any of this and
+nothing touches the network.
 """
 
 from pathlib import Path
@@ -53,6 +54,8 @@ ALL_CHECKS = {
     "untranslated", "wrong_language", "length_ratio", "filler", "over_line_limits",
 }
 
+NO_SUGGESTION_CHECKS = {"overlap", "empty_cue", "past_media_end"}
+
 MEDIA = Path("clip.mp4")
 
 
@@ -73,12 +76,40 @@ def placeholders(command):
     return re.findall(r"<[^<>]+>", command)
 
 
+def effective_settings(args):
+    settings = vars(args).copy()
+    settings["model"] = args.model or ("large-v3" if args.api_url else "medium")
+    settings["fill_gaps_url"] = args.fill_gaps_url or args.api_url
+    return settings
+
+
 class TestTable(unittest.TestCase):
-    def test_every_finding_type_has_at_least_one_suggestion(self):
-        for check in sorted(emitted_check_types()):
-            with self.subTest(check=check):
-                self.assertTrue(suggestions_for(check), f"no suggestion for {check}")
-                self.assertTrue(suggestions_for(check, language="es", target="en"))
+    def test_every_suggestion_changes_a_setting_or_is_absent(self):
+        arg_sets = [
+            command_args(),
+            command_args(
+                "--language", "es", "--translate-to", "en", "--model", "large-v3",
+                "--min-hole", "0.1", "--fill-gaps", "--fill-gaps-url", "http://whisper:8000",
+                "--fill-gaps-model", "large-v3", "--max-line-len", "36", "--max-lines", "1",
+                "--llm-model", TEMPLATE_LLM_MODEL, "--llm-url", TEMPLATE_LLM_URL,
+            ),
+            command_args("--api-url", "http://gpu:8000"),
+        ]
+        for args, _ in arg_sets:
+            current = effective_settings(args)
+            for check in SETTINGS_BY_CHECK:
+                with self.subTest(check=check, current=current):
+                    suggestions = suggestions_for(
+                        check, language="es", target="en", min_hole=args.min_hole,
+                        fill_gaps_url=current["fill_gaps_url"], in_force=current,
+                    )
+                    if check in NO_SUGGESTION_CHECKS:
+                        self.assertEqual(suggestions, [])
+                    for settings in suggestions:
+                        self.assertTrue(
+                            any(current.get(dest) != value for dest, value in settings.items()),
+                            f"no-op suggestion for {check}: {settings}",
+                        )
 
     def test_table_covers_exactly_the_checks_the_engine_emits(self):
         self.assertEqual(emitted_check_types(), ALL_CHECKS)
@@ -119,6 +150,21 @@ class TestLoops(unittest.TestCase):
         self.assertEqual(suggestions[1].get("model"), "large-v3")
         self.assertNotIn("api_url", suggestions[1])
 
+    def test_spanish_model_suggestion_is_absent_when_large_v3_is_already_in_force(self):
+        for current in ({"model": "large-v3"}, {"model": None, "api_url": "http://gpu:8000"}):
+            with self.subTest(current=current):
+                self.assertEqual(
+                    suggestions_for("repeated_cues", language="es", in_force=current),
+                    [{"beam_size": 1, "temperature": 0.2}],
+                )
+
+    def test_spanish_model_suggestion_differs_from_a_supplied_remote_model(self):
+        suggestions = suggestions_for(
+            "repeated_cues", language="es",
+            in_force={"model": "medium", "api_url": "http://gpu:8000"},
+        )
+        self.assertEqual(suggestions[1], {"model": "large-v3"})
+
     def test_unknown_language_takes_whisper_and_a_labelled_language_template(self):
         suggestions = suggestions_for("repeated_cues")
         self.assertEqual(suggestions[0], {"beam_size": 1, "temperature": 0.2})
@@ -157,9 +203,9 @@ class TestHoles(unittest.TestCase):
         suggestions = suggestions_for("speech_hole")
         self.assertLess(suggestions[2]["min_hole"], HOLE_MIN_SECONDS)
 
-    def test_min_hole_never_goes_to_zero(self):
+    def test_min_hole_at_the_floor_omits_the_no_op_retry(self):
         suggestions = suggestions_for("speech_hole", min_hole=0.1)
-        self.assertGreater(suggestions[2]["min_hole"], 0)
+        self.assertFalse(any("min_hole" in settings for settings in suggestions))
 
 
 class TestLanguageAndTranslation(unittest.TestCase):
@@ -195,12 +241,35 @@ class TestLanguageAndTranslation(unittest.TestCase):
         self.assertTrue(record["template"])
         self.assertIn("'<target-language>'", record["command"])
 
-    def test_timing_problems_suggest_line_limits(self):
-        for check in ("overlap", "long_cue", "reading_speed", "empty_cue", "past_media_end", "over_line_limits"):
+    def test_timing_problems_without_a_setting_fix_have_no_suggestion(self):
+        for check in ("overlap", "empty_cue", "past_media_end"):
             with self.subTest(check=check):
-                suggestions = suggestions_for(check)
-                self.assertIn("max_line_len", suggestions[0])
-                self.assertIn("max_lines", suggestions[1])
+                self.assertEqual(suggestions_for(check), [])
+
+    def test_long_cues_and_reading_speed_suggest_smaller_line_limits(self):
+        for check in ("long_cue", "reading_speed"):
+            with self.subTest(check=check):
+                self.assertEqual(
+                    suggestions_for(check),
+                    [{"max_line_len": 36}, {"max_lines": 1}],
+                )
+                self.assertEqual(
+                    suggestions_for(check, in_force={"max_line_len": 30, "max_lines": 3}),
+                    [{"max_line_len": 24}, {"max_lines": 2}],
+                )
+                self.assertEqual(
+                    suggestions_for(check, in_force={"max_line_len": 1, "max_lines": 1}), []
+                )
+
+    def test_over_line_limits_suggests_larger_line_limits_than_those_in_force(self):
+        self.assertEqual(
+            suggestions_for("over_line_limits"),
+            [{"max_line_len": 48}, {"max_lines": 3}],
+        )
+        self.assertEqual(
+            suggestions_for("over_line_limits", in_force={"max_line_len": 50, "max_lines": 4}),
+            [{"max_line_len": 56}, {"max_lines": 5}],
+        )
 
 
 def _cue(index):
@@ -406,7 +475,7 @@ class TestReportSuggestions(unittest.TestCase):
             reports.append(check_translation_pair(source, parse_subtitle_file(path), "es", "en"))
         return reports
 
-    def test_every_fixture_finding_gets_a_command(self):
+    def test_every_fixture_finding_gets_a_command_or_has_no_setting_fix(self):
         args, supplied = command_args("--language", "es", "--translate-to", "en")
         seen = set()
         with no_network():
@@ -416,7 +485,10 @@ class TestReportSuggestions(unittest.TestCase):
                 for finding in report.findings:
                     seen.add(finding["check"])
                     commands = suggestions[finding["id"]]
-                    self.assertTrue(commands, finding)
+                    if finding["check"] in NO_SUGGESTION_CHECKS:
+                        self.assertEqual(commands, [])
+                    else:
+                        self.assertTrue(commands, finding)
                     for record in commands:
                         self.assertEqual(set(record), {"command", "template"})
                         self.assertIn("--overwrite", record["command"])
