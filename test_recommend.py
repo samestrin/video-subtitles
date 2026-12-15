@@ -1039,7 +1039,7 @@ class TestRecommendReferenceLookup(RecommendCase):
             report, logs = self.run_json()
         extract.assert_called_once_with(self.video, 3)
         self.assertIs(report["reference"], True)
-        self.assertIn("embedded track #1 is not a text track (hdmv_pgs_subtitle)", logs)
+        self.assertIn("embedded track #1 is not a usable text track (hdmv_pgs_subtitle)", logs)
 
     def test_an_image_track_alone_gives_no_reference(self):
         self.probe_subtitle_streams.return_value = [
