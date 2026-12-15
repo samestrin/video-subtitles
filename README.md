@@ -15,6 +15,8 @@ Subtitles for your videos, made on your own hardware. It picks the best speech-t
 
 *German audio, English subtitles made by `video-subtitles` (Whisper large-v3, then `--translate-to en`). Frames from "[Ada & Zangemann](https://commons.wikimedia.org/wiki/File:Ada-zangemann-ein-maerchen-ueber-software-skateboards-und-himbeereis.webm)" by the FSFE, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); these subtitled frames are shared under the same license.*
 
+How it works: [Translated subtitles for your Plex library, made on your own hardware](https://dev.to/samestrin/translated-subtitles-for-your-plex-library-made-on-your-own-hardware-3pbl) (DEV).
+
 ## Why
 
 You can't always find subtitles for the videos you'd like to watch.
