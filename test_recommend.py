@@ -1074,6 +1074,25 @@ class TestRecommendReferenceLookup(RecommendCase):
         self.assertIs(report["reference"], False)
         self.assertIn("ffprobe could not run", logs)
 
+    def test_an_untagged_track_is_skipped_without_a_crash(self):
+        # ffprobe leaves out "tags" for an untagged track
+        self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip"}]
+        with mock.patch.object(video_subtitles, "extract_subtitle_track") as extract:
+            report, _ = self.run_json()
+        extract.assert_not_called()
+        self.assertIs(report["reference"], False)
+
+    def test_a_track_with_no_usable_stream_index_is_skipped(self):
+        for stream in ({"codec_name": "subrip", "tags": {"language": "fr"}},
+                       {"index": "2", "codec_name": "subrip", "tags": {"language": "fr"}}):
+            with self.subTest(stream=stream):
+                self.probe_subtitle_streams.return_value = [stream]
+                with mock.patch.object(video_subtitles, "extract_subtitle_track") as extract:
+                    report, logs = self.run_json()
+                extract.assert_not_called()
+                self.assertIs(report["reference"], False)
+                self.assertIn("embedded track #1 is not a usable text track (subrip)", logs)
+
     def test_an_embedded_track_in_another_language_is_not_used(self):
         self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "en"}}]
         with mock.patch.object(video_subtitles, "extract_subtitle_track") as extract:
