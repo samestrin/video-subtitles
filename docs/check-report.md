@@ -83,7 +83,13 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 
 ## AXI TOON report
 
-`--check --axi` prints this same version-1 object as TOON (specification 4.4), with no fields removed, renamed or truncated. `--check --axi --json` prints the JSON form above. AXI mode is also selected automatically when stdout is not a terminal, so a piped `--check` defaults to TOON unless `--json` is present or `VIDEO_SUBTITLES_OUTPUT=human` keeps the human report. The report and its exit code do not change with the encoding. See [AXI output mode](axi.md).
+`--check --axi` prints the version-1 object as TOON (specification 4.4), sized for an agent's context. It is a projection of the JSON report, not the same object:
+
+- `files[].findings` lists at most 50 findings per file. When a file has more, the file also gets `shown` (for example `"50 of 120"`) and `hint` (`"Pass --full to list all 120 findings."`). `--full` lists every finding and adds neither field.
+- `files[].suggestions` is keyed by check type (for example `hole`), once per check among the findings shown, instead of by finding id. The commands are the same ones the JSON report gives each finding of that check.
+- Every other field, `summary` included, is the same as in the JSON report, so the counts cover every finding, shown or not.
+
+`--check --json` (with or without `--axi`) prints the JSON form above, unchanged: every finding and suggestions keyed by finding id; `--full` cannot be combined with `--json`. AXI mode is also selected automatically when stdout is not a terminal, so a piped `--check` defaults to TOON unless `--json` is present or `VIDEO_SUBTITLES_OUTPUT=human` keeps the human report. The exit code does not change with the encoding. See [AXI output mode](axi.md).
 
 ## Exit codes
 

@@ -5343,8 +5343,14 @@ def run_check(
 # ----------------------------------------------------------------------
 
 # Options --recommend cannot be combined with (dests); --model, --api-url and --task translate are
-# refused apart, below
-RECOMMEND_REFUSED = {"translate_to", "embed", "overwrite", "repair_only", "check", "from_subs"}
+# refused apart, below. Every generation, translation and --check option run_recommend never reads is
+# here, so it is a usage error rather than silently ignored.
+RECOMMEND_REFUSED = {
+    "translate_to", "embed", "overwrite", "repair_only", "check", "from_subs",
+    "against", "fill_gaps", "fill_gaps_url", "fill_gaps_model", "api_key", "no_engine_fallback",
+    "output_format", "output_dir", "sub_lang_tag", "skip_lang_check", "lang_check_threshold",
+    "skip_hole_repair", "min_hole", "min_gap", "min_music_gap",
+}
 RECOMMEND_ENGINE_OPTIONS_MESSAGE = "--recommend compares the engines in the engines file; drop --model/--api-url"
 NO_SPEECH_MESSAGE = "no speech found in {video}; nothing to compare"
 SAMPLE_CLIPS_RANGE = (1, 10)

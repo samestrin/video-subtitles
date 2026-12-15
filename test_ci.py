@@ -10,6 +10,7 @@ not as raw text (review follow-up).
 
 import copy
 import re
+import shlex
 import unittest
 from pathlib import Path
 
@@ -26,6 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent
 PYPROJECT = REPO_ROOT / "pyproject.toml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
+DOCKERFILE = REPO_ROOT / "Dockerfile"
 
 RUFF_SELECT = ["E4", "E7", "E9", "F"]  # lint rule selection finalized 2026-11-24
 
@@ -294,6 +296,20 @@ class TestWebJob(unittest.TestCase):
         self.assertTrue(any("playwright test" in r or "npm run test:e2e" in r for r in self.runs))
 
 
+def dockerfile_env(text):
+    """The variables the Dockerfile's ENV instructions set, the last one winning (both ENV forms)."""
+    env = {}
+    for line in re.sub(r"\\\n", " ", text).splitlines():
+        words = shlex.split(line, comments=True)
+        if not words or words[0].upper() != "ENV" or len(words) < 2:
+            continue
+        if "=" in words[1]:
+            env.update(word.split("=", 1) for word in words[1:])
+        else:
+            env[words[1]] = " ".join(words[2:])
+    return env
+
+
 class TestImageJob(unittest.TestCase):
     """The image job builds the real Dockerfile and probes its health route."""
 
@@ -306,8 +322,26 @@ class TestImageJob(unittest.TestCase):
         self.assertRegex(runs, r'curl[^\n]*(?:--fail|-f)[^\n]*:\$\{port\}/"')
 
     def test_dockerfile_sets_the_web_root_explicitly(self):
-        dockerfile = (Path(__file__).resolve().parent / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("VIDEO_SUBTITLES_WEB_ROOT=/app/web", dockerfile)
+        env = dockerfile_env(DOCKERFILE.read_text(encoding="utf-8"))
+        self.assertEqual(env.get("VIDEO_SUBTITLES_WEB_ROOT"), "/app/web")
+
+    def test_the_env_parser_reads_instructions_not_text(self):
+        for layout in (
+            "FROM python\nENV VIDEO_SUBTITLES_WEB_ROOT=/app/web\n",
+            "FROM python\nENV PATH=\"/app/.venv/bin:$PATH\" VIDEO_SUBTITLES_WEB_ROOT=/app/web\n",
+            "FROM python\nENV A=1 \\\n    VIDEO_SUBTITLES_WEB_ROOT=\"/app/web\"\n",
+            "FROM python\nenv VIDEO_SUBTITLES_WEB_ROOT /app/web\n",
+        ):
+            with self.subTest(layout=layout):
+                self.assertEqual(dockerfile_env(layout).get("VIDEO_SUBTITLES_WEB_ROOT"), "/app/web")
+        for layout in (
+            "FROM python\n# ENV VIDEO_SUBTITLES_WEB_ROOT=/app/web\n",
+            "FROM python\nRUN echo VIDEO_SUBTITLES_WEB_ROOT=/app/web\n",
+            "FROM python\nARG VIDEO_SUBTITLES_WEB_ROOT=/app/web\n",
+            "FROM python\nENV VIDEO_SUBTITLES_WEB_ROOT=/app/web\nENV VIDEO_SUBTITLES_WEB_ROOT=/srv\n",
+        ):
+            with self.subTest(layout=layout):
+                self.assertNotEqual(dockerfile_env(layout).get("VIDEO_SUBTITLES_WEB_ROOT"), "/app/web")
 
     def test_image_job_builds_and_checks_healthz(self):
         job = load_workflow()["jobs"].get("image")

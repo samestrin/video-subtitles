@@ -13,6 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `--recommend` prints its report: a table (rank, engine, model, checks, agreement WER, reference WER, time per clip, LLM reason), the clips used, the spoken language and its source, whether a reference was used, and last the `engines.yaml` line to copy (`<lang>: [...]` with the passing engines in rank order, `default: [...]` for an unknown language). `--json` prints the same data as one JSON object; off a terminal it is TOON. It writes no file, and exits 1 with `no engine passed the checks on <video>` when every engine fails.
 - Docs: `--from-subs` is documented — a README usage-table row and a "Translate existing subtitles" note, a `--from-subs` section in `docs/translation.md` with the candidate order, both warnings, the failure message and the image-track line, the `files[].engine` row in `docs/axi.md`, the `--from-subs` row in the `docs/usage.md` option table, and a line in `docs/existing-subtitles.md`. `test_docs_from_subs.py` keeps the documented messages equal to the code's templates.
 
+### Fixed
+
+- `--recommend` no longer ignores options it does not use: `--against`, `--fill-gaps`, `--fill-gaps-url`, `--fill-gaps-model`, `--api-key`, `--no-engine-fallback`, `--output-format`, `--output-dir`, `--sub-lang-tag`, `--skip-lang-check`, `--lang-check-threshold`, `--skip-hole-repair`, `--min-hole`, `--min-gap` and `--min-music-gap` are now usage errors (exit 2) before any audio is read or any model runs.
+- Docs: `docs/check-report.md` describes the `--check` TOON report as it is (at most 50 findings per file with `shown` and `hint`, suggestions keyed by check type) and keeps the unchanged-schema promise for `--json`; `docs/hole-repair.md` and `docs/translation.md` say a reused source subtitle file is translated as it is, without hole repair.
+
 ## [0.5.0] - 2026-12-12
 
 ### Added

@@ -1,5 +1,6 @@
 """Regression tests for the second review round of the AXI output (checks, version, hints, validation)."""
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -95,10 +96,42 @@ class TestProgramName(unittest.TestCase):
     def test_program_name_is_explicit_when_given(self):
         self.assertEqual(video_subtitles.build_parser("mytool").prog, "mytool")
 
-    def test_the_source_has_no_hard_coded_script_name_in_hints(self):
-        text = (ROOT / "video_subtitles.py").read_text(encoding="utf-8")
-        self.assertNotIn("see 'video_subtitles.py --help'", text)
-        self.assertNotIn("faster-whisper-server", text)
+
+
+class TestHintsNameTheRunningProgram(AXICase):
+    """The emitted hints name the program as it was started, never a hard-coded script or server."""
+
+    def run_program(self, launcher, argv):
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": str(self.temp_dir), "HF_HUB_OFFLINE": "1"}
+        proc = subprocess.run([sys.executable, *launcher, *argv], cwd=ROOT, env=env, capture_output=True, text=True)
+        return proc.returncode, proc.stdout, proc.stderr
+
+    def missing_path_hint(self, launcher):
+        code, out, err = self.run_program(launcher, [str(self.temp_dir / "missing.srt"), "--check", "--json"])
+        self.assertEqual(code, 2, err)
+        return json.loads(out)["error"]["hint"]
+
+    def test_a_source_file_run_names_python_and_the_script(self):
+        hint = self.missing_path_hint(["video_subtitles.py"])
+        self.assertTrue(hint.endswith("for example: python video_subtitles.py movie.srt --check"), hint)
+
+    def test_a_console_script_run_names_the_console_script(self):
+        launcher = ["-c", "import sys, video_subtitles; sys.argv[0] = '/usr/local/bin/video-subtitles'; "
+                          "sys.exit(video_subtitles.main())"]
+        hint = self.missing_path_hint(launcher)
+        self.assertTrue(hint.endswith("for example: video-subtitles movie.srt --check"), hint)
+        self.assertNotIn("video_subtitles.py", hint)
+
+    def test_an_unreachable_server_names_the_endpoint_not_a_server_product(self):
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+                mock.patch.object(video_subtitles, "check_remote_api_health", return_value=False):
+            code, out, err = run_cli([str(self.video), "--api-url", "http://gpu:8000", "--json"])
+        self.assertNotEqual(code, 0)
+        error = json.loads(out)["error"]
+        self.assertEqual(error["code"], "speech_to_text_unavailable")
+        self.assertIn("OpenAI /v1/audio/transcriptions endpoint", error["message"])
+        self.assertNotIn("faster-whisper-server", out + err)
+        self.assertEqual(error["hint"], "Check --api-url and that the speech-to-text server is running.")
 
 
 class TestUsageHints(AXICase):
