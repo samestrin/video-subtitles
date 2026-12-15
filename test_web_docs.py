@@ -26,6 +26,7 @@ REAL_KEY_REQUIRED = {
     "the key variable": "VISITOR_KEY",
     "the service variable": "SERVICE_URL",
     "the run command": "npx playwright test real-key",
+    "the no-echo key read": "read -rs VISITOR_KEY && export VISITOR_KEY",
     "the unset instruction": "unset VISITOR_KEY SERVICE_URL",
 }
 
@@ -129,7 +130,8 @@ it runs the bundled `sonnet-18-en` sample against a running service.
 
 ```bash
 cd web
-VISITOR_KEY=<your key> SERVICE_URL=https://demo.example.com npx playwright test real-key --project chromium
+read -rs VISITOR_KEY && export VISITOR_KEY
+SERVICE_URL=https://demo.example.com npx playwright test real-key --project chromium
 unset VISITOR_KEY SERVICE_URL
 ```
 
