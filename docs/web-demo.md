@@ -26,4 +26,10 @@ npm run test:unit   # Vitest logic tests
 npm run test:e2e    # Playwright on Chromium and Firefox
 ```
 
-The browser tests serve `web/` locally and answer `/v1/` requests from recorded responses in `web/tests/fixtures/subtitles/`; they never call a real service. `web/tests/e2e/a11y.spec.js` checks for serious or critical axe violations in idle, running, and result states and checks keyboard access to the visible controls. The two public-domain clips in `web/samples/` are documented with their licences and source URLs in `web/samples/LICENSES.md`.
+The browser tests serve `web/` locally and answer `/v1/` requests from recorded responses in `web/tests/fixtures/subtitles/`; they never call a real service. The one exception is opt-in: `web/tests/e2e/real-key.spec.js` runs the `sonnet-18-en` sample with your own key against a running service and checks that the captions switch in sync and that the key never appears in a request URL, the page, local storage or the service's answers. It runs only when `VISITOR_KEY` and `SERVICE_URL` are set and `CI` is not; `VISITOR_PRESET` picks the provider (default `openai`):
+
+```bash
+VISITOR_KEY=<your key> SERVICE_URL=http://127.0.0.1:8000 npx playwright test real-key --project chromium
+```
+
+The same file runs those checks with a planted key against the mock service in every normal run. `web/tests/e2e/a11y.spec.js` checks for serious or critical axe violations in idle, running, and result states and checks keyboard access to the visible controls. The two public-domain clips in `web/samples/` are documented with their licences and source URLs in `web/samples/LICENSES.md`.
