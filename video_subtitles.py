@@ -2119,7 +2119,11 @@ def request_remote_inference(
             f"Remote Whisper API request failed [{resp.status_code}]: "
             f"{_redact_api_key(resp.text, api_key)}"
         )
-    return resp.json()
+    try:
+        return resp.json()
+    except ValueError:
+        # The body is not echoed: it may be anything the server sent
+        raise RuntimeError("invalid STT reply") from None
 
 
 @dataclasses.dataclass
@@ -3027,7 +3031,8 @@ def build_cues(
         stages["engine_fallback"] = fallback_stage
 
     # A run of identical cues means the model latched onto a phrase (common in
-    # translate mode over silence) and repeated it; flag it for re-transcription
+    # translate mode over silence) and repeated it; flag it for re-transcription.
+    # Both warnings name cue indices only: cue text never goes to the logs.
     clock = time.perf_counter()
     repeated = detect_repeated_cue_runs(all_cues)
     if repeated:
@@ -3036,7 +3041,7 @@ def build_cues(
             f"Possible transcription loop in '{source_name}': "
             f"{len(repeated)} run(s) of identical cue text, worst is cues "
             f"{worst[0] + 1}-{worst[1] + 1} ({worst[1] - worst[0] + 1}x) "
-            f"repeating '{worst[2][:60]}' — re-transcribe with sampling "
+            f"— re-transcribe with sampling "
             f"decoding (e.g. --beam-size 1, --temperature 0.2)."
         )
     # The same loop with the phrase split across cues in different ways (review follow-up)
@@ -3047,7 +3052,7 @@ def build_cues(
             f"Possible transcription loop in '{source_name}': "
             f"{len(word_loops)} span(s) of one short phrase repeated across cues, worst is cues "
             f"{worst[0] + 1}-{worst[1] + 1} ({worst[1] - worst[0] + 1} cues) "
-            f"repeating '{worst[2][:60]}' — re-transcribe with sampling "
+            f"— re-transcribe with sampling "
             f"decoding (e.g. --beam-size 1, --temperature 0.2)."
         )
     flagged = _merge_cue_spans(repeated + word_loops)
