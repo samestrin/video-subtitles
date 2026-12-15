@@ -42,8 +42,8 @@ FFPROBE_TIMEOUT = 30.0
 AUDIO_FIELD = "audio"
 
 
-class LimitError(Exception):
-    """A client-side error with a fixed code and fixed wording."""
+class ServiceError(Exception):
+    """A service error with a fixed code and fixed wording."""
 
     def __init__(self, status: int, code: str, message: str):
         super().__init__(code)
@@ -53,6 +53,10 @@ class LimitError(Exception):
 
     def response(self) -> JSONResponse:
         return JSONResponse({"error": self.code, "message": self.message}, status_code=self.status)
+
+
+class LimitError(ServiceError):
+    """A client-side error with a fixed code and fixed wording."""
 
 
 def audio_too_large() -> LimitError:
