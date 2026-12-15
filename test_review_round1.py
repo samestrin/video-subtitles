@@ -140,7 +140,7 @@ class TestGenerationRegressions(ReviewCase):
         self.assertEqual(
             [r.getMessage() for r in errors], ["Failed to load the Whisper model: Invalid model size 'tiny.x'"]
         )
-        self.assertIsNone(errors[0].exc_info)
+        self.assertFalse(errors[0].exc_info)
 
     def test_verbose_logs_the_model_load_cause_with_traceback_in_every_mode(self):
         for output, axi in (("human", False), ("axi", True)):

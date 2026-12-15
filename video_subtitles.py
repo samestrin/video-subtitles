@@ -7104,7 +7104,12 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                     device=None if args.device == "auto" else args.device,
                     compute_type=args.compute_type,
                 )
-            except Exception:
+            except Exception as e:
+                # AXI keeps the sanitized message; the terminal and --verbose also name the cause
+                if args.verbose or not args.axi:
+                    logger.error(f"Failed to load the Whisper model: {e}", exc_info=args.verbose)
+                if not args.axi:
+                    return 1
                 return runtime_error(
                     "model_load_failed", "Failed to load the Whisper model.",
                     "Check --model, --device and --compute-type.",
