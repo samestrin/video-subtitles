@@ -4,6 +4,7 @@ Uses Python standard library unittest.
 """
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -3376,6 +3377,8 @@ class TestFromSubs(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.temp_dir, True)
         self.video = self.temp_dir / "ep.mkv"
         self.video.write_bytes(b"video")
+        # What the mocked probe_subtitle_streams returns (an exception is raised); None runs the real ffprobe
+        self.tracks = []
 
     def write(self, name, texts=None, content=None, folder=None):
         path = (folder or self.temp_dir) / name
@@ -3391,7 +3394,13 @@ class TestFromSubs(unittest.TestCase):
         if target is not None:
             argv += ["--translate-to", target]
         argv += ["--llm-url", "http://llm", "--llm-model", "m", *extra]
-        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), \
+        if self.tracks is None:
+            tracks = contextlib.nullcontext()
+        elif isinstance(self.tracks, Exception):
+            tracks = mock.patch.object(video_subtitles, "probe_subtitle_streams", side_effect=self.tracks)
+        else:
+            tracks = mock.patch.object(video_subtitles, "probe_subtitle_streams", return_value=self.tracks)
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"), tracks, \
                 mock.patch.object(video_subtitles, "probe_audio_streams", return_value=streams), \
                 mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[]), \
                 mock.patch.object(video_subtitles, "check_llm_api", return_value=True), \
@@ -3714,3 +3723,321 @@ class TestFromSubs(unittest.TestCase):
 
     def test_flag_is_in_help(self):
         self.assertIn("--from-subs", build_parser().format_help())
+
+    # Epic 09 T4: embedded text tracks are candidates after the sidecars of their language
+
+    def track(self, index, lang, codec="subrip", title=None):
+        tags = {"language": lang} if lang else {}
+        if title:
+            tags["title"] = title
+        return {"index": index, "codec_name": codec, "tags": tags}
+
+    def fake_ffmpeg(self, texts=SWEDISH_LINES, returncode=0, timeout=False, content=None):
+        """A stand-in for subprocess.run that writes texts (or content) as SRT to the output path (the last argument)."""
+        calls = []
+
+        def run(cmd, **kwargs):
+            calls.append((cmd, kwargs))
+            Path(cmd[-1]).write_text(source_srt(texts) if content is None else content, encoding="utf-8")
+            if timeout:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+            return subprocess.CompletedProcess(cmd, returncode, "", "Invalid data" if returncode else "")
+        return run, calls
+
+    def run_with_tracks(self, run, extra=(), **kwargs):
+        """run_main with ffmpeg replaced by run, and temp files kept in their own folder."""
+        self.temp_files = self.temp_dir / "tmp"
+        self.temp_files.mkdir(exist_ok=True)
+        with mock.patch.object(tempfile, "tempdir", str(self.temp_files)), \
+                mock.patch.object(video_subtitles.subprocess, "run", side_effect=run):
+            return self.run_main(["--skip-lang-check", *extra], **kwargs)
+
+    def test_text_track_is_used_with_the_translation_of_a_translation_warning(self):
+        self.tracks = [self.track(2, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertIn(
+            "WARNING:video_subtitles:no \"ko\" subtitles; translating from \"sv\" subtitles 'track #1' "
+            "(a translation of a translation can lose meaning)",
+            logs,
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_extraction_command_is_an_argument_list_on_the_resolved_path(self):
+        self.tracks = [self.track(3, "swe", "ass")]
+        run, calls = self.fake_ffmpeg()
+        relative = Path(os.path.relpath(self.video))
+        code, logs = self.run_with_tracks(run, input_path=relative)
+        self.assertEqual(code, 0, logs)
+        (cmd, kwargs), = calls
+        self.assertIsInstance(cmd, list)
+        self.assertEqual(cmd[0], "ffmpeg")
+        self.assertIn(str(self.video.resolve()), cmd)
+        self.assertIn(["-map", "0:3"], [cmd[i:i + 2] for i in range(len(cmd))])
+        self.assertTrue(cmd[-1].endswith(".srt"))
+        self.assertNotIn("shell", kwargs)
+        self.assertGreater(kwargs["timeout"], 0)
+
+    def test_sidecar_in_the_same_language_as_a_track_is_used_first(self):
+        self.tracks = [self.track(2, "swe")]
+        sv = self.write("ep.sv.srt", ["from sidecar"])
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), ["from sidecar"])
+        self.assertIn(f"'{sv}'", logs)
+        self.assertEqual(calls, [])
+
+    def test_auto_tries_track_languages_after_every_sidecar(self):
+        self.tracks = [self.track(2, "swe")]
+        self.write("ep.da.srt", ["Hej med dig", "Mange tak"])
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), ["Hej med dig", "Mange tak"])
+        self.assertEqual(calls, [])
+
+    def test_language_list_takes_a_track_before_a_later_sidecar(self):
+        self.tracks = [self.track(2, "swe")]
+        self.write("ep.da.srt", ["Hej med dig", "Mange tak"])
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run, from_subs="sv,da")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+
+    def test_spoken_language_track_is_used_with_no_warning(self):
+        # Matched by its title, as 06's guard does it; tracks in track order
+        self.tracks = [self.track(2, "swe"), self.track(3, None, title="Korean")]
+        run, calls = self.fake_ffmpeg(KOREAN_LINES)
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), KOREAN_LINES)
+        self.assertNotIn("a translation of a translation", logs)
+        self.assertIn(["-map", "0:3"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+
+    def test_image_track_is_skipped_with_the_exact_line(self):
+        self.tracks = [self.track(2, "kor", "hdmv_pgs_subtitle"), self.track(3, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertIn(
+            'INFO:video_subtitles:the "ko" subtitle track #1 is an image track (hdmv_pgs_subtitle); '
+            "it cannot be translated as text",
+            logs,
+        )
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertEqual(len(calls), 1)
+
+    def test_only_image_tracks_fail_with_no_usable_subtitles(self):
+        self.tracks = [self.track(2, "kor", "dvd_subtitle"), self.track(3, "swe", "dvb_subtitle")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run, from_subs="sv")
+        self.assertEqual(code, 1)
+        self.assertIn('the "ko" subtitle track #1 is an image track (dvd_subtitle)', logs)
+        self.assertIn('the "sv" subtitle track #2 is an image track (dvb_subtitle)', logs)
+        self.assertIn(f"no usable subtitles for {self.video}: looked for ko, sv in {self.temp_dir}", logs)
+        self.assertEqual(calls, [])
+        self.mocks.llm.assert_not_called()
+        self.mocks.transcribe.assert_not_called()
+
+    def test_auto_does_not_add_languages_that_have_only_image_tracks(self):
+        self.tracks = [self.track(2, "swe", "hdmv_pgs_subtitle")]
+        code, logs = self.run_with_tracks(self.fake_ffmpeg()[0])
+        self.assertEqual(code, 1)
+        self.assertIn(f"looked for ko in {self.temp_dir}", logs)
+
+    def test_untagged_tracks_are_not_used(self):
+        self.tracks = [self.track(2, None), self.track(3, "und")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 1)
+        self.assertIn("untagged subtitle track #1; not used as a source", logs)
+        self.assertIn("untagged subtitle track #2; not used as a source", logs)
+        self.assertEqual(calls, [])
+
+    def test_track_with_an_unknown_codec_is_not_extracted(self):
+        self.tracks = [self.track(2, "swe", "eia_608"), self.track(3, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertIn('the "sv" subtitle track #1 has codec eia_608, which is not a text subtitle codec', logs)
+        self.assertEqual(len(calls), 1)
+
+    def test_track_with_no_stream_index_is_not_extracted(self):
+        no_index = self.track(2, "swe")
+        del no_index["index"]
+        self.tracks = [no_index, self.track(3, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertIn('the "sv" subtitle track #1 has no stream index; not used as a source.', logs)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(["-map", "0:3"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+
+    def test_target_language_track_is_never_a_source(self):
+        self.tracks = [self.track(2, "eng")]
+        for from_subs in ("auto", "en"):
+            with self.subTest(from_subs=from_subs):
+                run, calls = self.fake_ffmpeg(["Hello", "Where are you going?"])
+                code, logs = self.run_with_tracks(run, from_subs=from_subs)
+                self.assertEqual(code, 1)
+                self.assertIn(f"no usable subtitles for {self.video}: looked for ko in {self.temp_dir}", logs)
+                self.assertEqual(calls, [])
+                self.mocks.llm.assert_not_called()
+                self.assertFalse((self.temp_dir / "ep.en.srt").exists())
+
+    def test_target_language_track_is_skipped_for_the_next_track(self):
+        self.tracks = [self.track(2, "eng"), self.track(3, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(["-map", "0:3"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+
+    def test_unreadable_extracted_track_warns_and_tries_the_next_candidate(self):
+        self.tracks = [self.track(2, "kor"), self.track(3, "swe")]
+        bad = self.fake_ffmpeg(content="1\n00:00:01,000 --> bad \nHej\n")[0]
+        ok = self.fake_ffmpeg()[0]
+        runs = iter([bad, ok])
+        code, logs = self.run_with_tracks(lambda cmd, **kwargs: next(runs)(cmd, **kwargs))
+        self.assertEqual(code, 0, logs)
+        self.assertIn("WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (", logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_os_error_reading_the_extracted_track_warns_and_tries_the_next_candidate(self):
+        self.tracks = [self.track(2, "kor"), self.track(3, "swe")]
+        real_read = video_subtitles.read_source_subtitles
+        reads = iter([OSError("disk gone"), None])
+
+        def read(path):
+            error = next(reads)
+            if error:
+                raise error
+            return real_read(path)
+        with mock.patch.object(video_subtitles, "read_source_subtitles", side_effect=read):
+            code, logs = self.run_with_tracks(self.fake_ffmpeg()[0])
+        self.assertEqual(code, 0, logs)
+        self.assertIn("Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (", logs)
+        self.assertIn("disk gone", logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_failed_extraction_warns_tries_the_next_candidate_and_removes_the_temp_file(self):
+        self.tracks = [self.track(2, "kor"), self.track(3, "swe")]
+        failed, ok = self.fake_ffmpeg(returncode=1)[0], self.fake_ffmpeg()[0]
+        runs = iter([failed, ok])
+        code, logs = self.run_with_tracks(lambda cmd, **kwargs: next(runs)(cmd, **kwargs))
+        self.assertEqual(code, 0, logs)
+        self.assertIn(
+            "WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (Invalid data); "
+            "trying the next candidate.",
+            logs,
+        )
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_extraction_timeout_warns_and_removes_the_temp_file(self):
+        self.tracks = [self.track(2, "swe")]
+        code, logs = self.run_with_tracks(self.fake_ffmpeg(timeout=True)[0])
+        self.assertEqual(code, 1)
+        self.assertIn("ffmpeg timed out after", logs)
+        self.assertIn('Could not extract the "sv" subtitle track #1', logs)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_missing_ffmpeg_warns_and_removes_the_temp_file(self):
+        self.tracks = [self.track(2, "swe")]
+        self.write("ep.da.srt", ["Hej med dig", "Mange tak"])
+
+        def missing(cmd, **kwargs):
+            raise FileNotFoundError("ffmpeg")
+        code, logs = self.run_with_tracks(missing, from_subs="sv,da")
+        self.assertEqual(code, 0, logs)
+        self.assertIn("ffmpeg could not run", logs)
+        self.assertEqual(self.translated_sources(), ["Hej med dig", "Mange tak"])
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_track_with_no_text_is_skipped(self):
+        self.tracks = [self.track(2, "swe")]
+        code, logs = self.run_with_tracks(self.fake_ffmpeg(texts=[])[0])
+        self.assertEqual(code, 1)
+        self.assertIn("subtitle track #1 has no subtitle text; not used as a source.", logs)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_failed_subtitle_probe_warns_and_tries_the_next_candidate(self):
+        self.tracks = RuntimeError("ffprobe timed out after 30 s")
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"])
+        self.assertEqual(code, 0, logs)
+        self.assertIn(
+            "WARNING:video_subtitles:Could not read the subtitle tracks of 'ep.mkv' (ffprobe timed out after 30 s); "
+            "using subtitle files only.",
+            logs,
+        )
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+
+    def test_probe_asks_ffprobe_for_the_codec(self):
+        with mock.patch.object(video_subtitles, "_probe_streams", return_value=[]) as probe:
+            video_subtitles.probe_subtitle_streams(self.video)
+        self.assertEqual(probe.call_args.args[1:3], ("s", "stream=index,codec_name:stream_tags"))
+
+    def test_no_shell_in_track_extraction(self):
+        source = inspect.getsource(video_subtitles.extract_subtitle_track)
+        self.assertNotIn("shell", source)
+        self.assertIn("subprocess.run(cmd", source)
+
+    def make_video_with_track(self, path, codec):
+        """A real 1 s video with a 'kor' audio track and one 'swe' subtitle track holding SWEDISH_LINES."""
+        srt = self.write("track.srt", SWEDISH_LINES, folder=self.temp_dir / "fixture")
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=1:size=160x120:rate=1",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-i", str(srt),
+             "-map", "0:v", "-map", "1:a", "-map", "2:0", "-c:v", "libx264", "-c:a", "aac", "-c:s", codec,
+             "-metadata:s:a:0", "language=kor", "-metadata:s:s:0", "language=swe", str(path)],
+            check=True,
+        )
+        shutil.rmtree(srt.parent)
+
+    def assert_real_track_translated(self, video):
+        self.tracks = None
+        self.temp_files = self.temp_dir / "tmp"
+        self.temp_files.mkdir()
+        streams = json.loads(subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index:stream_tags",
+             "-of", "json", str(video)], capture_output=True, text=True, check=True,
+        ).stdout)["streams"]
+        self.assertEqual(streams[0]["tags"]["language"], "kor")
+        with mock.patch.object(tempfile, "tempdir", str(self.temp_files)):
+            code, logs = self.run_main(["--skip-lang-check"], input_path=video)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertIn(
+            "no \"ko\" subtitles; translating from \"sv\" subtitles 'track #1' "
+            "(a translation of a translation can lose meaning)",
+            logs,
+        )
+        source = video_subtitles.read_source_subtitles(self.write("expected.srt", SWEDISH_LINES))
+        target = video_subtitles.parse_subtitle_file(video.with_name(f"{video.stem}.en.srt"))
+        self.assertEqual(len(target), len(source))
+        for got, want in zip(target, source):
+            # The MKV muxer may shift every cue by the audio priming delay (about 23 ms)
+            self.assertAlmostEqual(got.start, want.start, delta=0.05)
+            self.assertAlmostEqual(got.end, want.end, delta=0.05)
+        self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and ffprobe are required")
+    def test_real_mkv_with_a_swe_srt_track(self):
+        self.video.unlink()
+        self.make_video_with_track(self.video, "srt")
+        self.assert_real_track_translated(self.video)
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg and ffprobe are required")
+    def test_real_mp4_with_a_mov_text_track(self):
+        self.video.unlink()
+        video = self.temp_dir / "ep.mp4"
+        self.make_video_with_track(video, "mov_text")
+        self.assert_real_track_translated(video)
