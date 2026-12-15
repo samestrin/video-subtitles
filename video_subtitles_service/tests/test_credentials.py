@@ -170,6 +170,38 @@ def test_demo_code_without_gateway_fails_closed(client, fake_job, monkeypatch):
     assert fake_job == []
 
 
+@pytest.mark.parametrize("url", [
+    "not a URL",
+    "https:///missing-host",
+    "http://gateway.example/v1",
+    "http://8.8.8.8/v1",
+    "http://[::1",
+])
+def test_invalid_gateway_fails_closed_without_echoing_it(client, fake_job, monkeypatch, caplog, url):
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setenv("DEMO_GATEWAY_URL", url)
+    r = post(client, {"X-Demo-Code": CODE})
+    assert r.status_code == 503
+    assert r.json()["error"] == "demo_unavailable"
+    assert fake_job == []
+    warnings = [rec for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 1
+    assert warnings[0].getMessage() == credentials.INVALID_GATEWAY_URL_WARNING
+    assert url not in caplog.text
+
+
+@pytest.mark.parametrize("url", [
+    "https://gateway.example/v1",
+    "http://127.0.0.1:8000/v1",
+    "http://nas.lan/v1",
+])
+def test_valid_gateway_still_resolves(monkeypatch, caplog, url):
+    caplog.set_level(logging.WARNING)
+    monkeypatch.setenv("DEMO_GATEWAY_URL", url)
+    assert credentials._gateway_url() == url
+    assert caplog.records == []
+
+
 def test_credentials_repr_hides_the_key():
     creds = Credentials(
         kind="model_key", preset="openai", base_url="https://x.test/v1", api_key=KEY,
