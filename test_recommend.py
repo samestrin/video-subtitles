@@ -22,7 +22,6 @@ import weakref
 import video_subtitles
 from video_subtitles import (
     EXIT_USAGE,
-    RECOMMEND_REFUSED,
     NoSpeechError,
     SampleClip,
     SubtitleCue,
@@ -400,18 +399,45 @@ class TestRecommendUsageErrors(RecommendCase):
             "--repair-only": ["--repair-only"],
             "--check": ["--check"],
             "--task translate": ["--task", "translate"],
+            "--from-subs": ["--from-subs", "auto"],
         }
-        if any("--from-subs" in a.option_strings for a in video_subtitles.build_parser()._actions):
-            cases["--from-subs"] = ["--from-subs", "auto"]
         for flag, extra in cases.items():
             with self.subTest(flag=flag):
                 self.assert_usage_error(
                     ["--recommend", str(self.video), *extra], f"--recommend cannot be combined with {flag}"
                 )
 
-    def test_from_subs_is_on_the_refused_list(self):
-        # Epic 09 T3 adds --from-subs; the refusal is in place for it
-        self.assertIn("from_subs", RECOMMEND_REFUSED)
+    def test_each_option_recommend_does_not_use_exits_2_before_any_work(self):
+        # Generation, translation and --check options --recommend never reads are usage errors, not ignored
+        cases = {
+            "--against": ["--against", str(self.video)],
+            "--fill-gaps": ["--fill-gaps"],
+            "--fill-gaps-url": ["--fill-gaps-url", "http://gpu:8000"],
+            "--fill-gaps-model": ["--fill-gaps-model", "small"],
+            "--api-key": ["--api-key", "secret"],
+            "--output-format": ["--output-format", "vtt"],
+            "--output-dir": ["--output-dir", str(self.root)],
+            "--sub-lang-tag": ["--sub-lang-tag", "fr"],
+            "--skip-lang-check": ["--skip-lang-check"],
+            "--lang-check-threshold": ["--lang-check-threshold", "0.2"],
+            "--skip-hole-repair": ["--skip-hole-repair"],
+            "--min-hole": ["--min-hole", "2"],
+            "--min-gap": ["--min-gap", "10"],
+            "--min-music-gap": ["--min-music-gap", "5"],
+            "--no-engine-fallback": ["--no-engine-fallback"],
+        }
+        for flag, extra in cases.items():
+            for output in ("human", "axi"):
+                with self.subTest(flag=flag, output=output), \
+                        mock.patch.dict("os.environ", {video_subtitles.OUTPUT_ENV: output}):
+                    code, out, err = run_main(["--recommend", str(self.video), *extra])
+                    self.assertEqual(code, EXIT_USAGE, err)
+                    self.assertIn(f"--recommend cannot be combined with {flag}.", out + err)
+        self.extract_audio_track.assert_not_called()
+        self.spoken_language.assert_not_called()
+        self.load_whisper_model.assert_not_called()
+        self.check_remote_api_health.assert_not_called()
+        self.assertEqual(self.transcriptions, [])
 
     def test_several_refused_flags_are_listed_together(self):
         self.assert_usage_error(
