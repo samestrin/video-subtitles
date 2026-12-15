@@ -38,8 +38,6 @@ OVERLAP_REPORT = (
     "overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)\n"
     "  overlap (1):\n"
     "    [warn] overlap 00:00:01,000 --> 00:00:05,500: cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends\n"
-    "    try (template): python video_subtitles.py '<your-video-file>' --max-line-len 36 --overwrite\n"
-    "    try (template): python video_subtitles.py '<your-video-file>' --max-lines 1 --overwrite\n"
     + SKIPPED_BARE
     + "  language_drift: skipped: language unknown\n"
 )
@@ -92,8 +90,6 @@ VIDEO_OVERLAP_REPORT = (
     "clip.srt: 1 finding(s) (0 error, 1 warn, 0 info)\n"
     "  overlap (1):\n"
     "    [warn] overlap 00:00:01,000 --> 00:00:05,500: cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends\n"
-    "    try: python video_subtitles.py clip.mp4 --max-line-len 36 --overwrite\n"
-    "    try: python video_subtitles.py clip.mp4 --max-lines 1 --overwrite\n"
     "  speech_hole: skipped: no audio\n"
     "  music_hole: skipped: no audio\n"
     "  language_drift: skipped: language unknown\n"
@@ -135,7 +131,7 @@ class TestTextReportSnapshots(ReportCase):
         code, out, err = self.run_check(["good.srt", "--check"])
         self.assertEqual((code, out, err), (0, GOOD_REPORT, ""))
 
-    def test_warn_finding_with_suggestions(self):
+    def test_warn_finding_without_a_setting_fix_has_no_suggestions(self):
         self.copy(CHECK_FIXTURES / "overlap.srt")
         code, out, err = self.run_check(["overlap.srt", "--check"])
         self.assertEqual((code, out, err), (1, OVERLAP_REPORT, ""))
@@ -180,7 +176,7 @@ class TestTextReportSnapshots(ReportCase):
             "--llm-url '<another-llm-url>' --overwrite --translate-to en",
         ])
 
-    def test_video_run_suggests_runnable_commands(self):
+    def test_video_run_without_a_setting_fix_has_no_runnable_commands(self):
         self.copy(CHECK_FIXTURES / "overlap.srt", "clip.srt")
         (self.dir / "clip.mp4").write_bytes(b"dummy")
         audio = CheckAudio(skipped={"speech_hole": "skipped: no audio", "music_hole": "skipped: no audio"})
@@ -216,7 +212,7 @@ class TestJsonSchema(ReportCase):
                     self.assertIsInstance(record["command"], str)
                     self.assertIsInstance(record["template"], bool)
 
-    def test_schema_with_findings_and_suggestions(self):
+    def test_schema_with_findings_and_empty_suggestions(self):
         self.copy(CHECK_FIXTURES / "overlap.srt")
         code, out, _ = self.run_check(["overlap.srt", "--check", "--json"])
         self.assertEqual(code, 1)
@@ -225,10 +221,7 @@ class TestJsonSchema(ReportCase):
         (file_report,) = data["files"]
         self.assertNotIn("source", file_report)
         self.assertEqual(file_report["path"], "overlap.srt")
-        self.assertEqual(file_report["suggestions"]["overlap:2"], [
-            {"command": f"{PROG} '<your-video-file>' --max-line-len 36 --overwrite", "template": True},
-            {"command": f"{PROG} '<your-video-file>' --max-lines 1 --overwrite", "template": True},
-        ])
+        self.assertEqual(file_report["suggestions"]["overlap:2"], [])
 
     def test_schema_clean_file(self):
         self.copy(CHECK_FIXTURES / "good.srt")

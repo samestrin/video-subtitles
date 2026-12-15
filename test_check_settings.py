@@ -485,7 +485,7 @@ class TestReportSuggestions(unittest.TestCase):
                 for finding in report.findings:
                     seen.add(finding["check"])
                     commands = suggestions[finding["id"]]
-                    if finding["check"] in NO_SUGGESTION_CHECKS:
+                    if finding["check"] in NO_SUGGESTION_CHECKS | {"language_drift"}:
                         self.assertEqual(commands, [])
                     else:
                         self.assertTrue(commands, finding)
@@ -506,7 +506,7 @@ class TestReportSuggestions(unittest.TestCase):
             texts = [record["command"] for record in commands]
             self.assertEqual(len(texts), len(set(texts)))
 
-    def test_supplied_min_hole_and_language_are_used_without_explicit_arguments(self):
+    def test_supplied_min_hole_is_used_and_a_matching_language_retry_is_omitted(self):
         args, supplied = command_args("--min-hole", "3.0", "--language", "es")
         report = check_subtitle_cues(
             parse_subtitle_file(CHECK_FIXTURES / "speech_hole.srt"),
@@ -518,8 +518,7 @@ class TestReportSuggestions(unittest.TestCase):
             parse_subtitle_file(CHECK_FIXTURES / "language_drift.es.srt"), language="es"
         )
         commands = check_suggestions(drift, args, supplied, MEDIA)[drift.findings[0]["id"]]
-        self.assertIn("--language es", commands[0]["command"])
-        self.assertFalse(commands[0]["template"])
+        self.assertEqual(commands, [])
 
     def test_translated_flag_switches_drift_suggestions(self):
         args, supplied = command_args("--language", "es", "--translate-to", "en")
