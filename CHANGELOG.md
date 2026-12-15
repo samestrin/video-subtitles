@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- README section "Run the real-key test against the hosted demo": how to run `web/tests/e2e/real-key.spec.js` against a hosted demo with `VISITOR_KEY` and `SERVICE_URL`, passing the key inline so it is never written down and unsetting the variables afterwards. A new check in `test_web_docs.py` pins the section and the spec path against the file on disk.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
