@@ -8,12 +8,13 @@
 // - a planted key and a fixture video against the route-mocked service, in
 //   the normal CI run;
 // - a real OpenAI-compatible key and the bundled sonnet-18-en sample against
-//   a running service, by hand only. Set VISITOR_KEY and SERVICE_URL (the
-//   service serves web/ at /); VISITOR_PRESET picks the provider (default
-//   openai). It is skipped whenever CI is set, so a real key never runs in CI
-//   even if both variables leak into it.
+//   a running service, by hand only. The service serves web/ at /;
+//   VISITOR_PRESET picks the provider (default openai). It is skipped whenever
+//   CI is set, so a real key never runs in CI even if both variables leak into it.
 //
-//   VISITOR_KEY=... SERVICE_URL=http://127.0.0.1:8000 npx playwright test real-key --project chromium
+//   read -rs VISITOR_KEY && export VISITOR_KEY
+//   SERVICE_URL=http://127.0.0.1:8000 npx playwright test real-key --project chromium
+//   unset VISITOR_KEY SERVICE_URL
 import { expect, test } from '@playwright/test';
 import { mockService } from '../helpers/mock-service.js';
 import { keyLeaks, realKeySkipReason } from '../helpers/real-key.js';
