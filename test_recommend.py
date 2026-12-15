@@ -993,6 +993,14 @@ class TestRecommendReferenceLookup(RecommendCase):
         report, _ = self.run_json()
         self.assertIs(report["reference"], False)
 
+    def test_an_unknown_language_looks_for_no_sidecar(self):
+        write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
+        with mock.patch.object(video_subtitles, "find_source_sidecars", wraps=video_subtitles.find_source_sidecars) as find, \
+                mock.patch.object(video_subtitles, "read_source_subtitles") as read:
+            self.assertIsNone(video_subtitles.recommend_reference(self.video, None))
+        find.assert_not_called()
+        read.assert_not_called()
+
     def test_an_unreadable_sidecar_is_a_warning_and_the_run_goes_on(self):
         write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
         with mock.patch.object(video_subtitles, "read_source_subtitles", side_effect=OSError("denied")):
