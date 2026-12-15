@@ -5153,7 +5153,7 @@ def check_suggestions(
         min_hole = getattr(args, "min_hole", HOLE_MIN_SECONDS)
     in_force = vars(args).copy()
     if getattr(args, "language", None) is not None:
-        in_force["language"] = language
+        in_force["language"] = normalize_language_code(args.language)
     if getattr(args, "translate_to", None) is not None:
         in_force["translate_to"] = target
     in_force["fill_gaps_url"] = fill_gaps_url
