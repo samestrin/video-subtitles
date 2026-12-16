@@ -4,12 +4,6 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Fixed
-
-- Hosted-service hardening (epic 12): a non-JSON `200` reply from the speech-to-text server is now `stt_failed` instead of a generic `500`, and the repetition-loop warnings log run counts and cue indices only, never cue text; the catch-all middleware's fixed `500` send is wrapped so a raising send cannot carry key text into a traceback (the fixed-response behaviour lives in a `ServiceError` base class in `limits.py`, unchanged); the unreachable `translation_failed` `502` is dropped and `translation_error` stays a `200` value; a `translate_to` equal to the source language answers with the source cues and 0 chat calls; source cues that drift into another language answer `200` with `translation_error: translation_language_drift` and 0 chat calls; and an invalid `DEMO_GATEWAY_URL` is treated as unset, so demo codes fail closed with `demo_unavailable` and the warning never includes the value.
-
 ## [0.5.0] - 2026-12-15
 
 ### Added
@@ -70,6 +64,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Docs: `docs/check-report.md` describes the `--check` TOON report as it is (at most 50 findings per file with `shown` and `hint`, suggestions keyed by check type) and keeps the unchanged-schema promise for `--json`; `docs/hole-repair.md` and `docs/translation.md` say a reused source subtitle file is translated as it is, without hole repair; `docs/check.md` says which files `--check` reads for a video and where it looks for them.
 - The subtitle service answers a speech-to-text reply that is HTTP 200 but not JSON with `502 stt_failed` and does not echo the reply body, and the repetition-loop warnings log run counts and cue numbers only, never the cue text (#36).
 - The subtitle service no longer lists `502 translation_failed`, which it could never return: it is gone from the service errors, `docs/api.md` and the web page's `SERVICE_ERRORS`. Service errors with a fixed code and wording share a new `ServiceError` base (`LimitError` is one), and a failure while sending the fixed 500 answer is contained (#37).
+- The subtitle service answers a `translate_to` equal to the source language with the source cues and 0 chat calls, and source cues that drift into another language answer `200` with `translation_error: translation_language_drift` and 0 chat calls; `translation_error` stays a `200` value. An invalid `DEMO_GATEWAY_URL` is treated as unset, so demo codes fail closed with `demo_unavailable` and the warning never includes the value. The catch-all middleware's fixed `500` send is wrapped so a raising send cannot carry key text into a traceback (#41, #44).
 - `--check` reports a cue that holds only whitespace as `empty_cue` instead of `reading_speed`, and a video `PATH` that exists but cannot be read exits 2 with a usage error (#38).
 - Docs: the `--check` examples in `docs/check-report.md` and the suggestion table in `docs/check.md` match the suggestions `--check` now gives.
 
