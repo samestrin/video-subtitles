@@ -181,6 +181,7 @@ def _gateway_url() -> str:
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
+        _ = parsed.port
     except ValueError:
         parsed = None
         host = None
