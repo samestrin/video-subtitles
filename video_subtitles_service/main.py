@@ -228,7 +228,8 @@ def stage_list(job: Job, result: PipelineResult, translation: Optional[Translati
         "cues_built": ran(st["line_rules"]["cues_in"], 0.0),
         "lines_wrapped": ran(st["line_rules"]["cues_out"], st["line_rules"]["seconds"]),
         "repetition_check": ran(st["repetition_guard"]["runs"], st["repetition_guard"]["seconds"]),
-        "translated": (ran(translation.chat_calls, translation.seconds) if translation is not None
+        "translated": (ran(translation.chat_calls, translation.seconds)
+                       if translation is not None and not translation.skipped
                        else {"status": "skipped", "ms": 0}),
     }
     return [Stage(id=sid, **by_id[sid]) for sid in STAGE_IDS]
