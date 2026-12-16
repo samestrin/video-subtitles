@@ -173,6 +173,8 @@ def test_demo_code_without_gateway_fails_closed(client, fake_job, monkeypatch):
 @pytest.mark.parametrize("url", [
     "not a URL",
     "https:///missing-host",
+    "https://gateway.example:not-a-port/v1",
+    "https://gateway.example:99999/v1",
     "http://gateway.example/v1",
     "http://8.8.8.8/v1",
     "http://[::1",
