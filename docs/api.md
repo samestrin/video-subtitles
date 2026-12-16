@@ -34,11 +34,11 @@ The body is `multipart/form-data`; the text fields are optional.
 | --- | --- | --- |
 | `audio` | yes | The audio file. Any format ffprobe can read. At most 25 MB, read while it streams in, so an over-size body is refused before it is all read. Missing is `missing_audio`; unreadable is `audio_unreadable`. The file name is never used as a path; a name with a `..` part, a control character or over 255 bytes is `bad_request`. |
 | `language` | no | Speech-to-text language code, such as `es`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it to let the provider detect the language. |
-| `translate_to` | no | Target language code, such as `en`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it for the source language only. |
+| `translate_to` | no | Target language code, such as `en`. An unknown code is `unsupported_language`, checked before the audio is probed and before any model call. Omit it for the source language only. A target equal to the source language skips translation: the answer carries the source cues, no translated fields and no error, with 0 chat calls and a skipped `translated` stage. |
 
 ### Response fields
 
-`200` answers this object. The translated fields are null when `translate_to` is not set, and also when ordinary translation failed: translation is best effort, so such a failure still answers `200` with the source subtitles and `translation_error` set. A spent, expired or invalid demo code instead answers `401` `demo_code_used_up`.
+`200` answers this object. The translated fields are null when `translate_to` is not set or equals the source language, and also when translation failed or the language-drift gate stopped it: translation is best effort, so those cases still answer `200` with the source subtitles, and `translation_error` names why (it stays unset for the same-language case, where nothing went wrong). A spent, expired or invalid demo code instead answers `401` `demo_code_used_up`.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -49,7 +49,7 @@ The body is `multipart/form-data`; the text fields are optional.
 | `vtt` | string | The source cues as WebVTT. |
 | `translated_srt` | string or null | The translated cues as SRT. |
 | `translated_vtt` | string or null | The translated cues as WebVTT. |
-| `translation_error` | string or null | `translation_failed` (the chat calls failed) or `translation_timeout` (a chat call stalled; it is not retried). |
+| `translation_error` | string or null | `translation_failed` (the chat calls failed), `translation_timeout` (a chat call stalled; it is not retried), or `translation_language_drift` (an offline language check — no network call — found the source cues drift into another language past its limit; no chat call is made). |
 | `duration` | number | The audio duration in seconds, rounded to milliseconds. |
 | `stages` | array of `Stage` | What each pipeline step did, in the fixed order below. Numbers only, never transcript text. |
 
@@ -89,7 +89,7 @@ The `stages` array always has these seven ids, in this order.
 | `cues_built` | cues before the line rules | Cue building from the words. |
 | `lines_wrapped` | cues after the line rules | Line wrapping and the reading-time cap. |
 | `repetition_check` | repeated runs flagged | The transcription-loop guard: runs of identical cues, and spans where one short phrase repeats across cues. |
-| `translated` | chat calls | The two-pass translation; `skipped` when `translate_to` is not set. |
+| `translated` | chat calls | The two-pass translation; `skipped` when `translate_to` is not set, equals the source language, or the language-drift gate stopped it. |
 
 ### Error fields
 

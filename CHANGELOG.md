@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Hosted-service hardening (epic 12): a non-JSON `200` reply from the speech-to-text server is now `stt_failed` instead of a generic `500`, and the repetition-loop warnings log run counts and cue indices only, never cue text; the catch-all middleware's fixed `500` send is wrapped so a raising send cannot carry key text into a traceback (the fixed-response behaviour lives in a `ServiceError` base class in `limits.py`, unchanged); the unreachable `translation_failed` `502` is dropped and `translation_error` stays a `200` value; a `translate_to` equal to the source language answers with the source cues and 0 chat calls; source cues that drift into another language answer `200` with `translation_error: translation_language_drift` and 0 chat calls; and an invalid `DEMO_GATEWAY_URL` is treated as unset, so demo codes fail closed with `demo_unavailable` and the warning never includes the value.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
