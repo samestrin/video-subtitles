@@ -17,11 +17,31 @@ import video_subtitles_service.translate as translate
 from video_subtitles_service.tests.fake_chat import FakeChat, echo
 from video_subtitles_service.tests.fake_stt import FakeSTT
 from video_subtitles_service.tests.test_subtitles import KEY, STT_REPLY, parse_srt, post, use
+from video_subtitles import WHISPER_LANGUAGES, _detector_languages
 
 # The route fixtures of test_subtitles.py: stubbed ffprobe and ffmpeg, a temp job root, a silent WAV.
 job_root, client, audio = base.job_root, base.client, base.audio
 
 PLANTED = "UPSTREAM-BODY-PLANTED"
+DRIFTED_REPLY = {
+    "duration": 2.0,
+    "language": "french",
+    "text": "This transcript is clearly written in English.",
+    "segments": [{
+        "start": 0.0,
+        "end": 2.0,
+        "text": " This transcript is clearly written in English.",
+        "words": [
+            {"word": " This", "start": 0.0, "end": 0.2, "probability": 0.9},
+            {"word": " transcript", "start": 0.2, "end": 0.5, "probability": 0.9},
+            {"word": " is", "start": 0.5, "end": 0.7, "probability": 0.9},
+            {"word": " clearly", "start": 0.7, "end": 1.0, "probability": 0.9},
+            {"word": " written", "start": 1.0, "end": 1.3, "probability": 0.9},
+            {"word": " in", "start": 1.3, "end": 1.5, "probability": 0.9},
+            {"word": " English.", "start": 1.5, "end": 2.0, "probability": 0.9},
+        ],
+    }],
+}
 
 
 def stage(body, sid="translated"):
@@ -96,6 +116,45 @@ def test_translate_to_is_normalised(client, audio, monkeypatch):
         r = post(client, audio, translate_to=" EN ")
     assert r.status_code == 200, r.text
     assert r.json()["translation"]["language"] == "en"
+
+
+def test_same_language_returns_source_without_a_chat_call(client, audio, monkeypatch):
+    with FakeChat(STT_REPLY) as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio, translate_to="fr")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert_original_only(body, None)
+    assert fake.requests == []
+    assert stage(body)["status"] == "skipped"
+    assert "count" not in stage(body)
+
+
+def test_language_drift_returns_source_without_a_chat_call(client, audio, monkeypatch):
+    with FakeChat(DRIFTED_REPLY) as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio, translate_to="en")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [c["text"] for c in body["cues"]] == ["This transcript is clearly\nwritten in English."]
+    assert body["translation"] is None
+    assert body["translated_srt"] is None and body["translated_vtt"] is None
+    assert body["translation_error"] == "translation_language_drift"
+    assert fake.requests == []
+    assert stage(body)["status"] == "skipped"
+    assert "count" not in stage(body)
+
+
+def test_detector_unsupported_language_still_translates(client, audio, monkeypatch):
+    source = next(code for code in WHISPER_LANGUAGES if code not in _detector_languages())
+    reply = {**STT_REPLY, "language": WHISPER_LANGUAGES[source][0]}
+    with FakeChat(reply) as fake:
+        use(monkeypatch, fake)
+        r = post(client, audio, translate_to="en")
+    assert r.status_code == 200, r.text
+    assert r.json()["translation"]["language"] == "en"
+    assert len(fake.requests) == 1
+    assert stage(r.json())["status"] == "ran"
 
 
 def test_reply_with_wrong_ids_is_retried_and_the_job_succeeds(client, audio, monkeypatch):

@@ -8,10 +8,11 @@ cues keep the original cue times.
 
 Translation is best effort. A persistent TranslationError leaves the original
 subtitles standing: the route still answers 200, with `translation_error` set
-to a plain code and no translated fields. A spent, expired or invalid demo code
-instead raises the route's fixed demo-code error. A chat call that times out
-ends the translation at once (no retry, no split), so a stalled provider costs
-one timeout, not one per retry.
+to a plain code and no translated fields. Same-language requests skip chat, and
+language drift does the same with `translation_language_drift`. A spent, expired
+or invalid demo code instead raises the route's fixed demo-code error. A chat call
+that times out ends the translation at once (no retry, no split), so a stalled
+provider costs one timeout, not one per retry.
 
 translate_cues logs its warnings with the upstream reply in them, and repeated
 cue text; while it runs for the service, those records are dropped.
@@ -33,6 +34,8 @@ from video_subtitles import (
     SubtitleCue,
     TranslationError,
     TranslationTimeout,
+    detect_language_drift,
+    language_drift_error,
     logger as cli_logger,
     translate_cues,
 )
@@ -83,16 +86,24 @@ def source_language(value: Optional[str]) -> Optional[str]:
 
 @dataclass
 class TranslationResult:
-    cues: Optional[List[SubtitleCue]]  # None when translation failed
-    error: Optional[str]  # translation_failed or translation_timeout
+    cues: Optional[List[SubtitleCue]]  # None when translation failed or was skipped
+    error: Optional[str]  # translation_failed, translation_timeout or translation_language_drift
     chat_calls: int
     seconds: float
+    skipped: bool = False
 
 
 def translate(cues: List[SubtitleCue], source_lang: str, target_lang: str,
               creds: Credentials) -> TranslationResult:
-    stats: Dict[str, int] = {}
     clock = time.perf_counter()
+    if source_lang == target_lang:
+        return TranslationResult(None, None, 0, time.perf_counter() - clock, skipped=True)
+    drift = detect_language_drift(cues, source_lang)
+    if language_drift_error(drift):
+        return TranslationResult(
+            None, "translation_language_drift", 0, time.perf_counter() - clock, skipped=True,
+        )
+    stats: Dict[str, int] = {}
     translated: Optional[List[SubtitleCue]] = None
     error: Optional[str] = None
     _quiet.on = True
