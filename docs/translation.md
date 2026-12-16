@@ -69,6 +69,12 @@ For an embedded track, `track #2` names the source in place of the file name:
 no "ko" subtitles; translating from "sv" subtitles 'track #2' (a translation of a translation can lose meaning)
 ```
 
+When a `--from-subs` list leaves out the spoken language, its subtitles are not looked for, and the warning says so:
+
+```text
+the spoken language "ko" is not in the --from-subs list; translating from "sv" subtitles '/videos/ep.sv.srt' (a translation of a translation can lose meaning)
+```
+
 Subtitles in the spoken language are used with no warning: they are a transcript, not a translation.
 
 ### When nothing is found

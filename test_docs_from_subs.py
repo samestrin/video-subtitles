@@ -39,6 +39,9 @@ def required_messages() -> dict:
         "the translation-of-a-translation warning for a track": from_subs_warning(
             "ko", "sv", "track #2"
         ),
+        "the not-in-the-list warning": from_subs_warning(
+            "ko", "sv", "/videos/ep.sv.srt", listed=False
+        ),
         "the spoken-language-unknown warning": from_subs_warning(
             None, "sv", "/videos/ep.sv.srt"
         ),
@@ -133,6 +136,7 @@ def known_good_translation_page() -> str:
         "### The warnings\n\n"
         f"```text\n{messages['the translation-of-a-translation warning']}\n```\n\n"
         f"```text\n{messages['the translation-of-a-translation warning for a track']}\n```\n\n"
+        f"```text\n{messages['the not-in-the-list warning']}\n```\n\n"
         f"```text\n{messages['the spoken-language-unknown warning']}\n```\n\n"
         "### When nothing is found\n\n"
         f"```text\n{messages['the no-usable-subtitles failure message']}\n```\n\n"

@@ -3520,11 +3520,17 @@ class TestFromSubs(unittest.TestCase):
     def test_language_list_without_the_spoken_language_skips_its_subtitles(self):
         # Spoken "ko" (audio tag) is not in the list: only the listed languages, in list order
         self.write("ep.ko.srt", KOREAN_LINES)
-        self.write("ep.sv.srt", SWEDISH_LINES)
+        sv = self.write("ep.sv.srt", SWEDISH_LINES)
         code, logs = self.run_main(["--skip-lang-check"], from_subs="sv")
         self.assertEqual(code, 0, logs)
         self.assertEqual(self.translated_sources(), SWEDISH_LINES)
-        self.assertIn('translating from "sv" subtitles', logs)
+        # The Korean file exists and was left out on purpose: the warning must not say there is none
+        self.assertIn(
+            f"WARNING:video_subtitles:the spoken language \"ko\" is not in the --from-subs list; "
+            f"translating from \"sv\" subtitles '{sv}' (a translation of a translation can lose meaning)",
+            logs,
+        )
+        self.assertNotIn('no "ko" subtitles', logs)
 
     def test_language_list_with_the_spoken_language_takes_it_first(self):
         self.write("ep.ko.srt", KOREAN_LINES)

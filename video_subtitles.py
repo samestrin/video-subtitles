@@ -3374,10 +3374,18 @@ def find_source_sidecars(video_path: Path, folders: Sequence[Path]) -> Dict[str,
     return found
 
 
-def from_subs_warning(spoken: Optional[str], lang: str, source: Any) -> Optional[str]:
-    """The warning for a --from-subs source in lang; None when lang is the spoken language."""
+def from_subs_warning(spoken: Optional[str], lang: str, source: Any, listed: bool = True) -> Optional[str]:
+    """
+    The warning for a --from-subs source in lang; None when lang is the spoken language. listed is
+    False when a --from-subs list leaves the spoken language out, so its subtitles were not looked for.
+    """
     if spoken is None:
         return f"spoken language unknown; translating from \"{lang}\" subtitles '{source}', which may be a translation"
+    if spoken != lang and not listed:
+        return (
+            f"the spoken language \"{spoken}\" is not in the --from-subs list; translating from \"{lang}\" "
+            f"subtitles '{source}' (a translation of a translation can lose meaning)"
+        )
     if spoken != lang:
         return (
             f"no \"{spoken}\" subtitles; translating from \"{lang}\" subtitles '{source}' "
@@ -7457,7 +7465,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 if not any(cue.lines for cue in cues):
                     logger.info(f"'{path.name}' has no subtitle text; not used as a source.")
                     continue
-                warning = from_subs_warning(spoken, lang, path)
+                warning = from_subs_warning(spoken, lang, path, listed)
                 if warning:
                     logger.warning(warning)
                 logger.info(f"Translating from existing subtitles '{path}' (no transcription).")
@@ -7471,7 +7479,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 if not any(cue.lines for cue in track_cues_found):
                     logger.info(f'the "{lang}" subtitle track #{number} has no subtitle text; not used as a source.')
                     continue
-                warning = from_subs_warning(spoken, lang, f"track #{number}")
+                warning = from_subs_warning(spoken, lang, f"track #{number}", listed)
                 if warning:
                     logger.warning(warning)
                 logger.info(

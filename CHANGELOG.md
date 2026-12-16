@@ -69,7 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Docs: the `--check` examples in `docs/check-report.md` and the suggestion table in `docs/check.md` match the suggestions `--check` now gives.
 - Docs: the `--recommend` examples in the README and `docs/engines.md` read `video_subtitles.py --recommend VIDEO`; the old `VIDEO --recommend` form was a usage error. A test parses every documented `--recommend` example with the real parser.
 - `--recommend` on a video with no `--language` and no audio-track language tag now runs the 30-second local Whisper probe with the default engine's local model, as `docs/engines.md` says, and releases that model before the engines are compared.
-- `--from-subs` with a list of languages no longer tries the spoken language first when it is not in the list: it tries only the listed languages, in list order, as `docs/translation.md` says. `auto` is unchanged.
+- `--from-subs` with a list of languages no longer tries the spoken language first when it is not in the list: it tries only the listed languages, in list order, as `docs/translation.md` says, and its warning says the spoken language is not in the list instead of saying it has no subtitles. `auto` is unchanged.
 - `--from-subs` skips a sidecar file that cannot be read or parsed with a warning that names the file (never its text) and tries the next candidate, instead of failing the video.
 
 ### Changed
