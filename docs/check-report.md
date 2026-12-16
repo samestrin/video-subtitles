@@ -10,8 +10,6 @@ One block per subtitle file, in the order the files were found (a translation pa
 overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
   overlap (1):
     [warn] overlap 00:00:01,000 --> 00:00:05,500: cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends
-    try (template): python video_subtitles.py '<your-video-file>' --max-line-len 36 --overwrite
-    try (template): python video_subtitles.py '<your-video-file>' --max-lines 1 --overwrite
   past_media_end: skipped: no media duration
   speech_hole: skipped: no audio
   music_hole: skipped: no audio
@@ -20,7 +18,7 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 
 - The first line is the summary: the file name and the finding counts by severity. A pair report names its source: `filler.en.srt (translation of source.es.srt): ...`. A cue of the translation that the pair report flags as `untranslated` or `wrong_language` is not also reported as `language_drift` in the translation's own block.
 - Findings are grouped by check (`overlap (1):` is the check and its finding count). Each finding line carries its severity, check, time range and evidence.
-- Under each group, the settings to try, in the order to try them. `try:` is a runnable command built from the flags you supplied with `--check` plus the suggested settings, always with `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it. A key you gave with `--api-key` or `--llm-api-key` is never printed: the command carries `--api-key '<your-api-key>'` or `--llm-api-key '<your-llm-api-key>'` instead and is a template. A key read from `VIDEO_SUBTITLES_API_KEY` or `VIDEO_SUBTITLES_LLM_API_KEY` is not added to the commands; the suggested run reads it from the environment again. The same holds for `suggestions[].command` in `--json`. Language drift in a translated file gets the translation's settings (another `--llm-model` or `--llm-url`), never `--language` with the target language.
+- Under each group, the settings to try, in the order to try them. A finding with no setting to change (such as the overlap above) has no `try` line. `try:` is a runnable command built from the flags you supplied with `--check` plus the suggested settings, always with `--overwrite`. `try (template):` marks a command with a quoted, labelled placeholder (such as `'<your-video-file>'` or `'<your-parakeet-url>'`); fill the placeholder in before running it. A key you gave with `--api-key` or `--llm-api-key` is never printed: the command carries `--api-key '<your-api-key>'` or `--llm-api-key '<your-llm-api-key>'` instead and is a template. A key read from `VIDEO_SUBTITLES_API_KEY` or `VIDEO_SUBTITLES_LLM_API_KEY` is not added to the commands; the suggested run reads it from the environment again. The same holds for `suggestions[].command` in `--json`. Language drift in a translated file gets the translation's settings (another `--llm-model` or `--llm-url`), never `--language` with the target language.
 - Checks that could not run say `skipped: <why>` instead of failing.
 
 ## `--json` schema (version 1)
@@ -52,10 +50,7 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
         "language_drift": "skipped: language unknown"
       },
       "suggestions": {
-        "overlap:2": [
-          {"command": "python video_subtitles.py '<your-video-file>' --max-line-len 36 --overwrite", "template": true},
-          {"command": "python video_subtitles.py '<your-video-file>' --max-lines 1 --overwrite", "template": true}
-        ]
+        "overlap:2": []
       }
     }
   ]

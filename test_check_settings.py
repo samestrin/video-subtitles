@@ -76,40 +76,80 @@ def placeholders(command):
     return re.findall(r"<[^<>]+>", command)
 
 
-def effective_settings(args):
-    settings = vars(args).copy()
-    settings["model"] = args.model or ("large-v3" if args.api_url else "medium")
-    settings["fill_gaps_url"] = args.fill_gaps_url or args.api_url
-    return settings
-
-
 class TestTable(unittest.TestCase):
     def test_every_suggestion_changes_a_setting_or_is_absent(self):
-        arg_sets = [
-            command_args(),
-            command_args(
-                "--language", "es", "--translate-to", "en", "--model", "large-v3",
-                "--min-hole", "0.1", "--fill-gaps", "--fill-gaps-url", "http://whisper:8000",
-                "--fill-gaps-model", "large-v3", "--max-line-len", "36", "--max-lines", "1",
-                "--llm-model", TEMPLATE_LLM_MODEL, "--llm-url", TEMPLATE_LLM_URL,
-            ),
-            command_args("--api-url", "http://gpu:8000"),
+        # Literal expectations from the documented defaults (--max-line-len 42, --max-lines 2,
+        # --min-hole 1.5, model 'medium' locally and 'large-v3' with --api-url), with the
+        # settings in force taken from real parsed CLI args, never rebuilt by the test.
+        sampling = {"beam_size": 1, "temperature": 0.2}
+        llm = [
+            {"llm_model": TEMPLATE_LLM_MODEL, "translate_to": "en"},
+            {"llm_url": TEMPLATE_LLM_URL, "llm_model": TEMPLATE_LLM_MODEL, "translate_to": "en"},
         ]
-        for args, _ in arg_sets:
-            current = effective_settings(args)
+        llm_checks = ("untranslated", "wrong_language", "length_ratio", "filler",
+                      "missing_cue", "merged_cues", "split_cue", "extra_cue", "misaligned")
+        holes = [
+            {"fill_gaps": True},
+            {"fill_gaps": True, "fill_gaps_url": TEMPLATE_WHISPER_URL, "fill_gaps_model": "large-v3"},
+            {"min_hole": 0.75},
+            {"no_vad": True},
+        ]
+        defaults = {
+            "repeated_cues": [sampling, {"model": "large-v3"}],
+            "speech_hole": holes,
+            "music_hole": holes,
+            "language_drift": [{"language": "es"}],
+            **{check: llm for check in llm_checks},
+            "overlap": [],
+            "empty_cue": [],
+            "past_media_end": [],
+            "long_cue": [{"max_line_len": 36}, {"max_lines": 1}],
+            "reading_speed": [{"max_line_len": 36}, {"max_lines": 1}],
+            "over_line_limits": [{"max_line_len": 48}, {"max_lines": 3}],
+        }
+        remote_url = "http://gpu:8000"
+        remote_holes = [
+            {"fill_gaps": True},
+            {"fill_gaps": True, "fill_gaps_url": remote_url, "fill_gaps_model": "large-v3"},
+            {"min_hole": 0.75},
+            {"no_vad": True},
+        ]
+        tuned_lines = [{"max_line_len": 30}]
+        cases = {
+            "no in_force": (None, None, HOLE_MIN_SECONDS, defaults),
+            "parsed defaults": (command_args()[0], None, HOLE_MIN_SECONDS, defaults),
+            "parsed --api-url": (
+                command_args("--api-url", remote_url)[0], remote_url, HOLE_MIN_SECONDS,
+                {**defaults, "repeated_cues": [sampling],
+                 "speech_hole": remote_holes, "music_hole": remote_holes},
+            ),
+            "parsed tuned run": (
+                command_args(
+                    "--language", "es", "--translate-to", "en", "--model", "large-v3",
+                    "--min-hole", "0.1", "--fill-gaps", "--fill-gaps-url", "http://whisper:8000",
+                    "--fill-gaps-model", "large-v3", "--max-line-len", "36", "--max-lines", "1",
+                    "--llm-model", TEMPLATE_LLM_MODEL, "--llm-url", TEMPLATE_LLM_URL,
+                )[0],
+                "http://whisper:8000", 0.1,
+                {**defaults, "repeated_cues": [sampling],
+                 "speech_hole": [{"no_vad": True}], "music_hole": [{"no_vad": True}],
+                 "language_drift": [], **{check: [] for check in llm_checks},
+                 "long_cue": tuned_lines, "reading_speed": tuned_lines,
+                 "over_line_limits": [{"max_line_len": 42}, {"max_lines": 2}]},
+            ),
+        }
+        for name, (args, fill_gaps_url, min_hole, expected) in cases.items():
+            self.assertEqual(set(expected), set(SETTINGS_BY_CHECK))
+            in_force = None if args is None else vars(args)
             for check in SETTINGS_BY_CHECK:
-                with self.subTest(check=check, current=current):
-                    suggestions = suggestions_for(
-                        check, language="es", target="en", min_hole=args.min_hole,
-                        fill_gaps_url=current["fill_gaps_url"], in_force=current,
+                with self.subTest(case=name, check=check):
+                    self.assertEqual(
+                        suggestions_for(
+                            check, language="es", target="en", min_hole=min_hole,
+                            fill_gaps_url=fill_gaps_url, in_force=in_force,
+                        ),
+                        expected[check],
                     )
-                    if check in NO_SUGGESTION_CHECKS:
-                        self.assertEqual(suggestions, [])
-                    for settings in suggestions:
-                        self.assertTrue(
-                            any(current.get(dest) != value for dest, value in settings.items()),
-                            f"no-op suggestion for {check}: {settings}",
-                        )
 
     def test_table_covers_exactly_the_checks_the_engine_emits(self):
         self.assertEqual(emitted_check_types(), ALL_CHECKS)
