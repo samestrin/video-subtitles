@@ -67,6 +67,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The subtitle service answers a `translate_to` equal to the source language with the source cues and 0 chat calls, and source cues that drift into another language answer `200` with `translation_error: translation_language_drift` and 0 chat calls; `translation_error` stays a `200` value. An invalid `DEMO_GATEWAY_URL` is treated as unset, so demo codes fail closed with `demo_unavailable` and the warning never includes the value. The catch-all middleware's fixed `500` send is wrapped so a raising send cannot carry key text into a traceback (#41, #44).
 - `--check` reports a cue that holds only whitespace as `empty_cue` instead of `reading_speed`, and a video `PATH` that exists but cannot be read exits 2 with a usage error (#38).
 - Docs: the `--check` examples in `docs/check-report.md` and the suggestion table in `docs/check.md` match the suggestions `--check` now gives.
+- Docs: the `--recommend` examples in the README and `docs/engines.md` read `video_subtitles.py --recommend VIDEO`; the old `VIDEO --recommend` form was a usage error. A test parses every documented `--recommend` example with the real parser.
+- `--recommend` on a video with no `--language` and no audio-track language tag now runs the 30-second local Whisper probe with the default engine's local model, as `docs/engines.md` says, and releases that model before the engines are compared.
+- `--from-subs` with a list of languages no longer tries the spoken language first when it is not in the list: it tries only the listed languages, in list order, as `docs/translation.md` says. `auto` is unchanged.
+- `--from-subs` skips a sidecar file that cannot be read or parsed with a warning that names the file (never its text) and tries the next candidate, instead of failing the video.
 
 ### Changed
 

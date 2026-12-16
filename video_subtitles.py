@@ -6185,7 +6185,19 @@ def run_recommend(
         api_timeout=args.api_timeout,
     )
     video = args.recommend
-    language, source = spoken_language(video, language=args.language)
+    # The 30-second probe uses the default engine's local model, as a normal run does, and releases
+    # it after, so the engines below still load one at a time
+    default_name = config.default[0] if config.default else None
+    local_probe = default_name is not None and config.engines[default_name].type == "local"
+    try:
+        language, source = spoken_language(
+            video,
+            language=args.language,
+            model_loader=(lambda: runtime.load(default_name).model) if local_probe else None,
+        )
+    finally:
+        if default_name is not None:
+            runtime.release(default_name)
     logger.info(f"recommend: spoken language {language or 'unknown'} (from {source})")
     logger.info(f"recommend: engines {', '.join(names)} (from {config.source})")
     reference = recommend_reference(video, language)
@@ -7421,7 +7433,9 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         found = find_source_sidecars(video_path, folders)
         found.pop(target_lang, None)  # target-language subtitles are never a source
         tracks = source_tracks(video_path)
-        candidates = [spoken] if spoken and spoken != target_lang else []
+        # The spoken language comes first: always with auto, and with a list only when it is listed
+        listed = from_subs_languages is None or spoken in from_subs_languages
+        candidates = [spoken] if spoken and spoken != target_lang and listed else []
         if from_subs_languages is None:
             # auto: every other language found, by the name of its first file, then each other
             # language of a text track, in track order
@@ -7434,7 +7448,12 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             candidates += [lang for lang in from_subs_languages if lang not in candidates and lang != target_lang]
         for lang in candidates:
             for path in found.get(lang, []):
-                cues = read_source_subtitles(path)
+                try:
+                    cues = read_source_subtitles(path)
+                except (ValueError, OSError) as e:
+                    # An unreadable or unparseable sidecar never fails the video
+                    logger.warning(f"Could not read '{path.name}' ({type(e).__name__}); trying the next candidate.")
+                    continue
                 if not any(cue.lines for cue in cues):
                     logger.info(f"'{path.name}' has no subtitle text; not used as a source.")
                     continue

@@ -83,7 +83,7 @@ Then `it` runs on Parakeet, and a span that loops on Parakeet falls back to Whis
 `--recommend VIDEO` tries every engine on a few short clips of one video and ranks them for the video's spoken language, so you know which `languages` entry to write. It never edits the engines file and writes no other file.
 
 ```bash
-python video_subtitles.py /path/to/french_show.mp4 --recommend
+python video_subtitles.py --recommend /path/to/french_show.mp4
 ```
 
 ### What it runs

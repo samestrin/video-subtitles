@@ -3517,6 +3517,48 @@ class TestFromSubs(unittest.TestCase):
         self.assertEqual(self.translated_sources()[0], "Hej med dig")
         self.assertIn('translating from "da" subtitles', logs)
 
+    def test_language_list_without_the_spoken_language_skips_its_subtitles(self):
+        # Spoken "ko" (audio tag) is not in the list: only the listed languages, in list order
+        self.write("ep.ko.srt", KOREAN_LINES)
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"], from_subs="sv")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), SWEDISH_LINES)
+        self.assertIn('translating from "sv" subtitles', logs)
+
+    def test_language_list_with_the_spoken_language_takes_it_first(self):
+        self.write("ep.ko.srt", KOREAN_LINES)
+        self.write("ep.sv.srt", SWEDISH_LINES)
+        code, logs = self.run_main(["--skip-lang-check"], from_subs="sv,ko")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources(), KOREAN_LINES)
+        self.assertNotIn("a translation of a translation", logs)
+
+    def test_an_unparseable_sidecar_is_skipped_for_the_next_one(self):
+        bad = self.write("ep.sv.srt", content="1\nHemlig rad --> 00:00:01,000\nHemlig text\n")
+        self.write("ep.da.srt", ["Hej med dig", "Hvor skal du hen?", "Det er godt", "Mange tak"])
+        code, logs = self.run_main(["--skip-lang-check"], from_subs="sv,da")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources()[0], "Hej med dig")
+        self.assertIn(f"WARNING:video_subtitles:Could not read '{bad.name}' (ValueError); trying the next candidate.", logs)
+        self.assertNotIn("Hemlig", logs)
+
+    def test_an_unreadable_sidecar_is_skipped_for_the_next_one(self):
+        bad = self.write("ep.sv.srt", SWEDISH_LINES)
+        self.write("ep.da.srt", ["Hej med dig", "Hvor skal du hen?", "Det er godt", "Mange tak"])
+        real_read = video_subtitles.read_source_subtitles
+
+        def read(path):
+            if path == bad:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_read(path)
+
+        with mock.patch.object(video_subtitles, "read_source_subtitles", side_effect=read):
+            code, logs = self.run_main(["--skip-lang-check"], from_subs="sv,da")
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(self.translated_sources()[0], "Hej med dig")
+        self.assertIn(f"Could not read '{bad.name}' (PermissionError); trying the next candidate.", logs)
+
     def test_auto_takes_other_languages_in_name_order(self):
         self.write("ep.sv.srt", SWEDISH_LINES)
         self.write("ep.da.srt", ["Hej med dig", "Hvor skal du hen?", "Det er godt", "Mange tak"])
@@ -3674,7 +3716,7 @@ class TestFromSubs(unittest.TestCase):
         code, logs = self.run_main(["--skip-lang-check"], from_subs="da,sv", input_path=self.temp_dir)
         self.assertEqual(code, 1)
         self.assertIn(
-            f"no usable subtitles for {self.temp_dir / 'a' / 'one.mkv'}: looked for ko, da, sv in "
+            f"no usable subtitles for {self.temp_dir / 'a' / 'one.mkv'}: looked for da, sv in "
             f"{self.temp_dir / 'a'}",
             logs,
         )
@@ -3833,7 +3875,7 @@ class TestFromSubs(unittest.TestCase):
     def test_only_image_tracks_fail_with_no_usable_subtitles(self):
         self.tracks = [self.track(2, "kor", "dvd_subtitle"), self.track(3, "swe", "dvb_subtitle")]
         run, calls = self.fake_ffmpeg()
-        code, logs = self.run_with_tracks(run, from_subs="sv")
+        code, logs = self.run_with_tracks(run, from_subs="sv,ko")
         self.assertEqual(code, 1)
         self.assertIn('the "ko" subtitle track #1 is an image track (dvd_subtitle)', logs)
         self.assertIn('the "sv" subtitle track #2 is an image track (dvb_subtitle)', logs)
@@ -3883,7 +3925,9 @@ class TestFromSubs(unittest.TestCase):
                 run, calls = self.fake_ffmpeg(["Hello", "Where are you going?"])
                 code, logs = self.run_with_tracks(run, from_subs=from_subs)
                 self.assertEqual(code, 1)
-                self.assertIn(f"no usable subtitles for {self.video}: looked for ko in {self.temp_dir}", logs)
+                # auto still takes the spoken language; a list without it takes only the listed ones
+                looked_for = "ko" if from_subs == "auto" else "any language"
+                self.assertIn(f"no usable subtitles for {self.video}: looked for {looked_for} in {self.temp_dir}", logs)
                 self.assertEqual(calls, [])
                 self.mocks.llm.assert_not_called()
                 self.assertFalse((self.temp_dir / "ep.en.srt").exists())
