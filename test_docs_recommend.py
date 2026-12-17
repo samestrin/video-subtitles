@@ -7,7 +7,11 @@ RECOMMEND_JSON_KEYS, so renaming a message or a key in the code fails here inste
 leaving the docs behind.
 """
 
+import contextlib
+import io
 import re
+import shlex
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +23,7 @@ from video_subtitles import (
     RECOMMEND_NEEDS_TWO_ENGINES,
     RECOMMEND_REFUSED,
     build_parser,
+    recommend_usage_error,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -115,7 +120,7 @@ def known_good_page() -> str:
 KNOWN_GOOD_README = (
     "# Video Subtitles Generator\n\n"
     "| Command | What it does |\n|---|---|\n"
-    "| `python video_subtitles.py VIDEO --recommend` | Ranks the engines. |\n\n"
+    "| `python video_subtitles.py --recommend VIDEO` | Ranks the engines. |\n\n"
     "See [Choose the engine per language](docs/engines.md).\n"
 )
 
@@ -202,7 +207,7 @@ class TestRecommendDocs(unittest.TestCase):
     def test_readme_must_name_recommend_with_a_row_and_a_link(self):
         no_name = KNOWN_GOOD_README.replace("--recommend", "--rank", 1)
         no_row = KNOWN_GOOD_README.replace(
-            "| `python video_subtitles.py VIDEO --recommend` | Ranks the engines. |\n", ""
+            "| `python video_subtitles.py --recommend VIDEO` | Ranks the engines. |\n", ""
         )
         no_link = KNOWN_GOOD_README.replace("docs/engines.md", "engines.md", 1)
         for bad_readme in (no_name, no_row, no_link):
@@ -254,6 +259,77 @@ class TestRefusedOptionsAreDocumented(unittest.TestCase):
         self.assertEqual(missing_refused_flags(listed), [])
         self.assertEqual(missing_refused_flags(listed.replace("`--against`", "")), ["--against"])
         self.assertEqual(missing_refused_flags(""), refused_flags())
+
+
+# A documented command line that runs --recommend: the program, then up to the end of the line,
+# code span or table cell
+RECOMMEND_COMMAND = re.compile(r"(?:video_subtitles\.py|video-subtitles)\b[^`|\n]*--recommend\b[^`|\n]*")
+
+
+def recommend_commands(text: str) -> list:
+    """The arguments (after the program name) of each --recommend command line in the text."""
+    return [match.group(0).split(None, 1)[1].strip() for match in RECOMMEND_COMMAND.finditer(text)]
+
+
+def documented_recommend_commands() -> list:
+    """(where, arguments) of every --recommend example in the README, the docs pages and --help."""
+    sources = [(path.relative_to(REPO_ROOT).as_posix(), path.read_text(encoding="utf-8"))
+               for path in [README, *sorted((REPO_ROOT / "docs").glob("*.md"))]]
+    sources.append(("--help", build_parser().format_help()))
+    return [(where, command) for where, text in sources for command in recommend_commands(text)]
+
+
+def recommend_command_error(arguments: str, video: Path) -> str:
+    """
+    The usage error the real parser gives the documented arguments, or "" when they are valid.
+    The value of --recommend is replaced by an existing file, so a placeholder like VIDEO parses.
+    """
+    argv = shlex.split(arguments)
+    position = argv.index("--recommend") + 1
+    if position < len(argv) and not argv[position].startswith("-"):
+        argv[position] = str(video)
+    parser = build_parser()
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            args = parser.parse_args(argv)
+    except SystemExit:
+        return stderr.getvalue().strip() or "usage error"
+    return recommend_usage_error(parser, args, argv) or ""
+
+
+class TestDocumentedRecommendCommandsParse(unittest.TestCase):
+    """Every documented --recommend example is a valid command line for the real parser."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.video = Path(folder.name) / "ep.mp4"
+        self.video.write_bytes(b"")
+
+    def test_every_documented_example_parses(self):
+        commands = documented_recommend_commands()
+        self.assertTrue(any(where == "README.md" for where, _ in commands), commands)
+        self.assertTrue(any(where == "docs/engines.md" for where, _ in commands), commands)
+        for where, command in commands:
+            with self.subTest(where=where, command=command):
+                self.assertEqual(recommend_command_error(command, self.video), "")
+
+    def test_the_video_before_recommend_is_caught(self):
+        # The form the README and docs/engines.md showed before the v0.5.0 gate run 4
+        self.assertEqual(recommend_commands("`python video_subtitles.py VIDEO --recommend`"), ["VIDEO --recommend"])
+        self.assertNotEqual(recommend_command_error("VIDEO --recommend", self.video), "")
+        self.assertNotEqual(recommend_command_error("VIDEO --recommend VIDEO", self.video), "")
+
+    def test_good_examples_pass(self):
+        for text in (
+            "`python video_subtitles.py --recommend VIDEO`",
+            "python video_subtitles.py --recommend /path/to/french_show.mp4\n",
+            "| `video-subtitles --recommend ep.mkv --sample-clips 5 --engines small,large` | ranks |",
+        ):
+            with self.subTest(text=text):
+                (command,) = recommend_commands(text)
+                self.assertEqual(recommend_command_error(command, self.video), "")
 
 
 if __name__ == "__main__":

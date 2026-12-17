@@ -183,6 +183,10 @@ ENGINES = {
 }
 
 
+# The real lookup, kept before RecommendCase patches it
+SPOKEN_LANGUAGE = video_subtitles.spoken_language
+
+
 class FakeModel:
     def __init__(self, size):
         self.size = size
@@ -358,6 +362,42 @@ class TestRecommendMain(RecommendCase):
             )
         self.assertEqual(code, 0, err)
         pick.assert_called_once_with(self.SPEECH, 5, 20)
+
+    def probe_untagged_video(self, argv):
+        """Runs --recommend with the real spoken-language lookup on a video with an untagged audio track."""
+        self.spoken_language.side_effect = SPOKEN_LANGUAGE
+        probed = []
+
+        def detect(model, wav_path):
+            # A plain function, not a Mock: a Mock would keep the model alive in its call list
+            probed.append(model.size)
+            return "fr"
+
+        with mock.patch.object(video_subtitles, "probe_audio_streams", return_value=[{"index": 1, "tags": {}}]), \
+                mock.patch.object(video_subtitles, "detect_spoken_language", new=detect), \
+                self.assertLogs("video_subtitles", level="INFO") as logs:
+            code, _, err = run_main(["--recommend", str(self.video), *argv])
+        self.assertEqual(code, 0, err)
+        return probed, "\n".join(logs.output)
+
+    def test_an_untagged_video_without_language_reaches_the_probe(self):
+        probed, text = self.probe_untagged_video([])
+        # The default engine's local model runs the 30-second probe, and is released before the engines load
+        self.assertEqual(probed, ["small"])
+        self.assertEqual(self.extract_calls[0][2], video_subtitles.LANGUAGE_PROBE_SECONDS)
+        self.assertIn("recommend: spoken language fr (from detected)", text)
+        self.assertEqual(self.overlaps, [])
+
+    def test_language_skips_the_probe(self):
+        probed, text = self.probe_untagged_video(["--language", "it"])
+        self.assertEqual(probed, [])
+        self.assertIn("recommend: spoken language it (from --language)", text)
+
+    def test_a_remote_default_engine_skips_the_probe(self):
+        engines = {"remote": ENGINES["remote"], "small": ENGINES["small"]}
+        probed, text = self.probe_untagged_video(["--engines-file", str(self.write_engines(engines, "remote.json"))])
+        self.assertEqual(probed, [])
+        self.assertIn("recommend: spoken language unknown (from unknown)", text)
 
     def test_no_speech_exits_1_with_the_exact_message(self):
         self.SPEECH = []
