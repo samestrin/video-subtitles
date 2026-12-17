@@ -4,8 +4,9 @@ The page moved from the README to docs/check.md, and the CLI usage block to docs
 (review follow-up). The example reports on the page are the real output of `--check` on committed fixtures, so
 this test runs each documented command and compares its output byte for byte. The list of
 checks the page must explain is read from the engine's own settings table, so a finding type
-added without documentation fails here. The CLI usage block must list the same options as the
-parser's help.
+added without documentation fails here. The list of options --check allows is read from the
+engine's own CHECK_OPTIONS table, so an option added without a docs/check.md mention fails
+here too. The CLI usage block must list the same options as the parser's help.
 """
 
 from pathlib import Path
@@ -15,6 +16,7 @@ import os
 import re
 import shlex
 import unittest
+from unittest import mock
 
 import video_subtitles
 from test_subtitle_check import no_network
@@ -37,6 +39,7 @@ EXIT_CODES = {
     "the exit code 0 for a clean report": "The exit code is **0**",
     "the exit code 1 for findings": "**1** when it completes with at least one",
     "the exit code 2 for a usage error": "**2** for a usage error",
+    "the exit code 2 for an unreadable video": "a video that exists but cannot be read",
 }
 
 LOOP_STEPS = {
@@ -101,6 +104,25 @@ def finding_checks() -> list:
     return sorted(video_subtitles.SETTINGS_BY_CHECK)
 
 
+def check_option_flags() -> dict:
+    """The text docs/check.md must mention for every entry of the engine's CHECK_OPTIONS.
+
+    Each dest maps to its longest flag spelling in the parser's public flag table; the input
+    PATH is the positional argument. A CHECK_OPTIONS entry with neither a parser flag nor the
+    input name fails here, so an option added without documentation cannot pass silently.
+    """
+    flags = {}
+    for dest in sorted(video_subtitles.CHECK_OPTIONS):
+        action = video_subtitles.PUBLIC_FLAG_TABLE.get(dest)
+        if action is not None:
+            flags[dest] = max(action.option_strings, key=len)
+        elif dest == "input":
+            flags[dest] = "PATH"
+        else:
+            raise AssertionError(f"CHECK_OPTIONS entry {dest!r} has no parser flag to pin")
+    return flags
+
+
 def required_items() -> dict:
     """The page items that must be there, each with the text that has to appear."""
     items = {
@@ -120,9 +142,26 @@ def required_items() -> dict:
     }
     items.update(EXIT_CODES)
     items.update(LOOP_STEPS)
+    items["the per-finding no-suggestion rule"] = "get no suggestion, because no setting fixes them"
+    items["the Parakeet alternative-engine label"] = "`alternative engine (Parakeet)`"
+    items["the fill-gaps-url rule"] = "a supplied `--api-url` is never reused as it"
+    items["the supplied-key rule"] = "never copied into a retry"
     for check in finding_checks():
         items[f"the `{check}` check"] = f"`{check}`"
     return items
+
+
+def check_option_list(section: str) -> list:
+    """Problems with the allowed-options list: every CHECK_OPTIONS flag must be mentioned.
+
+    Kept apart from required_items so the flag texts, which repeat flags the paragraphs also
+    quote, cannot confuse the per-item removal test.
+    """
+    return [
+        f"Check your subtitles section is missing the `{flag}` --check option"
+        for flag in sorted(set(check_option_flags().values()))
+        if flag not in section
+    ]
 
 
 def check_documented_examples(section: str) -> list:
@@ -157,6 +196,7 @@ def check_check_docs(page: str, changelog: str) -> list:
         for description, text in required_items().items()
         if text not in section
     ]
+    problems.extend(check_option_list(section))
     problems.extend(check_documented_examples(section))
     if "Check your subtitles" not in changelog or "README" not in changelog:
         problems.append(
@@ -174,7 +214,7 @@ def known_good_page() -> str:
     return (
         PAGE_HEADING
         + "\n"
-        + "\n\n".join(required_items().values())
+        + "\n\n".join(list(required_items().values()) + sorted(set(check_option_flags().values())))
         + "\n\n"
         + examples
         + "## Next section\n"
@@ -265,6 +305,29 @@ class TestCheckDocs(unittest.TestCase):
             "Check your subtitles section is missing the `language_drift` check",
             check_check_docs(bad_readme, KNOWN_GOOD_CHANGELOG),
         )
+
+    def test_a_flag_added_to_check_options_without_a_docs_mention_fails(self):
+        # The pin for the allowed-options list: adding a dest to CHECK_OPTIONS whose flag the
+        # page does not mention must fail the docs check, so the list never drifts from the code.
+        real_page = CHECK_PAGE.read_text(encoding="utf-8")
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(check_check_docs(real_page, changelog), [])
+        with mock.patch.object(
+            video_subtitles, "CHECK_OPTIONS", video_subtitles.CHECK_OPTIONS | {"device"}
+        ):
+            problems = check_check_docs(real_page, changelog)
+        self.assertIn(
+            "Check your subtitles section is missing the `--device` --check option",
+            problems,
+        )
+
+    def test_a_check_option_with_no_parser_flag_fails_loudly(self):
+        # A CHECK_OPTIONS entry the parser cannot give a flag for is a bug, not a silent pass.
+        with mock.patch.object(
+            video_subtitles, "CHECK_OPTIONS", video_subtitles.CHECK_OPTIONS | {"mystery_option"}
+        ):
+            with self.assertRaises(AssertionError):
+                check_option_flags()
 
     def test_a_hand_typed_example_report_fails(self):
         # A plausible hand-typed version of the real report: the loop text reworded. The README
