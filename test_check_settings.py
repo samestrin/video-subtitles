@@ -9,6 +9,7 @@ nothing touches the network.
 """
 
 from pathlib import Path
+import inspect
 import re
 import shlex
 import unittest
@@ -26,6 +27,7 @@ from video_subtitles import (
     SubtitleCue,
     build_parser,
     check_finding,
+    check_report_lines,
     check_suggestions,
     check_subtitle_cues,
     check_translation_pair,
@@ -108,20 +110,13 @@ class TestTable(unittest.TestCase):
             "over_line_limits": [{"max_line_len": 48}, {"max_lines": 3}],
         }
         remote_url = "http://gpu:8000"
-        remote_holes = [
-            {"fill_gaps": True},
-            {"fill_gaps": True, "fill_gaps_url": remote_url, "fill_gaps_model": "large-v3"},
-            {"min_hole": 0.75},
-            {"no_vad": True},
-        ]
         tuned_lines = [{"max_line_len": 30}]
         cases = {
             "no in_force": (None, None, HOLE_MIN_SECONDS, defaults),
             "parsed defaults": (command_args()[0], None, HOLE_MIN_SECONDS, defaults),
             "parsed --api-url": (
-                command_args("--api-url", remote_url)[0], remote_url, HOLE_MIN_SECONDS,
-                {**defaults, "repeated_cues": [sampling],
-                 "speech_hole": remote_holes, "music_hole": remote_holes},
+                command_args("--api-url", remote_url)[0], None, HOLE_MIN_SECONDS,
+                {**defaults, "repeated_cues": [sampling]},
             ),
             "parsed tuned run": (
                 command_args(
@@ -214,11 +209,18 @@ class TestLoops(unittest.TestCase):
         # The supplied endpoint made the file that looped; the suggestion is a different engine,
         # so its URL stays a labelled template rather than the endpoint already tried.
         args, supplied = command_args("--api-url", "http://gpu:8000")
-        first = suggestions_for("repeated_cues", language="it")[0]
-        record = retry_command(first, args, supplied, MEDIA)
+        finding = check_finding("repeated_cues", "error", [_cue(1)], "loop")
+        report = CheckReport(Path("clip.it.srt"), [finding], {})
+        commands = check_suggestions(report, args, supplied, MEDIA, language="it")
+        record = commands[finding["id"]][0]
         self.assertTrue(record["template"])
         self.assertIn(f"'{TEMPLATE_PARAKEET_URL}'", record["command"])
         self.assertNotIn("http://gpu:8000", record["command"])
+        self.assertEqual(record["label"], "alternative engine (Parakeet)")
+        self.assertIn(
+            f"    try (template; alternative engine (Parakeet)): {record['command']}",
+            check_report_lines(report, commands),
+        )
 
 
 class TestHoles(unittest.TestCase):
@@ -362,6 +364,13 @@ class TestPairDriftDeduplication(unittest.TestCase):
 
 
 class TestRetryCommand(unittest.TestCase):
+    def test_retry_and_run_check_share_the_public_flag_table(self):
+        for function in (retry_command, video_subtitles.run_check):
+            with self.subTest(function=function.__name__):
+                source = inspect.getsource(function)
+                self.assertIn("PUBLIC_FLAG_TABLE", source)
+                self.assertNotIn("parser._actions", source)
+
     def test_built_from_supplied_flags_minus_check_against_json(self):
         args, supplied = command_args(
             "--against", "clip.en.srt", "--json", "--language", "es",
@@ -530,7 +539,7 @@ class TestReportSuggestions(unittest.TestCase):
                     else:
                         self.assertTrue(commands, finding)
                     for record in commands:
-                        self.assertEqual(set(record), {"command", "template"})
+                        self.assertEqual(set(record), {"command", "template", "label"})
                         self.assertIn("--overwrite", record["command"])
         self.assertEqual(seen, ALL_CHECKS)
 
@@ -599,8 +608,12 @@ class TestReportSuggestions(unittest.TestCase):
         )
         hole_commands = check_suggestions(hole_report, args, supplied, MEDIA)
         variant = hole_commands[hole_report.findings[0]["id"]][1]
-        self.assertIn("--fill-gaps-url http://gpu:8000", variant["command"])
-        self.assertFalse(variant["template"])
+        self.assertNotIn("--fill-gaps-url http://gpu:8000", variant["command"])
+        self.assertIn(f"--fill-gaps-url '{TEMPLATE_WHISPER_URL}'", variant["command"])
+        self.assertTrue(variant["template"])
+        printed = "\n".join(check_report_lines(hole_report, hole_commands))
+        self.assertNotIn("--fill-gaps-url http://gpu:8000", printed)
+        self.assertIn(f"--fill-gaps-url '{TEMPLATE_WHISPER_URL}'", printed)
 
 
 if __name__ == "__main__":
