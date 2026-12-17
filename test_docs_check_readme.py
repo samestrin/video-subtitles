@@ -151,16 +151,31 @@ def required_items() -> dict:
     return items
 
 
-def check_option_list(section: str) -> list:
-    """Problems with the allowed-options list: every CHECK_OPTIONS flag must be mentioned.
+ALLOWED_OPTIONS_MARKER = "Only read-only options can be combined with `--check`"
 
-    Kept apart from required_items so the flag texts, which repeat flags the paragraphs also
-    quote, cannot confuse the per-item removal test.
+
+def allowed_options_paragraph(section: str) -> str:
+    """The allowed-options paragraph of the section, or an empty string when it has none."""
+    for paragraph in section.split("\n\n"):
+        if ALLOWED_OPTIONS_MARKER in paragraph:
+            return paragraph
+    return ""
+
+
+def check_option_list(section: str) -> list:
+    """Problems with the allowed-options list: every CHECK_OPTIONS flag must be in the list.
+
+    Scoped to the allowed-options paragraph, not the whole section: a flag quoted somewhere
+    else on the page (a retry suggestion, for example) is not the same as documenting it as
+    allowed, and must still fail here. Kept apart from required_items so the flag texts,
+    which repeat flags the paragraphs also quote, cannot confuse the per-item removal test.
     """
+    paragraph = allowed_options_paragraph(section)
     return [
-        f"Check your subtitles section is missing the `{flag}` --check option"
+        f"the allowed-options list of the Check your subtitles section is missing the `{flag}` "
+        "--check option"
         for flag in sorted(set(check_option_flags().values()))
-        if flag not in section
+        if flag not in paragraph
     ]
 
 
@@ -211,10 +226,18 @@ def known_good_page() -> str:
         f"```bash\n{command}\n```\n\n```text\n{run_command(command)[1]}```\n\n"
         for command in EXAMPLE_COMMANDS
     )
+    items = [
+        text
+        for key, text in required_items().items()
+        if key != "the read-only options rule"
+    ]
+    allowed_options = ALLOWED_OPTIONS_MARKER + ": " + " ".join(
+        sorted(set(check_option_flags().values()))
+    )
     return (
         PAGE_HEADING
         + "\n"
-        + "\n\n".join(list(required_items().values()) + sorted(set(check_option_flags().values())))
+        + "\n\n".join(items + [allowed_options])
         + "\n\n"
         + examples
         + "## Next section\n"
@@ -317,7 +340,28 @@ class TestCheckDocs(unittest.TestCase):
         ):
             problems = check_check_docs(real_page, changelog)
         self.assertIn(
-            "Check your subtitles section is missing the `--device` --check option",
+            "the allowed-options list of the Check your subtitles section is missing the "
+            "`--device` --check option",
+            problems,
+        )
+
+    def test_a_flag_quoted_elsewhere_but_absent_from_the_allowed_options_list_fails(self):
+        # Reviewer regression (EST-12535): the pin is scoped to the allowed-options paragraph.
+        # `--beam-size` is already quoted on the page (the loop example and the settings-to-try
+        # paragraph), so a section-wide "flag appears anywhere" check would pass a flag that
+        # was added to CHECK_OPTIONS without ever joining the documented list. It must fail.
+        real_page = CHECK_PAGE.read_text(encoding="utf-8")
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(check_check_docs(real_page, changelog), [])
+        self.assertIn("--beam-size", real_page)  # mentioned elsewhere, not in the list
+        self.assertNotIn("--beam-size", allowed_options_paragraph(check_section(real_page)))
+        with mock.patch.object(
+            video_subtitles, "CHECK_OPTIONS", video_subtitles.CHECK_OPTIONS | {"beam_size"}
+        ):
+            problems = check_check_docs(real_page, changelog)
+        self.assertIn(
+            "the allowed-options list of the Check your subtitles section is missing the "
+            "`--beam-size` --check option",
             problems,
         )
 
