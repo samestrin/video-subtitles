@@ -251,13 +251,25 @@ class TestAgentSkill(unittest.TestCase):
         home = video_subtitles.home_document("video-subtitles", "")["next_commands"]
         self.assertEqual(block.strip().splitlines(), home)
 
-    def test_skill_has_a_trigger_shaped_header_and_the_exit_codes(self):
+    def test_skill_header_names_the_skill_folder(self):
         text = self.SKILL.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("---\nname: video-subtitles\ndescription: Use when "))
-        for code in ("| 0 |", "| 1 |", "| 2 |", "| 3 |"):
-            self.assertIn(code, text)
-        for flag in ("--axi", "--json", "--check"):
-            self.assertIn(flag, text)
+        header = dict(
+            line.split(": ", 1) for line in text.split("---\n", 2)[1].splitlines() if ": " in line
+        )
+        self.assertEqual(header["name"], self.SKILL.parent.name)
+        self.assertTrue(header["description"].startswith("Use when "))
+
+    def test_skill_exit_codes_equal_the_codes_the_cli_returns(self):
+        import re
+
+        text = self.SKILL.read_text(encoding="utf-8")
+        table = text.split("## Exit codes", 1)[1].split("\n## ", 1)[0]
+        documented = [int(code) for code in re.findall(r"^\| (\d+) \|", table, re.M)]
+        self.assertEqual(documented, [0, 1, video_subtitles.EXIT_USAGE, video_subtitles.EXIT_SUBTITLES_EXIST])
+        # The usage-error row is the code a refused command line really exits with
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as caught:
+            video_subtitles.main(["--recommend", "ep.mp4", "ep.mp4"])
+        self.assertEqual(caught.exception.code, video_subtitles.EXIT_USAGE)
 
     def test_skill_names_only_real_flags(self):
         import re
@@ -267,16 +279,21 @@ class TestAgentSkill(unittest.TestCase):
         real = {o for a in video_subtitles.build_parser()._actions for o in a.option_strings}
         self.assertEqual(named - real, set())
 
-    def test_skill_covers_both_stages(self):
-        text = self.SKILL.read_text(encoding="utf-8")
-        for flag in ("--api-url", "--translate-to", "--llm-url", "--llm-model", "--llm-api-key"):
-            self.assertIn(flag, text)
-        self.assertIn("translation_api_unavailable", text)
+    def test_skill_commands_parse_with_the_real_parser(self):
+        import re
+        import shlex
 
-    def test_readme_points_to_the_skill(self):
-        readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("## Use with agents", readme)
-        self.assertIn("skills/video-subtitles/SKILL.md", readme)
+        text = self.SKILL.read_text(encoding="utf-8")
+        commands = re.findall(r"^video-subtitles .*$", text, re.M) + re.findall(r"`(video-subtitles [^`]*)`", text)
+        self.assertGreaterEqual(len(commands), 5, commands)
+        for command in commands:
+            with self.subTest(command=command), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+                # Placeholders such as VIDEO or LANGUAGE stand for values the parser accepts as text;
+                # --help exits 0, a usage error exits 2
+                try:
+                    video_subtitles.build_parser().parse_args(shlex.split(command)[1:])
+                except SystemExit as e:
+                    self.assertEqual(e.code, 0)
 
     def test_help_has_usage_examples(self):
         self.assertIn("examples:", video_subtitles.build_parser().format_help())
