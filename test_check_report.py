@@ -517,6 +517,26 @@ class TestFolderReport(ReportCase):
         self.assertEqual(lines.count("          overlap: []"), 1)  # videos[].files entry
         self.assertNotIn('"overlap:2": []', out)
 
+    def test_retry_commands_write_to_the_videos_mirrored_output_folder(self):
+        # library --check --output-dir subs reads subs/s01/e01.srt, so its retry must write there too
+        (self.dir / "library" / "s01").mkdir(parents=True)
+        (self.dir / "library" / "s01" / "e01.mp4").write_bytes(b"dummy")
+        (self.dir / "subs" / "s01").mkdir(parents=True)
+        shutil.copy(CHECK_FIXTURES / "loop.srt", self.dir / "subs" / "s01" / "e01.srt")
+        with mock.patch.object(video_subtitles, "read_check_audio", return_value=NO_AUDIO), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=40.0):
+            code, out, err = self.run_check(
+                ["library", "--check", "--output-dir", "subs", "--language", "it", "--json"]
+            )
+        self.assertEqual((code, err), (1, ""))
+        [video] = json.loads(out)["videos"]
+        self.assertEqual(video["files"][0]["path"], os.path.join("subs", "s01", "e01.srt"))
+        commands = [r["command"] for records in video["files"][0]["suggestions"].values() for r in records]
+        self.assertTrue(commands)
+        for command in commands:
+            self.assertIn(f"--output-dir {os.path.join('subs', 's01')} ", command)
+            self.assertIn(os.path.join("library", "s01", "e01.mp4"), command)
+
     def test_exit_codes(self):
         self.video("a.mp4", "good.srt")
         self.assertEqual(self.run_folder([])[0], 0)

@@ -774,10 +774,11 @@ def clip_results(engine, texts, clips=SCORE_CLIPS, seconds=2.0):
 def score(engines, reference=None, language="fr", speech=None):
     """score_engines over {name: texts} in dict order, the clips fully spoken unless speech is given."""
     transcriptions = [r for name, texts in engines.items() for r in clip_results(name, texts)]
-    return video_subtitles.score_engines(
+    scores, _ = video_subtitles.score_engines(
         list(engines), transcriptions, SCORE_CLIPS,
         speech if speech is not None else [clip.pieces[0] for clip in SCORE_CLIPS], language, reference,
     )
+    return scores
 
 
 def write_srt(path, cues):
@@ -887,7 +888,7 @@ class TestScoreEngines(unittest.TestCase):
     def test_a_failed_clip_fails_the_engine(self):
         transcriptions = clip_results("a", FRENCH) + clip_results("b", FRENCH) + clip_results("c", FRENCH)
         transcriptions[1] = video_subtitles.ClipTranscription("a", 2, 1.0, [], "CUDA out of memory")
-        scores = video_subtitles.score_engines(
+        scores, _ = video_subtitles.score_engines(
             ["a", "b", "c"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr"
         )
         self.assertEqual(self.ranking(scores), ["b", "c", "a"])
@@ -898,7 +899,7 @@ class TestScoreEngines(unittest.TestCase):
 
     def test_transcriptions_of_engines_not_named_are_ignored(self):
         transcriptions = clip_results("a", FRENCH) + clip_results("stray", ENGLISH) + clip_results("b", FRENCH)
-        scores = video_subtitles.score_engines(
+        scores, _ = video_subtitles.score_engines(
             ["a", "b"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr"
         )
         self.assertEqual(self.ranking(scores), ["a", "b"])
@@ -915,7 +916,7 @@ class TestScoreEngines(unittest.TestCase):
     def test_one_passing_engine_has_no_agreement_and_ranks_above_the_failing(self):
         transcriptions = clip_results("a", FRENCH) + clip_results("b", ENGLISH)
         transcriptions += [video_subtitles.ClipTranscription("c", n, 0.5, [], "boom") for n in (1, 2, 3)]
-        scores = video_subtitles.score_engines(
+        scores, _ = video_subtitles.score_engines(
             ["c", "b", "a"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr"
         )
         self.assertEqual(self.ranking(scores), ["a", "c", "b"])  # failing engines keep the config order
@@ -929,7 +930,7 @@ class TestScoreEngines(unittest.TestCase):
         speech = [(100.0, 160.0), (200.0, 260.0), (300.0, 360.0)]
         transcriptions = clip_results("a", FRENCH) + clip_results("b", FRENCH)
         transcriptions[0].cues = [SubtitleCue(1, 130.0, 160.0, [FRENCH[0]])]
-        scores = video_subtitles.score_engines(["a", "b"], transcriptions, SCORE_CLIPS, speech, "fr")
+        scores, _ = video_subtitles.score_engines(["a", "b"], transcriptions, SCORE_CLIPS, speech, "fr")
         by_name = {s.engine: s for s in scores}
         self.assertTrue(by_name["a"].passed)
         self.assertAlmostEqual(by_name["a"].hole_seconds, 30.0)
@@ -961,6 +962,16 @@ class TestScoreEngines(unittest.TestCase):
         self.assertEqual(self.ranking(scores), ["a", "b", "odd"])
         self.assertEqual({s.reference_wer for s in scores}, {None})
 
+    def test_reference_cues_of_only_punctuation_do_not_rank_by_the_reference(self):
+        reference = [SubtitleCue(i, start + 5.0, start + 10.0, [text])
+                     for i, (start, text) in enumerate(((100.0, "..."), (200.0, "-"), (300.0, "...")), 1)]
+        transcriptions = [r for name in ("a", "b") for r in clip_results(name, FRENCH)]
+        scores, use_reference = video_subtitles.score_engines(
+            ["a", "b"], transcriptions, SCORE_CLIPS, [c.pieces[0] for c in SCORE_CLIPS], "fr", reference
+        )
+        self.assertIs(use_reference, False)
+        self.assertEqual({s.reference_wer for s in scores}, {None})
+
     def test_equal_scores_keep_the_config_order(self):
         self.assertEqual(self.ranking(score({"z": FRENCH, "m": FRENCH, "a": FRENCH})), ["z", "m", "a"])
 
@@ -973,7 +984,7 @@ class TestScoreEngines(unittest.TestCase):
 
     def test_seconds_per_clip_is_the_mean_time(self):
         transcriptions = clip_results("a", FRENCH, seconds=3.0) + clip_results("b", FRENCH, seconds=1.0)
-        scores = video_subtitles.score_engines(["a", "b"], transcriptions, SCORE_CLIPS, [], "fr")
+        scores, _ = video_subtitles.score_engines(["a", "b"], transcriptions, SCORE_CLIPS, [], "fr")
         self.assertEqual([s.seconds_per_clip for s in scores], [3.0, 1.0])
 
 
@@ -1038,6 +1049,16 @@ class TestRecommendReferenceLookup(RecommendCase):
         self.assertIs(report["reference"], False)
         self.assertEqual({e["reference_wer"] for e in report["engines"]}, {None})
         self.assertNotIn("recommend: reference subtitles '", logs)
+
+    def test_reference_cues_with_no_words_in_the_clips_rank_by_agreement_and_say_so(self):
+        # The sidecar has text, but inside the clips only punctuation: no words to score against
+        write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: "..." if n % 2 else "-"))
+        report, logs = self.run_json()
+        self.assertIs(report["reference"], False)
+        self.assertEqual({e["reference_wer"] for e in report["engines"]}, {None})
+        self.assertIn("reference: none; ranked by agreement between the engines",
+                      video_subtitles.recommend_report_lines(report))
+        self.assertIn("recommend: no reference subtitles; ranking by agreement", logs)
 
     def test_the_first_sidecar_with_text_is_used(self):
         write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: "<i></i>"))

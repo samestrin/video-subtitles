@@ -2354,6 +2354,22 @@ class TestLLMRequest(unittest.TestCase):
         result, _ = self.call(self.reply(content))
         self.assertEqual(result["translations"][0]["text"], "Hi")
 
+    def test_an_error_body_that_echoes_the_api_key_is_redacted(self):
+        key = "sk-fake-chat-key-echoed-back-0123456789"
+        request = httpx.Request("POST", "http://llm/v1/chat/completions")
+        for response in (
+            httpx.Response(401, text=f"invalid api key: {key}", request=request),
+            httpx.Response(200, text=f"<html>bad gateway for {key}</html>", request=request),
+        ):
+            with self.subTest(status=response.status_code), \
+                    mock.patch.object(video_subtitles.httpx, "post", return_value=response), \
+                    self.assertRaises(video_subtitles.TranslationError) as raised:
+                video_subtitles.request_llm_json(
+                    llm_url="http://llm:4000", model="m", system_prompt="sys", payload={}, api_key=key
+                )
+            self.assertNotIn(key, str(raised.exception))
+            self.assertIn("<redacted>", str(raised.exception))
+
     def test_errors_raise_translation_error(self):
         cases = [
             dict(response=self.reply("no json here")),

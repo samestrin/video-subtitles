@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { keyLeaks, realKeySkipReason } from '../helpers/real-key.js';
 
 const KEY = 'sk-fake-planted-visitor-key-0123456789';
@@ -79,5 +80,19 @@ describe('keyLeaks', () => {
 
   it('refuses an empty key, which would match everything', () => {
     expect(() => keyLeaks('', clean())).toThrow(/empty/);
+  });
+});
+
+describe('real-key.spec.js', () => {
+  // A failing expect prints its received value and a trace saves typed values
+  // and request headers: either would put a real key in the output.
+  const spec = readFileSync(new URL('../e2e/real-key.spec.js', import.meta.url), 'utf8');
+
+  it('keeps no trace', () => {
+    expect(spec).toMatch(/^test\.use\(\{ trace: 'off' \}\);$/m);
+  });
+
+  it('never hands the key to an expect as a value to print', () => {
+    expect(spec).not.toMatch(/\.(toBe|toEqual|toStrictEqual|toContain|toMatch|toHaveValue)\(\s*key\b/);
   });
 });
