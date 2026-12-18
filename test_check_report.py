@@ -311,7 +311,7 @@ class TestExitCodes(ReportCase):
         self.copy(CHECK_FIXTURES / "good.srt")
         cases = {
             "missing path": ["missing.srt", "--check"],
-            "directory": [".", "--check"],
+            "directory without videos": [".", "--check"],
             "generation flag": ["good.srt", "--check", "--overwrite"],
         }
         for name, argv in cases.items():
