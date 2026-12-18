@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Folder `--check` (epic 13, EST-12732): `--check` now accepts a folder and checks every video in it, reporting each video's result separately; a video that cannot be checked is listed as `not checked` instead of stopping the run. See `docs/check.md` for the folder form, its exit codes, and the folder report shape.
+
 ### Fixed
 
 - `--check` docs and tests (epic 11 T4, EST-12535): `docs/check.md` lists every flag `CHECK_OPTIONS` allows and `test_docs_check_readme.py` pins the list against the code; the exit-code line names a video that exists but cannot be read; the "settings to try" paragraph matches the per-finding suggestions and the corrected retry commands; `probe_media_duration` has a nan and inf test.

@@ -75,7 +75,7 @@ An empty successful result is explicit: `files: []` and zero counts, or `skipped
 
 ## Check report
 
-`--check --axi` encodes the object documented in [The `--check` report](check-report.md) as TOON. `--check --axi --json` keeps the existing version-1 JSON schema byte-for-data; no fields are removed or renamed. Check findings are report data, not a structured runtime error: a completed check with an `error` or `warn` finding still exits 1 and prints the report.
+`--check --axi` encodes the object documented in [The `--check` report](check-report.md) as TOON. `--check --axi --json` keeps the existing version-1 JSON schema byte-for-data; no fields are removed or renamed. Check findings are report data, not a structured runtime error: a completed check with an `error` or `warn` finding still exits 1 and prints the report. A folder input gives the same object with its `videos` array and the exit codes of the [check-report exit-code table](check-report.md), so a video that could not be checked exits 1.
 
 `--min` does not apply to check reports and is refused with exit 2.
 

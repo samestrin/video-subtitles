@@ -11,9 +11,14 @@ python video_subtitles.py episode.es.srt --check --language es
 
 # A translation checked against its source, cue by cue
 python video_subtitles.py episode.es.srt --check --against episode.en.srt --language es --translate-to en
+
+# A whole folder: every video batch generation would process, each on its own
+python video_subtitles.py season1 --check --language es
 ```
 
 For a video, `--check` checks `<name>.srt`/`.vtt` and `<name>.<lang>.srt`/`.vtt` for each known language tag (found among the files, or given with `--language` and `--translate-to`), in `--output-dir` when one is set, else next to the video. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
+
+A folder argument walks the folder the way batch generation does: the same video extensions, subfolders included, hidden folders and `<name>_subtitled` copies skipped, videos in path order, one result per video so one unreadable video does not stop the rest. With `--output-dir`, each video's subtitle files are looked up in `--output-dir/<its folder relative to the input>`, the mirroring batch generation uses. A folder with no videos, and `--against` with a folder, are usage errors. The folder report groups the findings per video and ends with one totals line; [check-report.md](check-report.md) documents its shape.
 
 Only read-only options can be combined with `--check` (the engine's `CHECK_OPTIONS`, pinned against this page by `test_docs_check_readme.py`): the input PATH itself, plus `--check`, `--against`, `--axi`, `--full`, `--json`, `--verbose`, `--language`, `--translate-to`, `--max-line-len`, `--max-lines`, `--min-hole`, `--output-dir`, `--output-format`, `--api-url`, `--api-key`, `--llm-url`, `--llm-model`, `--llm-api-key`, `--fill-gaps`, `--fill-gaps-url` and `--fill-gaps-model`. An option that would write files is a usage error, so checking can never overwrite a good file. `--axi` gives the same report as TOON; `--min` has no check form and is refused.
 
@@ -88,6 +93,6 @@ The suggestions come from a fixed table in code, not from a model, and they were
 
 ## Exit codes and `--json`
 
-The exit code is **0** when checking completes with no `error` or `warn` finding (a report with only `info` findings counts as clean), **1** when it completes with at least one, and **2** for a usage error or a path that is missing, unreadable, unsupported or a directory — a video that exists but cannot be read is a usage error too, reported as `Cannot read '<path>'`.
+The exit code is **0** when checking completes with no `error` or `warn` finding (a report with only `info` findings counts as clean), **1** when it completes with at least one — for a folder, also when any video was not checked — and **2** for a usage error, a path that is missing, unreadable or unsupported, or a folder with no videos. For a single video, a video that exists but cannot be read is a usage error too, reported as `Cannot read '<path>'`; in a folder run, that video becomes a `not checked` entry and the others are still checked.
 
 `--json` prints the same report as one JSON object with a stable schema, for scripts. [docs/check-report.md](check-report.md) has the text layout, the JSON schema (version 1, field by field) and the exit-code table.

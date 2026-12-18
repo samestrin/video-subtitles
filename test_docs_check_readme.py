@@ -7,6 +7,11 @@ checks the page must explain is read from the engine's own settings table, so a 
 added without documentation fails here. The list of options --check allows is read from the
 engine's own CHECK_OPTIONS table, so an option added without a docs/check.md mention fails
 here too. The CLI usage block must list the same options as the parser's help.
+
+Epic 13 (EST-12732) gave `--check` a folder input, so `test_no_check_doc_lists_a_directory_
+as_unsupported_input` greps docs/check.md, docs/check-report.md and the README's `--check`
+codes note for "or a directory": no doc may list a directory as an unsupported `--check`
+input again.
 """
 
 from pathlib import Path
@@ -25,6 +30,8 @@ from test_subtitle_check import no_network
 REPO_ROOT = Path(__file__).resolve().parent
 CHECK_PAGE = REPO_ROOT / "docs" / "check.md"
 USAGE_PAGE = REPO_ROOT / "docs" / "usage.md"
+REPORT_PAGE = REPO_ROOT / "docs" / "check-report.md"
+README_PAGE = REPO_ROOT / "README.md"
 PAGE_HEADING = "# Check your subtitles\n"
 CLI_USAGE_HEADING = "\n## CLI usage\n"
 
@@ -529,6 +536,92 @@ class TestCliUsageDocs(unittest.TestCase):
             + "```\n\n### Options\n\n| `--check` | `--against` | `--json` |\n\n## Next\n"
         )
         self.assertEqual(check_cli_usage(readme), [])
+
+
+README_CHECK_CODES_MARKER = "`--check` has its own codes:"
+
+
+def readme_check_codes_note(readme: str) -> str:
+    """The README's `--check` codes note (marker line through the end of its paragraph), or "" absent.
+
+    This is the region that carries the `--check` unsupported-input claims, so it is what
+    the folder-input grep reads on the README side. The generation exit-code table above
+    it never carries an `--check` claim, so grepping that would pass vacuously.
+    """
+    if README_CHECK_CODES_MARKER not in readme:
+        return ""
+    return (
+        README_CHECK_CODES_MARKER
+        + readme.split(README_CHECK_CODES_MARKER, 1)[1].split("\n\n", 1)[0]
+    )
+
+
+def folder_input_problems(sources: dict) -> list:
+    """The names of the sources that list a directory as an unsupported `--check` input.
+
+    The real pre-change text this must catch was docs/check.md's exit-code paragraph:
+    "... unsupported or a directory ...". An empty source passes vacuously, so the callers
+    must give real file text; test_the_readme_check_codes_note_exists pins the README side.
+    """
+    return sorted(name for name, text in sources.items() if "or a directory" in text.lower())
+
+
+def real_check_input_docs() -> dict:
+    """The three texts the folder-input grep reads, from the real repo files."""
+    return {
+        "docs/check.md": CHECK_PAGE.read_text(encoding="utf-8"),
+        "docs/check-report.md": REPORT_PAGE.read_text(encoding="utf-8"),
+        "README `--check` codes note": readme_check_codes_note(
+            README_PAGE.read_text(encoding="utf-8")
+        ),
+    }
+
+
+class TestFolderCheckInputDocs(unittest.TestCase):
+    def test_no_check_doc_lists_a_directory_as_unsupported_input(self):
+        self.assertEqual(folder_input_problems(real_check_input_docs()), [])
+
+    def test_the_readme_check_codes_note_exists(self):
+        # An absent note would make the README side of the grep vacuous.
+        readme = README_PAGE.read_text(encoding="utf-8")
+        self.assertIn(README_CHECK_CODES_MARKER, readme)
+        note = readme_check_codes_note(readme)
+        self.assertTrue(note.startswith(README_CHECK_CODES_MARKER))
+        self.assertIn("`2`", note)  # the note carries the usage-error code claim
+
+    def test_a_doc_that_lists_a_directory_fails(self):
+        # The known-bad side: the real pre-change docs/check.md paragraph, and the real
+        # README note with its `2` clause replaced by directory-listing wording.
+        good_note = readme_check_codes_note(
+            README_PAGE.read_text(encoding="utf-8")
+        )
+        bad_note = good_note.replace(
+            "`2` for a usage error, a path it cannot read, or a folder with no videos.",
+            "`2` for a usage error or a path that is unsupported or a directory.",
+        )
+        self.assertNotEqual(bad_note, good_note)  # the replacement really applied
+        self.assertIn("or a directory", bad_note)
+        bad = {
+            "docs/check.md": (
+                "The exit code is **0** when checking completes with no `error` or `warn` "
+                "finding, and **2** for a usage error or a path that is missing, unreadable, "
+                "unsupported or a directory."
+            ),
+            "docs/check-report.md": "One block per subtitle file.",
+            "README `--check` codes note": bad_note,
+        }
+        self.assertEqual(
+            folder_input_problems(bad),
+            ["README `--check` codes note", "docs/check.md"],
+        )
+
+    def test_a_clean_page_about_directories_elsewhere_passes(self):
+        # The phrase is scoped to unsupported-input claims; other folder wording must not
+        # trip the grep. `--recommend` legitimately refuses a directory in docs/usage.md,
+        # which this test does not read at all.
+        good = dict(real_check_input_docs())
+        good["docs/check.md"] = good["docs/check.md"] + "\nA folder walks the library.\n"
+        self.assertEqual(folder_input_problems(good), [])
 
 
 if __name__ == "__main__":
