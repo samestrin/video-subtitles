@@ -9,7 +9,6 @@ nothing touches the network.
 """
 
 from pathlib import Path
-import inspect
 import re
 import shlex
 import unittest
@@ -43,6 +42,7 @@ from test_subtitle_check import (
     CHECK_FIXTURES,
     EXPECTED,
     no_network,
+    run_main,
 )
 
 PAIRS = CHECK_FIXTURES / "translation"
@@ -364,12 +364,21 @@ class TestPairDriftDeduplication(unittest.TestCase):
 
 
 class TestRetryCommand(unittest.TestCase):
-    def test_retry_and_run_check_share_the_public_flag_table(self):
-        for function in (retry_command, video_subtitles.run_check):
-            with self.subTest(function=function.__name__):
-                source = inspect.getsource(function)
-                self.assertIn("PUBLIC_FLAG_TABLE", source)
-                self.assertNotIn("parser._actions", source)
+    def test_every_suggested_value_round_trips_through_the_parser(self):
+        args, supplied = command_args()
+        for check in ALL_CHECKS:
+            for settings in suggestions_for(check, language="es", target="en"):
+                record = retry_command(settings, args, supplied, MEDIA)
+                parsed = build_parser().parse_args(shlex.split(record["command"])[1:])
+                for dest, value in settings.items():
+                    with self.subTest(check=check, dest=dest, command=record["command"]):
+                        self.assertEqual(getattr(parsed, dest), value)
+
+    def test_check_embed_error_names_the_refused_flag(self):
+        code, out, err = run_main([str(CHECK_FIXTURES / "good.srt"), "--check", "--embed"])
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("--embed", err)
 
     def test_built_from_supplied_flags_minus_check_against_json(self):
         args, supplied = command_args(

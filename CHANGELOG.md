@@ -14,7 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - `--check` docs and tests (epic 11 T4, EST-12535): `docs/check.md` lists every flag `CHECK_OPTIONS` allows and `test_docs_check_readme.py` pins the list against the code; the exit-code line names a video that exists but cannot be read; the "settings to try" paragraph matches the per-finding suggestions and the corrected retry commands; `probe_media_duration` has a nan and inf test.
 
-## [0.5.0] - 2026-12-15
+## [0.5.0] - 2026-12-18
 
 ### Added
 
