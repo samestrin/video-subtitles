@@ -4944,7 +4944,10 @@ def check_targets(
                 pass
         except OSError as e:
             raise CheckUsageError(f"Cannot read '{path}': {e}") from e
-        files = find_check_subtitle_files(path, output_dir, output_format, tags)
+        try:
+            files = find_check_subtitle_files(path, output_dir, output_format, tags)
+        except OSError as e:
+            raise CheckUsageError(f"Cannot read the subtitle folder of '{path.name}': {e}") from e
         if not files:
             looked = output_dir if output_dir is not None else path.parent
             raise CheckUsageError(f"No subtitle files for '{path.name}' in '{looked}'.")
