@@ -24,6 +24,10 @@ const VIDEO = new URL('../fixtures/video/player-10s.webm', import.meta.url).path
 const PLANTED_KEY = 'sk-fake-planted-visitor-key-0123456789';
 const READY = 'Subtitles ready.';
 
+// A trace records every typed value and request header, so a real key would
+// land in test-results/ on a failure: this spec keeps no trace.
+test.use({ trace: 'off' });
+
 const radio = (page, name) => page.getByRole('radio', { name });
 const isSubtitlesPost = (response) =>
   response.request().method() === 'POST' && new URL(response.url()).pathname === '/v1/subtitles';
@@ -110,9 +114,10 @@ async function visitorRun(page, { url, key, preset, language, translateTo, pickV
   await page.getByRole('button', { name: 'Make subtitles' }).click();
   await expect(page.locator('#status')).toHaveText(READY, { timeout });
 
-  // The key went out, in the request headers only.
+  // The key went out, in the request headers only. Compared as a boolean, so a
+  // failure never prints the key.
   const response = await answered;
-  expect((await response.request().allHeaders())['x-model-key']).toBe(key);
+  expect((await response.request().allHeaders())['x-model-key'] === key).toBe(true);
   expect(response.status()).toBe(200);
   const body = await response.json();
   expect(body.cues.length).toBeGreaterThan(0);
