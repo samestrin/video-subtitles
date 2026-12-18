@@ -5296,15 +5296,10 @@ def check_report_lines(report: CheckReport, suggestions: Dict[str, List[Dict[str
     return lines
 
 
-def toon_check_report(report_data: Dict[str, Any], full: bool = False) -> Dict[str, Any]:
-    """
-    The version-1 report as it is printed in TOON, which is sized for an agent's context: at most
-    CHECK_TOON_FINDING_CAP findings per file (all with full) with a shown line and a hint when
-    findings were left out, and each check's suggested commands once, keyed by check type,
-    where the JSON report repeats them for every finding. The JSON report is not changed.
-    """
-    files = []
-    for file in report_data["files"]:
+def toon_check_files(files: List[Dict[str, Any]], full: bool) -> List[Dict[str, Any]]:
+    """The TOON form of a report's files entries; see toon_check_report."""
+    entries = []
+    for file in files:
         findings = file["findings"]
         shown = findings if full else findings[:CHECK_TOON_FINDING_CAP]
         by_check: Dict[str, Any] = {}
@@ -5321,8 +5316,24 @@ def toon_check_report(report_data: Dict[str, Any], full: bool = False) -> Dict[s
                 entry[key] = by_check
             else:
                 entry[key] = value
-        files.append(entry)
-    return dict(report_data, files=files)
+        entries.append(entry)
+    return entries
+
+
+def toon_check_report(report_data: Dict[str, Any], full: bool = False) -> Dict[str, Any]:
+    """
+    The version-1 report as it is printed in TOON, which is sized for an agent's context: at most
+    CHECK_TOON_FINDING_CAP findings per file (all with full) with a shown line and a hint when
+    findings were left out, and each check's suggested commands once, keyed by check type,
+    where the JSON report repeats them for every finding. A folder report's videos[].files get
+    the same form. The JSON report is not changed.
+    """
+    toon = dict(report_data, files=toon_check_files(report_data["files"], full))
+    if "videos" in report_data:
+        toon["videos"] = [
+            dict(video, files=toon_check_files(video["files"], full)) for video in report_data["videos"]
+        ]
+    return toon
 
 
 def run_check(
@@ -5507,15 +5518,39 @@ def run_check_folder(
     elif args.axi:
         print(encode_toon(toon_check_report(report_data, args.full)))
     else:
-        for video, error, checked in results:
-            if error is not None:
-                print(f"{video}: not checked: {error}")
-            for report, s in checked:
-                for line in check_report_lines(report, s):
-                    print(line)
+        for line in check_folder_report_lines(report_data["videos"], [checked for _, _, checked in results]):
+            print(line)
     summary = report_data["summary"]
     not_checked = any(error is not None for _, error, _ in results)
     return 1 if summary["error"] or summary["warn"] or not_checked else 0
+
+
+def check_folder_report_lines(videos: List[Dict[str, Any]], checked: List[CheckedFiles]) -> List[str]:
+    """
+    The text report of --check DIR: per video a line with its finding counts by severity (or
+    "not checked" and why), its files' reports indented under it, then one totals line: videos
+    checked, checked videos with an error or warn finding (info-only is clean), and not checked.
+    videos are the report's videos entries; checked holds each one's reports, in the same order.
+    """
+    lines = []
+    for video, video_checked in zip(videos, checked):
+        if video["error"] is not None:
+            lines.append(f"{video['path']}: not checked: {video['error']}")
+            continue
+        counts = video["summary"]
+        lines.append(
+            f"{video['path']}: {sum(counts.values())} finding(s) "
+            f"({counts['error']} error, {counts['warn']} warn, {counts['info']} info)"
+        )
+        for report, s in video_checked:
+            lines.extend(f"  {line}" for line in check_report_lines(report, s))
+    not_checked = sum(video["error"] is not None for video in videos)
+    with_findings = sum(video["summary"]["error"] + video["summary"]["warn"] > 0 for video in videos)
+    lines.append(
+        f"{len(videos)} video(s): {len(videos) - not_checked} checked, "
+        f"{with_findings} with findings, {not_checked} not checked"
+    )
+    return lines
 
 
 # ----------------------------------------------------------------------

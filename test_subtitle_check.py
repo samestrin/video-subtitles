@@ -599,12 +599,13 @@ class TestCheckFolder(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertEqual(err, "")
         lines = out.splitlines()
-        not_checked = [line for line in lines if "not checked" in line]
+        not_checked = [line for line in lines if ": not checked: " in line]
         self.assertEqual(len(not_checked), 2, out)
         self.assertTrue(not_checked[0].startswith(str(self.dir / "a.mp4")), out)
         self.assertTrue(not_checked[1].startswith(str(self.dir / "b.mp4")), out)
         self.assertIn("c.srt: 1 finding(s) (0 error, 1 warn, 0 info)", out)
         self.assertLess(out.index(str(self.dir / "b.mp4")), out.index("c.srt:"))
+        self.assertEqual(lines[-1], "3 video(s): 1 checked, 1 with findings, 2 not checked")
 
     def test_clean_folder_exits_0(self):
         self.video("a.mp4", "good.srt")
