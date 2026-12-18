@@ -629,6 +629,23 @@ class TestCheckFolder(unittest.TestCase):
                 self.assertEqual(code, EXIT_USAGE)
                 self.assertEqual(json.loads(out)["error"]["code"], "no_videos_found")
 
+    def test_unreadable_folder_is_a_usage_error(self):
+        self.video("a.mp4", "good.srt")
+        denied = PermissionError(13, "Permission denied", str(self.dir))
+        with mock.patch.object(video_subtitles, "discover_video_files", side_effect=denied):
+            code, out, err = self.run_folder([str(self.dir), "--check"])
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("Cannot read", err)
+
+    def test_toon_report_lists_every_video(self):
+        self.video("a.mp4", "good.srt")
+        self.video("b.mp4")
+        code, out, err = self.run_folder([str(self.dir), "--check", "--axi"])
+        self.assertEqual(code, 1, err)
+        self.assertIn("videos[2]:", out)
+        self.assertIn(f"path: {self.dir / 'b.mp4'}", out)
+        self.assertIn("No subtitle files for 'b.mp4'", out)
+
     def test_against_with_a_folder_is_a_usage_error_before_any_video_is_read(self):
         self.video("a.mp4", "good.srt")
         against = str(CHECK_FIXTURES / "good.srt")

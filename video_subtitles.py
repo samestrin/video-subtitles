@@ -4180,6 +4180,18 @@ def discover_video_files(input_target: Path) -> List[Path]:
     return []
 
 
+def output_dir_for(video_path: Path, input_path: Path, output_dir: Optional[Path]) -> Optional[Path]:
+    """
+    The folder a video's subtitle files go in under --output-dir (None: next to the video). For a
+    directory input the input tree is mirrored, so same-named videos in different folders don't collide.
+    """
+    if output_dir is None:
+        return None
+    if input_path.is_dir():
+        return output_dir / video_path.parent.relative_to(input_path)
+    return output_dir
+
+
 # ----------------------------------------------------------------------
 # Subtitle Quality Check (--check)
 # ----------------------------------------------------------------------
@@ -4231,7 +4243,11 @@ LANGUAGE_UNKNOWN = "skipped: language unknown"
 
 
 class CheckUsageError(Exception):
-    """A PATH --check cannot read (missing, a directory, unsupported or unreadable): exit code 2."""
+    """A PATH --check cannot read (missing, a folder with no videos, unsupported or unreadable): exit code 2."""
+
+    def __init__(self, message: str, code: str = "usage"):
+        super().__init__(message)
+        self.code = code
 
 
 class CheckAudio:
@@ -4918,7 +4934,7 @@ def check_targets(
     if not path.exists():
         raise CheckUsageError(f"'{path}' does not exist.")
     if path.is_dir():
-        raise CheckUsageError(f"'{path}' is a directory. --check takes one video or one .srt/.vtt file.")
+        raise CheckUsageError(f"'{path}' is a directory; pass a video or an .srt/.vtt file.")
     suffix = path.suffix.lower()
     if suffix in SUBTITLE_EXTENSIONS:
         return [path], None
@@ -4934,6 +4950,21 @@ def check_targets(
             raise CheckUsageError(f"No subtitle files for '{path.name}' in '{looked}'.")
         return files, path
     raise CheckUsageError(f"'{path}' is not a video or an .srt/.vtt file.")
+
+
+def check_folder_videos(folder: Path) -> List[Path]:
+    """The videos --check DIR reports on: those batch generation would process, sorted by path."""
+    try:
+        videos = discover_video_files(folder)
+    except OSError as e:
+        raise CheckUsageError(f"Cannot read '{folder}': {e}") from e
+    if not videos:
+        raise CheckUsageError(
+            f"No compatible video files found at '{folder}'. "
+            f"Supported extensions: {', '.join(sorted(VIDEO_EXTENSIONS))}",
+            "no_videos_found",
+        )
+    return videos
 
 
 def supplied_options(argv: Optional[Sequence[str]]) -> set:
@@ -5297,8 +5328,11 @@ def run_check(
     """
     --check: reads the subtitle files for args.input and prints their report. Writes nothing.
     --json prints {version, summary, files}: the schema of docs/check-report.md, version
-    CHECK_JSON_VERSION. Exit 0 when no finding is error or warn (info-only is clean), 1 when
-    one is, EXIT_USAGE (2) on usage errors and on a PATH it cannot read.
+    CHECK_JSON_VERSION. A folder checks every video discover_video_files finds, each on its own,
+    and adds videos: [{path, error, summary, files}]; a video that cannot be read or has no
+    subtitle files gets an error and the others are still checked. Exit 0 when no finding is
+    error or warn (info-only is clean) and every video was checked, 1 otherwise, EXIT_USAGE (2)
+    on usage errors, on a PATH it cannot read and on a folder with no videos.
     """
     supplied = supplied_options(argv)
     option_names = {
@@ -5317,30 +5351,68 @@ def run_check(
             tags.append(code)
     source = normalize_language_code(args.language)
     target = normalize_language_code(args.translate_to)
+    output_format = args.output_format if "output_format" in supplied else None
 
+    videos: Optional[List[Path]] = None
     try:
-        files, video = check_targets(
-            args.input, args.output_dir, args.output_format if "output_format" in supplied else None, tags
-        )
-        own_files = list(files)
-        if args.against is not None:
-            if args.against.suffix.lower() not in SUBTITLE_EXTENSIONS:
-                raise CheckUsageError(f"--against takes an .srt/.vtt file, not '{args.against}'.")
-            against, _ = check_targets(args.against)
+        if args.input.is_dir():
+            if args.against is not None:
+                raise CheckUsageError(
+                    f"--against compares one video or subtitle file; '{args.input}' is a folder."
+                )
+            videos = check_folder_videos(args.input)
         else:
-            against = []
-        loaded = [(path, load_check_cues(path), path in against) for path in files + against]
+            files, video = check_targets(args.input, args.output_dir, output_format, tags)
+            own_files = list(files)
+            if args.against is not None:
+                if args.against.suffix.lower() not in SUBTITLE_EXTENSIONS:
+                    raise CheckUsageError(f"--against takes an .srt/.vtt file, not '{args.against}'.")
+                against, _ = check_targets(args.against)
+            else:
+                against = []
+            loaded = [(path, load_check_cues(path), path in against) for path in files + against]
     except CheckUsageError as e:
         if args.axi:
-            print_axi_error(
-                "usage", str(e),
-                f"Pass an existing video, SRT or VTT path, for example: {' '.join(command_prefix(parser.prog))} movie.srt --check",
-                args.json,
+            hint = (
+                "Pass a folder that holds a supported video, or one video, SRT or VTT path."
+                if e.code == "no_videos_found"
+                else f"Pass an existing video, SRT or VTT path, for example: "
+                f"{' '.join(command_prefix(parser.prog))} movie.srt --check"
             )
+            print_axi_error(e.code, str(e), hint, args.json)
         else:
             print(f"{parser.prog}: error: {e}", file=sys.stderr)
         return EXIT_USAGE
 
+    if videos is not None:
+        return run_check_folder(args, supplied, videos, output_format, tags, source, target)
+    checked = check_loaded_files(args, supplied, own_files, video, loaded, source, target)
+    report_data = check_report_data(checked)
+    if args.json:
+        print(json.dumps(report_data, ensure_ascii=False, indent=2))
+    elif args.axi:
+        print(encode_toon(toon_check_report(report_data, args.full)))
+    else:
+        for report, s in checked:
+            for line in check_report_lines(report, s):
+                print(line)
+    summary = report_data["summary"]
+    return 1 if summary["error"] or summary["warn"] else 0
+
+
+CheckedFiles = List[Tuple[CheckReport, Dict[str, List[Dict[str, Any]]]]]
+
+
+def check_loaded_files(
+    args: argparse.Namespace,
+    supplied: set,
+    own_files: List[Path],
+    video: Optional[Path],
+    loaded: List[Tuple[Path, List[SubtitleCue], bool]],
+    source: Optional[str],
+    target: Optional[str],
+) -> CheckedFiles:
+    """Checks one --check target's loaded subtitle files: each file's report with its suggestions."""
     if video is not None:
         audio = read_check_audio(video)
         duration, media_skip = check_media_duration(video, audio)
@@ -5374,28 +5446,73 @@ def run_check(
             )
         reports.append((report, pair_source, pair_target, False))
 
-    suggestions = [
-        check_suggestions(report, args, supplied, video, language, pair_target, args.min_hole, translated)
+    return [
+        (report, check_suggestions(report, args, supplied, video, language, pair_target, args.min_hole, translated))
         for report, language, pair_target, translated in reports
     ]
-    summary = {
-        severity: sum(f["severity"] == severity for report, *_ in reports for f in report.findings)
+
+
+def check_summary(checked: CheckedFiles) -> Dict[str, int]:
+    """The finding counts by severity over the checked files."""
+    return {
+        severity: sum(f["severity"] == severity for report, _ in checked for f in report.findings)
         for severity in CHECK_SEVERITIES
     }
-    report_data = {
-        "version": CHECK_JSON_VERSION,
-        "summary": summary,
-        "files": [dict(report.to_dict(), suggestions=s) for (report, *_), s in zip(reports, suggestions)],
-    }
+
+
+def check_file_entries(checked: CheckedFiles) -> List[Dict[str, Any]]:
+    """The report's files entries: each file's report with its suggestions."""
+    return [dict(report.to_dict(), suggestions=s) for report, s in checked]
+
+
+def check_report_data(checked: CheckedFiles) -> Dict[str, Any]:
+    """The version-1 report of one --check target: {version, summary, files}."""
+    return {"version": CHECK_JSON_VERSION, "summary": check_summary(checked), "files": check_file_entries(checked)}
+
+
+def run_check_folder(
+    args: argparse.Namespace,
+    supplied: set,
+    videos: List[Path],
+    output_format: Optional[str],
+    tags: Sequence[str],
+    source: Optional[str],
+    target: Optional[str],
+) -> int:
+    """
+    --check DIR: checks each video on its own, with its subtitle files looked up where batch
+    generation writes them (output_dir_for). A video that cannot be read or has no subtitle files
+    gets an error entry and is not checked; the others still are.
+    """
+    results: List[Tuple[Path, Optional[str], CheckedFiles]] = []
+    for video in videos:
+        try:
+            files, _ = check_targets(video, output_dir_for(video, args.input, args.output_dir), output_format, tags)
+            loaded = [(path, load_check_cues(path), False) for path in files]
+        except CheckUsageError as e:
+            results.append((video, str(e), []))
+            continue
+        results.append((video, None, check_loaded_files(args, supplied, files, video, loaded, source, target)))
+
+    report_data = check_report_data([pair for _, _, checked in results for pair in checked])
+    report_data["videos"] = [
+        {"path": str(video), "error": error, "summary": check_summary(checked), "files": check_file_entries(checked)}
+        for video, error, checked in results
+    ]
     if args.json:
         print(json.dumps(report_data, ensure_ascii=False, indent=2))
     elif args.axi:
         print(encode_toon(toon_check_report(report_data, args.full)))
     else:
-        for (report, *_), s in zip(reports, suggestions):
-            for line in check_report_lines(report, s):
-                print(line)
-    return 1 if summary["error"] or summary["warn"] else 0
+        for video, error, checked in results:
+            if error is not None:
+                print(f"{video}: not checked: {error}")
+            for report, s in checked:
+                for line in check_report_lines(report, s):
+                    print(line)
+    summary = report_data["summary"]
+    not_checked = any(error is not None for _, error, _ in results)
+    return 1 if summary["error"] or summary["warn"] or not_checked else 0
 
 
 # ----------------------------------------------------------------------
@@ -7053,24 +7170,18 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
 
     logger.info(f"Discovered {len(video_files)} video file(s) to process.")
 
-    def output_dir_for(video_path: Path) -> Optional[Path]:
-        # Mirror the input tree under --output-dir so same-named videos in different folders don't collide
-        if args.output_dir is None:
-            return None
-        if args.input.is_dir():
-            return args.output_dir / video_path.parent.relative_to(args.input)
-        return args.output_dir
-
     subtitle_formats = ["srt", "vtt"] if args.output_format == "both" else [args.output_format]
 
     # In two-pass mode the final files carry the target language tag
     output_tag = target_lang or args.sub_lang_tag
 
     def subtitle_paths(video_path: Path, tag: Optional[str]) -> dict[str, Path]:
-        return planned_subtitle_paths(video_path, args.output_format, output_dir_for(video_path), tag)
+        return planned_subtitle_paths(
+            video_path, args.output_format, output_dir_for(video_path, args.input, args.output_dir), tag
+        )
 
     def planned_outputs(video_path: Path) -> Tuple[dict[str, Path], Optional[Path]]:
-        target_dir = output_dir_for(video_path) or video_path.parent
+        target_dir = output_dir_for(video_path, args.input, args.output_dir) or video_path.parent
         sub_paths = subtitle_paths(video_path, output_tag)
         embed_path = None
         if args.embed and video_path.suffix.lower() in EMBED_SUBTITLE_CODECS:
@@ -7091,7 +7202,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
 
     outputs_by_name: dict[Tuple[Path, str], List[str]] = {}
     for vp in video_files:
-        outputs_by_name.setdefault((output_dir_for(vp) or vp.parent, vp.stem), []).append(vp.name)
+        out_dir = output_dir_for(vp, args.input, args.output_dir) or vp.parent
+        outputs_by_name.setdefault((out_dir, vp.stem), []).append(vp.name)
     for (out_dir, stem), names in outputs_by_name.items():
         if len(names) > 1:
             message = f"{', '.join(names)} share the output name '{stem}' in '{out_dir}'. Rename one of the inputs."
@@ -7326,7 +7438,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         result = TranscriptionResult(video_path, tag, 1.0, 0.0, cues)
         for fmt in subtitle_formats:
             exported = export_subtitles(
-                result=result, output_format=fmt, output_dir=output_dir_for(video_path), lang_tag=tag
+                result=result, output_format=fmt, output_dir=output_dir_for(video_path, args.input, args.output_dir), lang_tag=tag
             )
             record_axi_outputs(result, exported)
 
@@ -7446,7 +7558,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         """
         spoken, _ = spoken_language(video_path, args.language, model_loader=probe_model if local_probe else None)
         folders = [video_path.parent]
-        out_dir = output_dir_for(video_path)
+        out_dir = output_dir_for(video_path, args.input, args.output_dir)
         if out_dir is not None and out_dir.resolve() != video_path.parent.resolve():
             folders.append(out_dir)
         found = find_source_sidecars(video_path, folders)
@@ -7524,7 +7636,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                     exported = export_subtitles(
                         result=result,
                         output_format=fmt,
-                        output_dir=output_dir_for(video_path),
+                        output_dir=output_dir_for(video_path, args.input, args.output_dir),
                         lang_tag=source_lang,
                     )
                     record_axi_outputs(result, exported)
@@ -7582,7 +7694,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             exported = export_subtitles(
                 result=translated_result,
                 output_format=fmt,
-                output_dir=output_dir_for(video_path),
+                output_dir=output_dir_for(video_path, args.input, args.output_dir),
                 lang_tag=target_lang,
             )
             record_axi_outputs(translated_result, exported)
@@ -7624,7 +7736,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                     exported = export_subtitles(
                         result=result,
                         output_format=fmt,
-                        output_dir=output_dir_for(video_path),
+                        output_dir=output_dir_for(video_path, args.input, args.output_dir),
                         lang_tag=args.sub_lang_tag,
                     )
                     record_axi_outputs(result, exported)
