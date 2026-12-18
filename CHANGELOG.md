@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `--check` docs and tests (epic 11 T4, EST-12535): `docs/check.md` lists every flag `CHECK_OPTIONS` allows and `test_docs_check_readme.py` pins the list against the code; the exit-code line names a video that exists but cannot be read; the "settings to try" paragraph matches the per-finding suggestions and the corrected retry commands; `probe_media_duration` has a nan and inf test.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

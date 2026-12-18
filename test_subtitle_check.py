@@ -287,6 +287,21 @@ class TestMediaDuration(unittest.TestCase):
                 with mock.patch.object(video_subtitles.subprocess, "run", **kwargs):
                     self.assertIsNone(probe_media_duration(Path("clip.mp4")))
 
+    def test_probe_non_finite_output_is_none(self):
+        # ffprobe answers "nan" for some streams and "inf" for live or broken ones; float()
+        # parses all of them, so the math.isfinite guard is the only thing keeping them out
+        # of the report. This test pins that guard (EST-12535).
+        cases = {
+            "nan": subprocess.CompletedProcess([], 0, stdout="nan\n", stderr=""),
+            "inf": subprocess.CompletedProcess([], 0, stdout="inf\n", stderr=""),
+            "-inf": subprocess.CompletedProcess([], 0, stdout="-inf\n", stderr=""),
+        }
+        for name, proc in cases.items():
+            with self.subTest(name), \
+                    mock.patch.object(video_subtitles.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                    mock.patch.object(video_subtitles.subprocess, "run", return_value=proc):
+                self.assertIsNone(probe_media_duration(Path("clip.mp4")))
+
     def test_falls_back_to_the_extracted_wav(self):
         audio = CheckAudio(duration=8.25)
         with mock.patch.object(video_subtitles, "probe_media_duration", return_value=None):
