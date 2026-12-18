@@ -673,6 +673,35 @@ class TestCheckFolder(unittest.TestCase):
                          [[str(out_dir / "s01" / "e01.srt")], [str(out_dir / "s02" / "e01.srt")]])
         self.assertEqual([f["check"] for f in videos[0]["files"][0]["findings"]], ["overlap"])
 
+    def test_unreadable_mirrored_folder_is_one_videos_error(self):
+        library = self.dir / "library"
+        out_dir = self.dir / "subs"
+        self.video("library/s01/e01.mp4", "good.srt", out_dir / "s01")
+        self.video("library/s02/e01.mp4", "overlap.srt", out_dir / "s02")
+        real_iterdir = Path.iterdir
+
+        def deny(path):
+            if path == out_dir / "s01":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_iterdir(path)
+
+        with mock.patch.object(Path, "iterdir", deny):
+            code, out, err = self.run_folder([str(library), "--check", "--json", "--output-dir", str(out_dir)])
+        self.assertEqual(code, 1, err)
+        videos = json.loads(out)["videos"]
+        self.assertIn("Cannot read", videos[0]["error"])
+        self.assertEqual(videos[0]["files"], [])
+        self.assertIsNone(videos[1]["error"])
+        self.assertEqual([f["path"] for f in videos[1]["files"]], [str(out_dir / "s02" / "e01.srt")])
+
+    def test_unreadable_subtitle_folder_is_exit_2_for_one_video(self):
+        video = self.video("clip.mp4", "good.srt")
+        denied = PermissionError(13, "Permission denied", str(self.dir))
+        with mock.patch.object(Path, "iterdir", side_effect=denied):
+            code, out, err = self.run_folder([str(video), "--check"])
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("Cannot read", err)
+
     def test_output_dir_for_is_shared_with_batch(self):
         library, out_dir = Path("/lib"), Path("/out")
         video = library / "s01" / "e01.mp4"
