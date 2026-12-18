@@ -162,21 +162,55 @@ def allowed_options_paragraph(section: str) -> str:
     return ""
 
 
-def check_option_list(section: str) -> list:
-    """Problems with the allowed-options list: every CHECK_OPTIONS flag must be in the list.
+def allowed_options_list_text(paragraph: str):
+    """The flag-list text of the allowed-options paragraph (after "plus"), or None.
 
-    Scoped to the allowed-options paragraph, not the whole section: a flag quoted somewhere
-    else on the page (a retry suggestion, for example) is not the same as documenting it as
-    allowed, and must still fail here. Kept apart from required_items so the flag texts,
-    which repeat flags the paragraphs also quote, cannot confuse the per-item removal test.
+    The list runs from "plus" up to the sentence period that ends it, so flags quoted
+    elsewhere in the paragraph (the closing TOON note, for example) are not list members.
     """
+    if not paragraph:
+        return None
+    match = re.search(r"\bplus (.*?)\.", paragraph, re.S)
+    return match.group(1) if match else None
+
+
+def check_option_list(section: str) -> list:
+    """Problems with the allowed-options list, compared as sets of flag tokens.
+
+    Scoped to the allowed-options paragraph, not the whole section, and compared as a set of
+    backticked flag tokens, not substrings: a flag quoted elsewhere on the page (a retry
+    suggestion), or hidden inside a longer flag (`--fill-gaps` inside `--fill-gaps-url`) or
+    another sentence (`--axi` in the TOON note), must not keep the pin green when the flag
+    leaves or joins the documented list. The bare PATH token is checked separately for the
+    input dest. Kept apart from required_items so the flag texts, which repeat flags the
+    paragraphs also quote, cannot confuse the per-item removal test.
+    """
+    expected = {flag for dest, flag in check_option_flags().items() if dest != "input"}
     paragraph = allowed_options_paragraph(section)
-    return [
-        f"the allowed-options list of the Check your subtitles section is missing the `{flag}` "
-        "--check option"
-        for flag in sorted(set(check_option_flags().values()))
-        if flag not in paragraph
+    list_text = allowed_options_list_text(paragraph)
+    if list_text is None:
+        return [
+            f"the allowed-options list of the Check your subtitles section is missing the "
+            f"`{flag}` --check option"
+            for flag in sorted(expected)
+        ]
+    documented = set(re.findall(r"`(--[a-z0-9-]+)`", list_text))
+    problems = [
+        f"the allowed-options list of the Check your subtitles section is missing the "
+        f"`{flag}` --check option"
+        for flag in sorted(expected - documented)
     ]
+    problems.extend(
+        f"the allowed-options list of the Check your subtitles section lists `{flag}`, "
+        "which CHECK_OPTIONS does not allow"
+        for flag in sorted(documented - expected)
+    )
+    if "PATH" not in paragraph:
+        problems.append(
+            "the allowed-options list of the Check your subtitles section is missing the "
+            "PATH input"
+        )
+    return problems
 
 
 def check_documented_examples(section: str) -> list:
@@ -231,8 +265,14 @@ def known_good_page() -> str:
         for key, text in required_items().items()
         if key != "the read-only options rule"
     ]
-    allowed_options = ALLOWED_OPTIONS_MARKER + ": " + " ".join(
-        sorted(set(check_option_flags().values()))
+    flags = sorted(
+        flag for dest, flag in check_option_flags().items() if dest != "input"
+    )
+    allowed_options = (
+        ALLOWED_OPTIONS_MARKER
+        + ": the input PATH itself, plus "
+        + ", ".join(f"`{flag}`" for flag in flags)
+        + ". An option that would write files is a usage error."
     )
     return (
         PAGE_HEADING
@@ -362,6 +402,62 @@ class TestCheckDocs(unittest.TestCase):
         self.assertIn(
             "the allowed-options list of the Check your subtitles section is missing the "
             "`--beam-size` --check option",
+            problems,
+        )
+
+    def test_a_flag_dropped_from_the_list_but_hidden_in_a_longer_flag_fails(self):
+        # Reviewer regression (EST-12535, second round): `--fill-gaps` is a substring of
+        # `--fill-gaps-url` and `--fill-gaps-model`, and the settings-to-try paragraph also
+        # quotes `--fill-gaps`, so a substring pin stayed green when the standalone flag
+        # left the documented list. The set comparison must catch it.
+        real_page = CHECK_PAGE.read_text(encoding="utf-8")
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(check_check_docs(real_page, changelog), [])
+        paragraph = allowed_options_paragraph(check_section(real_page))
+        bad_paragraph = paragraph.replace("`--fill-gaps`, ", "", 1)
+        self.assertNotEqual(bad_paragraph, paragraph)
+        self.assertIn("`--fill-gaps-url`", bad_paragraph)  # the longer flags stay
+        self.assertIn("`--fill-gaps-model`", bad_paragraph)
+        self.assertIn("`--fill-gaps`", real_page)  # still quoted elsewhere on the page
+        problems = check_check_docs(real_page.replace(paragraph, bad_paragraph, 1), changelog)
+        self.assertIn(
+            "the allowed-options list of the Check your subtitles section is missing the "
+            "`--fill-gaps` --check option",
+            problems,
+        )
+
+    def test_a_flag_dropped_from_the_list_but_quoted_in_another_sentence_fails(self):
+        # Reviewer regression (EST-12535, second round): the closing sentence of the same
+        # paragraph ("`--axi` gives the same report as TOON") kept the `--axi` substring
+        # present after the flag left the list. The list text ends at its sentence period,
+        # so the trailing sentence cannot stand in for a list member.
+        real_page = CHECK_PAGE.read_text(encoding="utf-8")
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(check_check_docs(real_page, changelog), [])
+        paragraph = allowed_options_paragraph(check_section(real_page))
+        bad_paragraph = paragraph.replace("`--axi`, ", "", 1)
+        self.assertNotEqual(bad_paragraph, paragraph)
+        self.assertIn("`--axi` gives the same report as TOON", bad_paragraph)
+        problems = check_check_docs(real_page.replace(paragraph, bad_paragraph, 1), changelog)
+        self.assertIn(
+            "the allowed-options list of the Check your subtitles section is missing the "
+            "`--axi` --check option",
+            problems,
+        )
+
+    def test_a_flag_added_to_the_list_without_a_check_options_dest_fails(self):
+        # The other direction of the set comparison: a flag documented as allowed without
+        # being in CHECK_OPTIONS is drift too, and must be reported as extra.
+        real_page = CHECK_PAGE.read_text(encoding="utf-8")
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(check_check_docs(real_page, changelog), [])
+        paragraph = allowed_options_paragraph(check_section(real_page))
+        bad_paragraph = paragraph.replace("plus ", "plus `--device`, ", 1)
+        self.assertNotEqual(bad_paragraph, paragraph)
+        problems = check_check_docs(real_page.replace(paragraph, bad_paragraph, 1), changelog)
+        self.assertIn(
+            "the allowed-options list of the Check your subtitles section lists "
+            "`--device`, which CHECK_OPTIONS does not allow",
             problems,
         )
 
