@@ -322,5 +322,207 @@ class TestExitCodes(ReportCase):
                 self.assertTrue(err)
 
 
+# Today's single-video report (clip.mp4 with clip.srt = overlap.srt), byte for byte, from before
+# --check took a folder (epic 13 T2): the folder report must not change it
+VIDEO_OVERLAP_JSON = """{
+  "version": 1,
+  "summary": {
+    "error": 0,
+    "warn": 1,
+    "info": 0
+  },
+  "files": [
+    {
+      "path": "clip.srt",
+      "findings": [
+        {
+          "id": "overlap:2",
+          "check": "overlap",
+          "severity": "warn",
+          "start": 1.0,
+          "end": 5.5,
+          "cues": [
+            1,
+            2
+          ],
+          "evidence": "cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends"
+        }
+      ],
+      "skipped": {
+        "speech_hole": "skipped: no audio",
+        "music_hole": "skipped: no audio",
+        "language_drift": "skipped: language unknown"
+      },
+      "suggestions": {
+        "overlap:2": []
+      }
+    }
+  ]
+}
+"""
+
+VIDEO_OVERLAP_TOON = """version: 1
+summary:
+  error: 0
+  warn: 1
+  info: 0
+files[1]:
+  - path: clip.srt
+    findings[1]:
+      - id: "overlap:2"
+        check: overlap
+        severity: warn
+        start: 1.0
+        end: 5.5
+        cues[2]: 1,2
+        evidence: "cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends"
+    skipped:
+      speech_hole: "skipped: no audio"
+      music_hole: "skipped: no audio"
+      language_drift: "skipped: language unknown"
+    suggestions:
+      overlap: []
+"""
+
+NO_AUDIO = CheckAudio(skipped={"speech_hole": "skipped: no audio", "music_hole": "skipped: no audio"})
+
+# The three-video folder of epic 13 T1: a.mp4 cannot be read, b.mp4 has no subtitle files and
+# c.mp4 has an overlap
+FOLDER_REPORT = (
+    "a.mp4: not checked: Cannot read 'a.srt': [Errno 13] Permission denied: 'a.srt'\n"
+    "b.mp4: not checked: No subtitle files for 'b.mp4' in '.'.\n"
+    "c.mp4: 1 finding(s) (0 error, 1 warn, 0 info)\n"
+    + "".join("  " + line + "\n" for line in VIDEO_OVERLAP_REPORT.replace("clip.srt", "c.srt").splitlines())
+    + "3 video(s): 1 checked, 1 with findings, 2 not checked\n"
+)
+
+
+class TestSingleVideoUnchanged(ReportCase):
+    """A single video's report, text, JSON and TOON, is byte-identical to the one before folders."""
+
+    def run_video(self, extra):
+        self.copy(CHECK_FIXTURES / "overlap.srt", "clip.srt")
+        (self.dir / "clip.mp4").write_bytes(b"dummy")
+        with mock.patch.object(video_subtitles, "read_check_audio", return_value=NO_AUDIO), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=40.0):
+            return self.run_check(["clip.mp4", "--check", *extra])
+
+    def test_text(self):
+        self.assertEqual(self.run_video([]), (1, VIDEO_OVERLAP_REPORT, ""))
+
+    def test_json(self):
+        self.assertEqual(self.run_video(["--json"]), (1, VIDEO_OVERLAP_JSON, ""))
+        self.assertEqual(self.run_video(["--axi", "--json"]), (1, VIDEO_OVERLAP_JSON, ""))
+
+    def test_toon(self):
+        self.assertEqual(self.run_video(["--axi"]), (1, VIDEO_OVERLAP_TOON, ""))
+
+
+def documented_folder_report():
+    """The folder report example in docs/check-report.md: the JSON block with a videos key."""
+    text = (Path(video_subtitles.__file__).resolve().parent / "docs" / "check-report.md").read_text(encoding="utf-8")
+    blocks = [json.loads(block) for block in text.split("```json\n")[1:] for block in [block.split("```")[0]]]
+    (folder,) = [block for block in blocks if "videos" in block]
+    return text, folder
+
+
+class TestFolderReport(ReportCase):
+    """--check DIR: the report grouped per video with a totals footer, and its exit code (epic 13 T2)."""
+
+    def video(self, name, subtitle=None):
+        (self.dir / name).write_bytes(b"dummy")
+        if subtitle is not None:
+            self.copy(CHECK_FIXTURES / subtitle, Path(name).stem + ".srt")
+
+    def run_folder(self, extra, unreadable=(), duration=40.0):
+        real_open = Path.open
+
+        def deny(path, *args, **kwargs):
+            if path in unreadable:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", deny), \
+                mock.patch.object(video_subtitles, "read_check_audio", return_value=NO_AUDIO), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=duration):
+            return self.run_check([".", "--check", *extra])
+
+    def three_videos(self, extra):
+        self.video("a.mp4", "good.srt")
+        self.video("b.mp4")
+        self.video("c.mp4", "overlap.srt")
+        return self.run_folder(extra, unreadable={Path("a.srt")})
+
+    def test_text_report_groups_per_video_with_a_totals_footer(self):
+        self.assertEqual(self.three_videos([]), (1, FOLDER_REPORT, ""))
+
+    def test_footer_counts(self):
+        cases = {
+            "all clean": ({"a.mp4": "good.srt", "b.mp4": "good.srt"}, 0,
+                          "2 video(s): 2 checked, 0 with findings, 0 not checked"),
+            "one with findings": ({"a.mp4": "good.srt", "b.mp4": "overlap.srt"}, 1,
+                                  "2 video(s): 2 checked, 1 with findings, 0 not checked"),
+            "one not checked": ({"a.mp4": "good.srt", "b.mp4": None}, 1,
+                                "2 video(s): 1 checked, 0 with findings, 1 not checked"),
+        }
+        for name, (videos, expected_code, footer) in cases.items():
+            with self.subTest(name=name):
+                for path in self.dir.iterdir():
+                    path.unlink()
+                for video, subtitle in videos.items():
+                    self.video(video, subtitle)
+                code, out, err = self.run_folder([])
+                self.assertEqual((code, err), (expected_code, ""))
+                self.assertEqual(out.splitlines()[-1], footer)
+
+    def test_info_only_video_is_clean_and_has_no_findings_in_the_footer(self):
+        self.video("a.mp4")
+        self.copy(FIXTURES / "lang_gate" / "es_short_english_song.srt", "a.es.srt")
+        code, out, err = self.run_folder([], duration=120.0)
+        self.assertEqual((code, err), (0, ""))
+        self.assertIn("a.mp4: 1 finding(s) (0 error, 0 warn, 1 info)\n", out)
+        self.assertEqual(out.splitlines()[-1], "1 video(s): 1 checked, 0 with findings, 0 not checked")
+
+    def test_folder_json_matches_the_documented_shape(self):
+        code, out, err = self.three_videos(["--json"])
+        self.assertEqual((code, err), (1, ""))
+        data = json.loads(out)
+        text, documented = documented_folder_report()
+        self.assertEqual(list(data), list(documented))
+        self.assertEqual(set(data["summary"]), set(documented["summary"]))
+        documented_video_keys = {tuple(video) for video in documented["videos"]}
+        self.assertEqual(len(documented_video_keys), 1)
+        self.assertEqual([tuple(video) for video in data["videos"]], [*documented_video_keys] * 3)
+        self.assertEqual({type(video["error"]) for video in documented["videos"]}, {str, type(None)})
+        file_keys = {key for file in documented["files"] for key in file}
+        for video in data["videos"]:
+            self.assertTrue(video["error"] is None or isinstance(video["error"], str))
+            self.assertEqual(set(video["summary"]), set(documented["summary"]))
+            for file in video["files"]:
+                self.assertLessEqual(set(file), file_keys)
+        # files is every file report of every video, in video order; summary totals them
+        self.assertEqual(data["files"], [file for video in data["videos"] for file in video["files"]])
+        for severity in data["summary"]:
+            self.assertEqual(data["summary"][severity], sum(v["summary"][severity] for v in data["videos"]))
+        for field in ("videos", "videos[].path", "videos[].error", "videos[].summary", "videos[].files"):
+            self.assertIn(f"| `{field}` |", text)
+
+    def test_folder_toon_projects_every_videos_files(self):
+        code, out, err = self.three_videos(["--axi"])
+        self.assertEqual((code, err), (1, ""))
+        self.assertIn("videos[3]:", out)
+        # The checked video's file is projected like the top-level files: suggestions by check type
+        self.assertEqual(out.count("      overlap: []\n"), 1)  # top-level files entry
+        self.assertEqual(out.count("          overlap: []\n"), 1)  # videos[].files entry
+        self.assertNotIn('"overlap:2": []', out)
+
+    def test_exit_codes(self):
+        self.video("a.mp4", "good.srt")
+        self.assertEqual(self.run_folder([])[0], 0)
+        self.video("b.mp4")
+        self.assertEqual(self.run_folder([])[0], 1)
+        self.assertEqual(self.run_folder(["--overwrite"])[0], EXIT_USAGE)
+
+
 if __name__ == "__main__":
     unittest.main()
