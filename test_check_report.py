@@ -512,8 +512,9 @@ class TestFolderReport(ReportCase):
         self.assertEqual((code, err), (1, ""))
         self.assertIn("videos[3]:", out)
         # The checked video's file is projected like the top-level files: suggestions by check type
-        self.assertEqual(out.count("      overlap: []\n"), 1)  # top-level files entry
-        self.assertEqual(out.count("          overlap: []\n"), 1)  # videos[].files entry
+        lines = out.splitlines()
+        self.assertEqual(lines.count("      overlap: []"), 1)  # top-level files entry
+        self.assertEqual(lines.count("          overlap: []"), 1)  # videos[].files entry
         self.assertNotIn('"overlap:2": []', out)
 
     def test_exit_codes(self):

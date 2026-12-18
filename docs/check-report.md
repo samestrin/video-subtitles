@@ -77,12 +77,111 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 | `suggestions[][].template` | boolean | `true` when the command carries a labelled placeholder and is not runnable as printed. |
 | `suggestions[][].label` | string or null | An extra report label, such as `alternative engine (Parakeet)`; null when there is none. |
 
+## Folder report
+
+`--check DIR` checks every video in the folder (and its subfolders) that batch generation would process, each on its own, in path order. The text report puts each video's line first, with its finding counts, and indents that video's file blocks under it. A video that cannot be checked gets one `not checked` line saying why. One totals line ends the report:
+
+```text
+season1/e01.mp4: not checked: No subtitle files for 'e01.mp4' in 'season1'.
+season1/e02.mp4: 1 finding(s) (0 error, 1 warn, 0 info)
+  season1/e02.srt: 1 finding(s) (0 error, 1 warn, 0 info)
+    overlap (1):
+      [warn] overlap 00:00:01,000 --> 00:00:05,500: cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends
+    speech_hole: skipped: no audio
+    music_hole: skipped: no audio
+    language_drift: skipped: language unknown
+2 video(s): 1 checked, 1 with findings, 1 not checked
+```
+
+In the totals line, `checked` counts the videos whose subtitle files were read, `with findings` the checked videos with at least one `error` or `warn` finding (an `info`-only video is clean), and `not checked` the videos that could not be read or have no subtitle files.
+
+`--json` keeps every version-1 key and adds `videos`. `summary` and `files` cover every video, so a tool that reads only `files` sees every file report. A single video or subtitle file has no `videos` key; its report is exactly the one above.
+
+```json
+{
+  "version": 1,
+  "summary": {"error": 0, "warn": 1, "info": 0},
+  "files": [
+    {
+      "path": "season1/e02.srt",
+      "findings": [
+        {
+          "id": "overlap:2",
+          "check": "overlap",
+          "severity": "warn",
+          "start": 1.0,
+          "end": 5.5,
+          "cues": [1, 2],
+          "evidence": "cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends"
+        }
+      ],
+      "skipped": {
+        "speech_hole": "skipped: no audio",
+        "music_hole": "skipped: no audio",
+        "language_drift": "skipped: language unknown"
+      },
+      "suggestions": {
+        "overlap:2": []
+      }
+    }
+  ],
+  "videos": [
+    {
+      "path": "season1/e01.mp4",
+      "error": "No subtitle files for 'e01.mp4' in 'season1'.",
+      "summary": {"error": 0, "warn": 0, "info": 0},
+      "files": []
+    },
+    {
+      "path": "season1/e02.mp4",
+      "error": null,
+      "summary": {"error": 0, "warn": 1, "info": 0},
+      "files": [
+        {
+          "path": "season1/e02.srt",
+          "findings": [
+            {
+              "id": "overlap:2",
+              "check": "overlap",
+              "severity": "warn",
+              "start": 1.0,
+              "end": 5.5,
+              "cues": [1, 2],
+              "evidence": "cue 2 starts at 00:00:03,000, 1.000 s before cue 1 ends"
+            }
+          ],
+          "skipped": {
+            "speech_hole": "skipped: no audio",
+            "music_hole": "skipped: no audio",
+            "language_drift": "skipped: language unknown"
+          },
+          "suggestions": {
+            "overlap:2": []
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `summary` | object | Finding counts by severity across every video. |
+| `files` | array | Every file report of every video, in video order. |
+| `videos` | array | Folder reports only: one entry per video, in path order. |
+| `videos[].path` | string | The video. |
+| `videos[].error` | string or null | Why the video was not checked (it cannot be read, or has no subtitle files); null when it was checked. |
+| `videos[].summary` | object | That video's finding counts by severity. All zero when it was not checked. |
+| `videos[].files` | array | That video's file reports, the same entries as in `files`. Empty when it was not checked. |
+
 ## AXI TOON report
 
 `--check --axi` prints the version-1 object as TOON (specification 4.4), sized for an agent's context. It is a projection of the JSON report, not the same object:
 
 - `files[].findings` lists at most 50 findings per file. When a file has more, the file also gets `shown` (for example `"50 of 120"`) and `hint` (`"Pass --full to list all 120 findings."`). `--full` lists every finding and adds neither field.
 - `files[].suggestions` is keyed by check type (for example `hole`), once per check among the findings shown, instead of by finding id. The commands are the same ones the JSON report gives each finding of that check.
+- A folder report's `videos[].files` get the same form as `files`.
 - Every other field, `summary` included, is the same as in the JSON report, so the counts cover every finding, shown or not.
 
 `--check --json` (with or without `--axi`) prints the JSON form above, unchanged: every finding and suggestions keyed by finding id; `--full` cannot be combined with `--json`. AXI mode is also selected automatically when stdout is not a terminal, so a piped `--check` defaults to TOON unless `--json` is present or `VIDEO_SUBTITLES_OUTPUT=human` keeps the human report. The exit code does not change with the encoding. See [AXI output mode](axi.md).
@@ -91,6 +190,6 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Checking completed with no `error` or `warn` finding. An `info`-only report counts as clean. |
-| 1 | Checking completed with at least one `error` or `warn` finding. |
-| 2 | A usage error (for example `--check` with a flag that would write files, or `--against` without `--check`), or a PATH that is missing, unreadable, unsupported or a directory. Check-mode loading failures never reuse generation's exit code 1. |
+| 0 | Checking completed with no `error` or `warn` finding. An `info`-only report counts as clean. For a folder, every video was checked and is clean. |
+| 1 | Checking completed with at least one `error` or `warn` finding. For a folder, also when any video was not checked. |
+| 2 | A usage error (for example `--check` with a flag that would write files, `--against` without `--check`, or `--against` with a folder), a PATH that is missing, unreadable or unsupported, or a folder with no videos (`no_videos_found`). Check-mode loading failures never reuse generation's exit code 1. |
