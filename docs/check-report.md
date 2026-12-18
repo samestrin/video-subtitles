@@ -79,7 +79,7 @@ overlap.srt: 1 finding(s) (0 error, 1 warn, 0 info)
 
 ## Folder report
 
-`--check DIR` checks every video in the folder (and its subfolders) that batch generation would process, each on its own, in path order. The text report puts each video's line first, with its finding counts, and indents that video's file blocks under it. A video that cannot be checked gets one `not checked` line saying why. One totals line ends the report:
+`--check DIR` checks every video in the folder (and its subfolders) that batch generation would process, each on its own, in path order. The text report puts each video's line first, with its finding counts, and indents that video's file blocks under it. A video that cannot be checked gets one `not checked` line saying why. A subfolder that cannot be read is never skipped silently: it gets its own `not checked` line (`Cannot read folder '<path>': ...`), in path order, so the run exits 1. One totals line ends the report:
 
 ```text
 season1/e01.mp4: not checked: No subtitle files for 'e01.mp4' in 'season1'.
@@ -93,7 +93,7 @@ season1/e02.mp4: 1 finding(s) (0 error, 1 warn, 0 info)
 2 video(s): 1 checked, 1 with findings, 1 not checked
 ```
 
-In the totals line, `checked` counts the videos whose subtitle files were read, `with findings` the checked videos with at least one `error` or `warn` finding (an `info`-only video is clean), and `not checked` the videos that could not be read or have no subtitle files.
+In the totals line, `checked` counts the videos whose subtitle files were read, `with findings` the checked videos with at least one `error` or `warn` finding (an `info`-only video is clean), and `not checked` the videos that could not be read or have no subtitle files, plus each unreadable subfolder.
 
 `--json` keeps every version-1 key and adds `videos`. `summary` and `files` cover every video, so a tool that reads only `files` sees every file report. A single video or subtitle file has no `videos` key; its report is exactly the one above.
 
@@ -170,8 +170,8 @@ In the totals line, `checked` counts the videos whose subtitle files were read, 
 | `summary` | object | Finding counts by severity across every video. |
 | `files` | array | Every file report of every video, in video order. |
 | `videos` | array | Folder reports only: one entry per video, in path order. |
-| `videos[].path` | string | The video. |
-| `videos[].error` | string or null | Why the video was not checked (it cannot be read, or has no subtitle files); null when it was checked. |
+| `videos[].path` | string | The video, or a subfolder that could not be read (its `error` says so). |
+| `videos[].error` | string or null | Why the video was not checked (it cannot be read, or has no subtitle files), or `Cannot read folder '<path>': ...` for an unreadable subfolder; null when it was checked. |
 | `videos[].summary` | object | That video's finding counts by severity. All zero when it was not checked. |
 | `videos[].files` | array | That video's file reports, the same entries as in `files`. Empty when it was not checked. |
 
@@ -180,7 +180,7 @@ In the totals line, `checked` counts the videos whose subtitle files were read, 
 `--check --axi` prints the version-1 object as TOON (specification 4.4), sized for an agent's context. It is a projection of the JSON report, not the same object:
 
 - `files[].findings` lists at most 50 findings per file. When a file has more, the file also gets `shown` (for example `"50 of 120"`) and `hint` (`"Pass --full to list all 120 findings."`). `--full` lists every finding and adds neither field.
-- `files[].suggestions` is keyed by check type (for example `hole`), once per check among the findings shown, instead of by finding id. The commands are the same ones the JSON report gives each finding of that check.
+- `files[].suggestions` is keyed by check type (for example `speech_hole` or `music_hole`), once per check among the findings shown, instead of by finding id. The commands are the same ones the JSON report gives each finding of that check.
 - A folder report's `videos[].files` get the same form as `files`.
 - Every other field, `summary` included, is the same as in the JSON report, so the counts cover every finding, shown or not.
 

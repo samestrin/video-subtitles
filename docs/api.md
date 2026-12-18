@@ -20,7 +20,7 @@ A request needs exactly one way in: a demo code, or a visitor key with its prese
 
 | Header | Needed with | Meaning |
 | --- | --- | --- |
-| `X-Demo-Code` | nothing else | The demo gateway's virtual key. The service sends it to `DEMO_GATEWAY_URL` with the `demo` preset's models; with that variable unset, demo codes are refused with `demo_unavailable`. |
+| `X-Demo-Code` | nothing else | The demo gateway's virtual key. The service sends it to `DEMO_GATEWAY_URL` with the `demo` preset's models; with that variable unset, demo codes are refused with `demo_unavailable`. Plain `http` is accepted only for a LAN host (a private IP, `localhost`, or a name ending `.lan`, `.local`, `.internal` or `.localhost`); any other URL must be `https`. A URL that breaks this rule is treated as unset: demo codes are refused the same way and the service logs a warning that names the rule, never the URL. |
 | `X-Model-Key` | `X-Model-Preset` | The visitor's own provider key. It is never echoed, logged or stored, and never shown in `repr`. |
 | `X-Model-Preset` | `X-Model-Key` | A preset id from `GET /v1/presets`, for example `openai` or `groq`. The base URL always comes from the presets file, never from the request, so a request cannot choose where its key or audio goes. The presets file only accepts public `https://` URLs: a loopback, private or link-local address, `localhost`, or a name ending `.lan`, `.local`, `.internal` or `.localhost` stops the service at startup. |
 
@@ -118,7 +118,7 @@ Every non-200 answer is this object.
 | 429 | `too_many_jobs` | `MAX_CONCURRENT_JOBS` jobs are already running. The response carries a `Retry-After` header; retry later. |
 | 500 | `internal_error` | Anything unexpected. The fixed wording only; the exception text is logged as a fixed line with its type name, never its message. |
 | 502 | `stt_failed` | Speech-to-text failed (rejected visitor key, provider rate limit, provider 5xx). The provider's error text is dropped. |
-| 503 | `demo_unavailable` | A demo code was sent but `DEMO_GATEWAY_URL` is not set. Demo codes fail closed; they never fall back to a server-side key. |
+| 503 | `demo_unavailable` | A demo code was sent but `DEMO_GATEWAY_URL` is not set, or is treated as unset because it is neither `https` nor plain `http` to a LAN host (a private IP, `localhost`, `.lan`, `.local`, `.internal`, `.localhost`). Demo codes fail closed; they never fall back to a server-side key. |
 | 504 | `stt_timeout` | Speech-to-text did not answer within 120 s. |
 
 ## GET /v1/presets

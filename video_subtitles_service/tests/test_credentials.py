@@ -192,6 +192,12 @@ def test_invalid_gateway_fails_closed_without_echoing_it(client, fake_job, monke
     assert url not in caplog.text
 
 
+def test_invalid_gateway_warning_names_the_rule():
+    # The operator sees which URLs are accepted, not just that this one was not
+    for part in ("https", "plain http", "LAN host", "private IP", "localhost", ".lan", ".local", ".internal"):
+        assert part in credentials.INVALID_GATEWAY_URL_WARNING
+
+
 @pytest.mark.parametrize("url", [
     "https://gateway.example/v1",
     "http://127.0.0.1:8000/v1",

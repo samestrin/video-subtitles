@@ -390,6 +390,33 @@ class TestBatchDiscoveryAndPunctuation(unittest.TestCase):
         video.write_text("dummy", encoding="utf-8")
         self.assertEqual(discover_video_files(hidden_root), [video])
 
+    def test_discover_reports_unreadable_folders_instead_of_skipping_them(self):
+        video = self.temp_dir / "a.mp4"
+        video.write_text("dummy", encoding="utf-8")
+        locked = self.temp_dir / "locked"
+        errors = {
+            "top": PermissionError(13, "Permission denied", str(self.temp_dir)),
+            "sub": PermissionError(13, "Permission denied", str(locked)),
+            "gone": FileNotFoundError(2, "No such file or directory", str(self.temp_dir / "gone")),
+        }
+
+        def walk(names):
+            def fake_walk(top, onerror):
+                for name in names:
+                    onerror(errors[name])
+                yield str(top), [], ["a.mp4"]
+            return fake_walk
+
+        with mock.patch.object(video_subtitles.os, "walk", walk(["sub", "gone"])):
+            # Generation: an unreadable subfolder raises; a subfolder removed mid-walk is not an error
+            with self.assertRaises(PermissionError):
+                discover_video_files(self.temp_dir)
+            unreadable = []
+            self.assertEqual(discover_video_files(self.temp_dir, unreadable), [video])
+            self.assertEqual(unreadable, [(locked, errors["sub"])])
+        with mock.patch.object(video_subtitles.os, "walk", walk(["top"])), self.assertRaises(PermissionError):
+            discover_video_files(self.temp_dir, [])
+
 
 class TestDeviceDetection(unittest.TestCase):
     def test_device_resolution(self):

@@ -11,6 +11,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import socket
@@ -637,6 +638,48 @@ class TestCheckFolder(unittest.TestCase):
             code, out, err = self.run_folder([str(self.dir), "--check"])
         self.assertEqual((code, out), (EXIT_USAGE, ""))
         self.assertIn("Cannot read", err)
+
+    def locked(self, folder):
+        """chmod 000 FOLDER for this test; the cleanup restores it so the temp tree can be removed."""
+        if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            self.skipTest("needs a non-root POSIX user: root reads any folder")
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o755)
+        return folder
+
+    def test_unreadable_subfolder_is_a_not_checked_entry(self):
+        self.video("a.mp4", "good.srt")
+        self.video("locked/b.mp4", "good.srt")
+        self.video(".hidden/c.mp4")  # a hidden folder is skipped, never reported
+        locked = self.locked(self.dir / "locked")
+        self.locked(self.dir / ".hidden")
+        code, out, err = self.run_folder([str(self.dir), "--check", "--json"])
+        self.assertEqual(code, 1, err)
+        videos = json.loads(out)["videos"]
+        self.assertEqual([v["path"] for v in videos], [str(self.dir / "a.mp4"), str(locked)])
+        self.assertIsNone(videos[0]["error"])
+        self.assertIn(f"Cannot read folder '{locked}'", videos[1]["error"])
+        self.assertEqual(videos[1]["files"], [])
+        code, out, err = self.run_folder([str(self.dir), "--check"])
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"{locked}: not checked: Cannot read folder", out)
+        self.assertEqual(out.splitlines()[-1], "2 video(s): 1 checked, 0 with findings, 1 not checked")
+
+    def test_folder_whose_only_videos_are_unreadable_is_not_no_videos_found(self):
+        self.video("locked/b.mp4", "good.srt")
+        self.locked(self.dir / "locked")
+        code, out, err = self.run_folder([str(self.dir), "--check", "--axi", "--json"])
+        self.assertEqual(code, 1, err)
+        self.assertNotIn("error", json.loads(out))
+        self.assertIn("Cannot read folder", json.loads(out)["videos"][0]["error"])
+
+    def test_unreadable_top_folder_is_cannot_read_not_no_videos_found(self):
+        self.video("a.mp4", "good.srt")
+        self.locked(self.dir)
+        code, out, err = self.run_folder([str(self.dir), "--check"])
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn(f"Cannot read '{self.dir}'", err)
+        self.assertNotIn("No compatible video files", err)
 
     def test_toon_report_lists_every_video(self):
         self.video("a.mp4", "good.srt")
