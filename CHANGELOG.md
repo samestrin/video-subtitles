@@ -6,14 +6,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Added
-
-- Folder `--check` (epic 13, EST-12732): `--check` now accepts a folder and checks every video in it, reporting each video's result separately; a video that cannot be checked is listed as `not checked` instead of stopping the run. See `docs/check.md` for the folder form, its exit codes, and the folder report shape.
-
-### Fixed
-
-- `--check` docs and tests (epic 11 T4, EST-12535): `docs/check.md` lists every flag `CHECK_OPTIONS` allows and `test_docs_check_readme.py` pins the list against the code; the exit-code line names a video that exists but cannot be read; the "settings to try" paragraph matches the per-finding suggestions and the corrected retry commands; `probe_media_duration` has a nan and inf test.
-
 ## [0.5.0] - 2026-12-18
 
 ### Added
@@ -46,6 +38,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Opt-in real-key browser test in `web/tests/e2e/real-key.spec.js`, with shared helpers in `web/tests/helpers/real-key.js`, unit coverage in `web/tests/unit/real-key.test.js` and a `docs/web-demo.md` paragraph. Normal runs use a planted key against the mock service; a real visitor key is used only when `VISITOR_KEY` and `SERVICE_URL` are set outside CI. The test checks caption synchronization and that the key never appears in a request URL, the page, local storage or the service's answers.
 - README section "Run the real-key test against the hosted demo": how to run `web/tests/e2e/real-key.spec.js` against a hosted demo with `VISITOR_KEY` and `SERVICE_URL`, reading the key without echo and exporting it for the test process, then unsetting the variables afterwards. A new check in `test_web_docs.py` pins the section and the spec path against the file on disk.
+
+- Folder `--check` (epic 13, EST-12732): `--check` now accepts a folder and checks every video in it, reporting each video's result separately; a video that cannot be checked is listed as `not checked` instead of stopping the run. See `docs/check.md` for the folder form, its exit codes, and the folder report shape.
+- Known limit: when `--check` reads a tagged file `<name>.<lang>.srt` (written by `--sub-lang-tag`), its suggested retry writes `<name>.srt`, because `--check` does not take `--sub-lang-tag`. Add `--sub-lang-tag <lang>` to the retry by hand; a fix is planned for 0.6.0 (see "Known limits" in `docs/check.md`).
 
 ### Fixed
 
@@ -82,6 +77,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `--recommend` on a video with no `--language` and no audio-track language tag now runs the 30-second local Whisper probe with the default engine's local model, as `docs/engines.md` says, and releases that model before the engines are compared.
 - `--from-subs` with a list of languages no longer tries the spoken language first when it is not in the list: it tries only the listed languages, in list order, as `docs/translation.md` says, and its warning says the spoken language is not in the list instead of saying it has no subtitles. `auto` is unchanged.
 - `--from-subs` skips a sidecar file that cannot be read or parsed with a warning that names the file (never its text) and tries the next candidate, instead of failing the video.
+- `--check` docs and tests (epic 11 T4, EST-12535): `docs/check.md` lists every flag `CHECK_OPTIONS` allows and `test_docs_check_readme.py` pins the list against the code; the exit-code line names a video that exists but cannot be read; the "settings to try" paragraph matches the per-finding suggestions and the corrected retry commands; `probe_media_duration` has a nan and inf test.
+- Folder `--check` with `--output-dir` suggests retry commands that write to the video's mirrored folder (`--output-dir subs/s01` for a file read from `subs/s01/`), not to the top of `--output-dir`.
+- Docs: `docs/check.md` says a folder `--check` checks every video and exits 0 or 1 (2 only for a folder with no videos, `no_videos_found`), and the `PATH` help names the folder form; `docs/check.md` has a "Known limits" section.
+- The opt-in real-key browser test compares the sent key as a boolean, so a failure never prints it, and records no Playwright trace.
+- `--recommend` decides whether to rank by the reference once, from its normalized words: reference cues with no words in the clips (only `...` or `-`) now give `reference: none` and a ranking by agreement, instead of a report that claims the reference was used.
+- A chat API error (translation, the `--recommend` tie-break) no longer shows the API key when the server echoes it in its error body.
 
 ### Changed
 

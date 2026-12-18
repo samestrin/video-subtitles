@@ -3751,15 +3751,24 @@ def request_llm_json(
     try:
         resp = httpx.post(endpoint, json=body, headers=headers, timeout=timeout)
     except httpx.TimeoutException as e:
-        raise TranslationTimeout(f"Chat API request to {endpoint} timed out: {e}") from e
+        raise TranslationTimeout(
+            f"Chat API request to {endpoint} timed out: {_redact_api_key(e, api_key)}"
+        ) from _redacted_api_key_cause(e, api_key)
     except httpx.HTTPError as e:
-        raise TranslationError(f"Chat API request to {endpoint} failed: {e}") from e
+        raise TranslationError(
+            f"Chat API request to {endpoint} failed: {_redact_api_key(e, api_key)}"
+        ) from _redacted_api_key_cause(e, api_key)
+    # A server can echo the key in its error body; redact before cutting, so no part of it shows
     if resp.status_code != 200:
-        raise TranslationError(f"Chat API request failed [{resp.status_code}]: {resp.text[:300]}")
+        raise TranslationError(
+            f"Chat API request failed [{resp.status_code}]: {_redact_api_key(resp.text, api_key)[:300]}"
+        )
     try:
         content = resp.json()["choices"][0]["message"]["content"]
     except (ValueError, KeyError, IndexError, TypeError) as e:
-        raise TranslationError(f"Chat API reply has no message content: {resp.text[:300]}") from e
+        raise TranslationError(
+            f"Chat API reply has no message content: {_redact_api_key(resp.text, api_key)[:300]}"
+        ) from e
     if not isinstance(content, str):
         raise TranslationError("Chat API reply has no message content.")
     return _extract_json_object(content)
@@ -5500,13 +5509,16 @@ def run_check_folder(
     """
     results: List[Tuple[Path, Optional[str], CheckedFiles]] = []
     for video in videos:
+        output_dir = output_dir_for(video, args.input, args.output_dir)
         try:
-            files, _ = check_targets(video, output_dir_for(video, args.input, args.output_dir), output_format, tags)
+            files, _ = check_targets(video, output_dir, output_format, tags)
             loaded = [(path, load_check_cues(path), False) for path in files]
         except CheckUsageError as e:
             results.append((video, str(e), []))
             continue
-        results.append((video, None, check_loaded_files(args, supplied, files, video, loaded, source, target)))
+        # The video's retry commands write to its mirrored folder, the one its files were read from
+        video_args = argparse.Namespace(**{**vars(args), "output_dir": output_dir})
+        results.append((video, None, check_loaded_files(video_args, supplied, files, video, loaded, source, target)))
 
     report_data = check_report_data([pair for _, _, checked in results for pair in checked])
     report_data["videos"] = [
@@ -5914,7 +5926,7 @@ def score_engines(
     speech_regions: Sequence[Tuple[float, float]],
     language: Optional[str],
     reference: Optional[Sequence[SubtitleCue]] = None,
-) -> List[EngineScore]:
+) -> Tuple[List[EngineScore], bool]:
     """
     Scores and ranks the engines (names in the order of the engines config) on their clip
     transcriptions, with the epic 07 checks: a loop (check_loops error: a run of LOOP_GATE_MIN_RUN
@@ -5922,8 +5934,9 @@ def score_engines(
     clip fails the engine; speech holes (check_speech_holes on the speech inside each clip) are scored
     only. Agreement is an engine's mean symmetric WER against every other passing engine, clip by
     clip; the reference WER is against the reference cues inside each clip. Passing engines rank by
-    reference WER when the reference has text in a clip, else by agreement; failing engines follow.
-    Equal scores keep the order of names. Same input, same output.
+    reference WER when the reference has words in a clip, else by agreement; failing engines follow.
+    Equal scores keep the order of names. Same input, same output. Returns the ranked scores and
+    whether they rank by the reference (the one place that decides it, from the normalized words).
     """
     by_engine: Dict[str, Dict[int, ClipTranscription]] = {name: {} for name in names}
     for result in transcriptions:
@@ -5995,7 +6008,7 @@ def score_engines(
     ranked = [engine_score for _, engine_score in sorted(enumerate(scores), key=key)]
     for rank, engine_score in enumerate(ranked, 1):
         engine_score.rank = rank
-    return ranked
+    return ranked, use_reference
 
 
 def log_engine_scores(scores: Sequence[EngineScore], reference: bool) -> None:
@@ -6386,8 +6399,9 @@ def run_recommend(
                 max_lines=args.max_lines,
                 show_progress=not args.axi,
             )
-            scores = score_engines(names, transcriptions, sample.clips, sample.speech_regions, language, reference)
-            use_reference = any(clip_reference_texts(reference or [], sample.clips))
+            scores, use_reference = score_engines(
+                names, transcriptions, sample.clips, sample.speech_regions, language, reference
+            )
             if args.llm_url and args.llm_model:
                 scores = llm_tie_break(
                     scores, transcriptions, len(sample.clips), language, video.name, use_reference,
@@ -6625,7 +6639,8 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
         nargs="?",
         type=Path,
         help="Path to a video file or directory of videos (batch mode). "
-             "With --check: one video (its subtitle files are found by name) or one .srt/.vtt file. "
+             "With --check: one video (its subtitle files are found by name), one .srt/.vtt file, "
+             "or a folder (each video in it is checked on its own). "
              "Optional with --show-engines, which needs no video; omitted with --recommend, which takes the video.",
     )
     parser.add_argument(
