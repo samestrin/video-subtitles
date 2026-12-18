@@ -369,6 +369,7 @@ def test_no_credentials_is_refused_before_the_duration_check(client, job_root, a
     assert all_files(job_root) == []
 
 
+@needs_ffmpeg
 def test_unreadable_audio_is_422(client, job_root, audio_dir):
     path = audio_dir / "junk.mp3"
     path.write_bytes(b"not audio at all" * 100)

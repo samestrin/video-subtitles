@@ -2,7 +2,7 @@
 
 import pytest
 
-GATEWAY_URL = "https://gateway.test/v1"
+from video_subtitles_service.tests.support import GATEWAY_URL
 
 
 @pytest.fixture(autouse=True)
