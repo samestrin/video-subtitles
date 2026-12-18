@@ -441,9 +441,11 @@ class TestCheckMode(unittest.TestCase):
         binary.write_bytes(b"\xff\xfe\xfa\x00\x81")
         lonely = self.dir / "lonely.mp4"
         lonely.write_bytes(b"dummy")
+        (self.dir / "no_videos").mkdir()
+        shutil.copy(CHECK_FIXTURES / "good.srt", self.dir / "no_videos" / "good.srt")
         cases = {
             "missing": [str(self.dir / "missing.srt"), "--check"],
-            "directory": [str(self.dir), "--check"],
+            "directory without videos": [str(self.dir / "no_videos"), "--check"],
             "unsupported": [str(unsupported), "--check"],
             "garbage": [str(garbage), "--check"],
             "bad timecode": [str(bad_time), "--check"],
@@ -524,6 +526,195 @@ class TestCheckMode(unittest.TestCase):
         with no_network(), mock.patch.object(video_subtitles, "ensure_ffmpeg", side_effect=RuntimeError("no ffmpeg")):
             code, _, _ = run_main([str(CHECK_FIXTURES / "good.srt"), "--check"])
         self.assertEqual(code, 0)
+
+
+class TestCheckFolder(unittest.TestCase):
+    """--check DIR: every video batch mode would find, each checked on its own (epic 13 T1)."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="test_check_folder_"))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def video(self, relative, subtitle=None, subtitle_dir=None):
+        path = self.dir / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"dummy")
+        if subtitle is not None:
+            target = (subtitle_dir or path.parent) / f"{path.stem}.srt"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(CHECK_FIXTURES / subtitle, target)
+        return path
+
+    def run_folder(self, argv, unreadable=()):
+        real_open = Path.open
+
+        def deny(path, *args, **kwargs):
+            if path in unreadable:
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, *args, **kwargs)
+
+        with no_network(), mock.patch.object(Path, "open", deny), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=None):
+            return run_main(argv)
+
+    def test_every_video_gets_one_entry_in_sorted_order(self):
+        locked = self.video("e01.mp4", "good.srt")
+        self.video("e02.mp4")  # no subtitle files
+        self.video("e03.mp4", "overlap.srt")
+        self.video("e00_subtitled.mp4", "good.srt")  # an --embed output, not a source video
+        self.video(".hidden/e04.mp4", "good.srt")  # a hidden folder
+        code, out, err = self.run_folder([str(self.dir), "--check", "--json"], unreadable={locked})
+        self.assertEqual(code, 1, err)
+        data = json.loads(out)
+        videos = data["videos"]
+        self.assertEqual([Path(v["path"]).name for v in videos], ["e01.mp4", "e02.mp4", "e03.mp4"])
+        self.assertIn("Cannot read", videos[0]["error"])
+        self.assertEqual(videos[0]["files"], [])
+        self.assertIn("No subtitle files", videos[1]["error"])
+        self.assertEqual(videos[1]["files"], [])
+        # The two videos that cannot be checked come first and do not stop the third
+        self.assertIsNone(videos[2]["error"])
+        self.assertEqual([Path(f["path"]).name for f in videos[2]["files"]], ["e03.srt"])
+        self.assertEqual([f["check"] for f in videos[2]["files"][0]["findings"]], ["overlap"])
+        self.assertEqual(videos[2]["summary"], {"error": 0, "warn": 1, "info": 0})
+        self.assertEqual(data["files"], videos[2]["files"])
+        self.assertEqual(data["summary"], {"error": 0, "warn": 1, "info": 0})
+
+    def test_one_unreadable_video_does_not_stop_the_other_two(self):
+        self.video("a.mp4", "good.srt")
+        locked = self.video("b.mp4", "good.srt")
+        self.video("c.mp4", "overlap.srt")
+        code, out, err = self.run_folder([str(self.dir), "--check", "--json"], unreadable={locked})
+        self.assertEqual(code, 1, err)
+        videos = json.loads(out)["videos"]
+        self.assertEqual([Path(v["path"]).name for v in videos], ["a.mp4", "b.mp4", "c.mp4"])
+        self.assertEqual([v["error"] is None for v in videos], [True, False, True])
+        self.assertEqual([[Path(f["path"]).name for f in v["files"]] for v in videos], [["a.srt"], [], ["c.srt"]])
+
+    def test_text_report_covers_every_video(self):
+        locked = self.video("a.mp4", "good.srt")
+        self.video("b.mp4")
+        self.video("c.mp4", "overlap.srt")
+        code, out, err = self.run_folder([str(self.dir), "--check"], unreadable={locked})
+        self.assertEqual(code, 1, err)
+        self.assertEqual(err, "")
+        lines = out.splitlines()
+        not_checked = [line for line in lines if "not checked" in line]
+        self.assertEqual(len(not_checked), 2, out)
+        self.assertTrue(not_checked[0].startswith(str(self.dir / "a.mp4")), out)
+        self.assertTrue(not_checked[1].startswith(str(self.dir / "b.mp4")), out)
+        self.assertIn("c.srt: 1 finding(s) (0 error, 1 warn, 0 info)", out)
+        self.assertLess(out.index(str(self.dir / "b.mp4")), out.index("c.srt:"))
+
+    def test_clean_folder_exits_0(self):
+        self.video("a.mp4", "good.srt")
+        self.video("sub/b.mp4", "good.srt")
+        code, out, err = self.run_folder([str(self.dir), "--check", "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([v["error"] for v in json.loads(out)["videos"]], [None, None])
+
+    def test_folder_without_videos_is_no_videos_found(self):
+        empty = self.dir / "empty"
+        empty.mkdir()
+        subs_only = self.dir / "subs_only"
+        subs_only.mkdir()
+        shutil.copy(CHECK_FIXTURES / "good.srt", subs_only / "good.srt")
+        self.video("subs_only/clip_subtitled.mp4")
+        for folder in (empty, subs_only):
+            with self.subTest(folder=folder.name):
+                code, out, err = self.run_folder([str(folder), "--check"])
+                self.assertEqual((code, out), (EXIT_USAGE, ""))
+                self.assertIn("No compatible video files", err)
+                code, out, _ = self.run_folder([str(folder), "--check", "--axi", "--json"])
+                self.assertEqual(code, EXIT_USAGE)
+                self.assertEqual(json.loads(out)["error"]["code"], "no_videos_found")
+
+    def test_unreadable_folder_is_a_usage_error(self):
+        self.video("a.mp4", "good.srt")
+        denied = PermissionError(13, "Permission denied", str(self.dir))
+        with mock.patch.object(video_subtitles, "discover_video_files", side_effect=denied):
+            code, out, err = self.run_folder([str(self.dir), "--check"])
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("Cannot read", err)
+
+    def test_toon_report_lists_every_video(self):
+        self.video("a.mp4", "good.srt")
+        self.video("b.mp4")
+        code, out, err = self.run_folder([str(self.dir), "--check", "--axi"])
+        self.assertEqual(code, 1, err)
+        self.assertIn("videos[2]:", out)
+        self.assertIn(f"path: {self.dir / 'b.mp4'}", out)
+        self.assertIn("No subtitle files for 'b.mp4'", out)
+
+    def test_against_with_a_folder_is_a_usage_error_before_any_video_is_read(self):
+        self.video("a.mp4", "good.srt")
+        against = str(CHECK_FIXTURES / "good.srt")
+        with mock.patch.object(video_subtitles, "discover_video_files") as discover, \
+                mock.patch.object(video_subtitles, "read_check_audio") as read_audio:
+            code, out, err = self.run_folder([str(self.dir), "--check", "--against", against])
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("--against", err)
+        discover.assert_not_called()
+        read_audio.assert_not_called()
+
+    def test_output_dir_is_mirrored_per_video(self):
+        library = self.dir / "library"
+        out_dir = self.dir / "subs"
+        # Same file name in two seasons: each finds its own subtitles in its mirrored folder
+        self.video("library/s01/e01.mp4", "overlap.srt", out_dir / "s01")
+        self.video("library/s02/e01.mp4", "good.srt", out_dir / "s02")
+        shutil.copy(CHECK_FIXTURES / "loop.srt", out_dir / "e01.srt")  # the unmirrored place, not used
+        code, out, err = self.run_folder([str(library), "--check", "--json", "--output-dir", str(out_dir)])
+        self.assertEqual(code, 1, err)
+        videos = json.loads(out)["videos"]
+        self.assertEqual([v["path"] for v in videos], [str(library / "s01" / "e01.mp4"), str(library / "s02" / "e01.mp4")])
+        self.assertEqual([v["error"] for v in videos], [None, None])
+        self.assertEqual([[f["path"] for f in v["files"]] for v in videos],
+                         [[str(out_dir / "s01" / "e01.srt")], [str(out_dir / "s02" / "e01.srt")]])
+        self.assertEqual([f["check"] for f in videos[0]["files"][0]["findings"]], ["overlap"])
+
+    def test_unreadable_mirrored_folder_is_one_videos_error(self):
+        library = self.dir / "library"
+        out_dir = self.dir / "subs"
+        self.video("library/s01/e01.mp4", "good.srt", out_dir / "s01")
+        self.video("library/s02/e01.mp4", "overlap.srt", out_dir / "s02")
+        real_iterdir = Path.iterdir
+
+        def deny(path):
+            if path == out_dir / "s01":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_iterdir(path)
+
+        with mock.patch.object(Path, "iterdir", deny):
+            code, out, err = self.run_folder([str(library), "--check", "--json", "--output-dir", str(out_dir)])
+        self.assertEqual(code, 1, err)
+        videos = json.loads(out)["videos"]
+        self.assertIn("Cannot read", videos[0]["error"])
+        self.assertEqual(videos[0]["files"], [])
+        self.assertIsNone(videos[1]["error"])
+        self.assertEqual([f["path"] for f in videos[1]["files"]], [str(out_dir / "s02" / "e01.srt")])
+
+    def test_unreadable_subtitle_folder_is_exit_2_for_one_video(self):
+        video = self.video("clip.mp4", "good.srt")
+        denied = PermissionError(13, "Permission denied", str(self.dir))
+        with mock.patch.object(Path, "iterdir", side_effect=denied):
+            code, out, err = self.run_folder([str(video), "--check"])
+        self.assertEqual((code, out), (EXIT_USAGE, ""))
+        self.assertIn("Cannot read", err)
+
+    def test_output_dir_for_is_shared_with_batch(self):
+        library, out_dir = Path("/lib"), Path("/out")
+        video = library / "s01" / "e01.mp4"
+        self.assertIsNone(video_subtitles.output_dir_for(video, library, None))
+        self.assertEqual(video_subtitles.output_dir_for(video, video, out_dir), out_dir)
+        with mock.patch.object(Path, "is_dir", lambda path: path == library):
+            self.assertEqual(video_subtitles.output_dir_for(video, library, out_dir), out_dir / "s01")
+
+    def test_single_video_json_has_no_videos_key(self):
+        video = self.video("clip.mp4", "good.srt")
+        code, out, err = self.run_folder([str(video), "--check", "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(set(json.loads(out)), {"version", "summary", "files"})
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg and ffprobe")
