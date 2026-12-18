@@ -97,7 +97,7 @@ describe('keyLeaks', () => {
 // writes for the failed test (error-context.md above all, whose page snapshot
 // shows a password field's value) and none of its console output may hold it.
 describe('real-key.spec.js on a failure', () => {
-  const DUMMY_KEY = 'sk-dummy-real-key-for-output-check-9f3a7c';
+  const DUMMY_KEY = 'sk-fake-dummy-key-for-output-check-9f3a7c';
   let service;
   let statics;
   let outputDir;
