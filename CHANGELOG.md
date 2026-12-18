@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Folder `--check` (epic 13, EST-12732): `--check` accepts a folder and checks every video batch generation would process, each on its own in path order; `--output-dir` is mirrored the same way batch generation mirrors it. A video that cannot be read or has no subtitle files becomes a `not checked` entry and does not stop the run. The folder text report groups findings per video and ends with a totals line; `--json` and `--check --axi` keep every version-1 single-video key and add the `videos` array and folder summaries. Exit codes for a folder: 0 when every video is clean, 1 on any `error`/`warn` finding or an unchecked video, 2 for a usage error, an unreadable path or a folder with no videos; `--against` with a folder is a usage error. See `docs/check.md` and `docs/check-report.md`.
+
 ### Fixed
 
 - `--check` docs and tests (epic 11 T4, EST-12535): `docs/check.md` lists every flag `CHECK_OPTIONS` allows and `test_docs_check_readme.py` pins the list against the code; the exit-code line names a video that exists but cannot be read; the "settings to try" paragraph matches the per-finding suggestions and the corrected retry commands; `probe_media_duration` has a nan and inf test.
