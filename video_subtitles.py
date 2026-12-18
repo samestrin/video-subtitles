@@ -4163,8 +4163,14 @@ def embed_subtitles_into_container(
 # Batch Processing & Discovery
 # ----------------------------------------------------------------------
 
-def discover_video_files(input_target: Path) -> List[Path]:
-    """Resolves input path into a list of target video files."""
+def discover_video_files(
+    input_target: Path, unreadable: Optional[List[Tuple[Path, OSError]]] = None
+) -> List[Path]:
+    """
+    Resolves input path into a list of target video files. A folder it cannot read is never
+    skipped silently: its OSError is raised, unless UNREADABLE is given, which then collects each
+    unreadable subfolder with its error (the input folder itself still raises).
+    """
     if not input_target.exists():
         raise FileNotFoundError(f"Input path does not exist: {input_target}")
 
@@ -4175,16 +4181,31 @@ def discover_video_files(input_target: Path) -> List[Path]:
         return [input_target] if input_target.suffix.lower() in VIDEO_EXTENSIONS else []
 
     if input_target.is_dir():
-        found = [
-            p
-            for p in sorted(input_target.rglob("*"))
-            if p.is_file()
-            # Skip hidden files and anything inside hidden folders (e.g. .Trashes, .git)
-            and not any(part.startswith(".") for part in p.relative_to(input_target).parts)
-            and not p.stem.endswith("_subtitled")
-            and p.suffix.lower() in VIDEO_EXTENSIONS
-        ]
-        return found
+        def walk_error(error: OSError) -> None:
+            folder = Path(error.filename) if error.filename else input_target
+            if folder != input_target and isinstance(error, FileNotFoundError):
+                return  # a subfolder removed mid-walk holds nothing
+            if unreadable is None or folder == input_target:
+                raise error
+            unreadable.append((folder, error))
+
+        found = []
+        # Unlike rglob, os.walk reports a folder it cannot list instead of skipping it
+        for root, dirs, files in os.walk(input_target, onerror=walk_error):
+            # Skip hidden files and hidden folders (e.g. .Trashes, .git), without descending into them
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in files:
+                p = Path(root) / name
+                if (
+                    not name.startswith(".")
+                    and p.suffix.lower() in VIDEO_EXTENSIONS
+                    and not p.stem.endswith("_subtitled")
+                    and p.is_file()
+                ):
+                    found.append(p)
+        if unreadable is not None:
+            unreadable.sort(key=lambda item: item[0])
+        return sorted(found)
 
     return []
 
@@ -4964,19 +4985,23 @@ def check_targets(
     raise CheckUsageError(f"'{path}' is not a video or an .srt/.vtt file.")
 
 
-def check_folder_videos(folder: Path) -> List[Path]:
-    """The videos --check DIR reports on: those batch generation would process, sorted by path."""
+def check_folder_videos(folder: Path) -> Tuple[List[Path], List[Tuple[Path, OSError]]]:
+    """
+    The videos --check DIR reports on: those batch generation would process, sorted by path, and
+    the subfolders it could not read, each with its error.
+    """
+    unreadable: List[Tuple[Path, OSError]] = []
     try:
-        videos = discover_video_files(folder)
+        videos = discover_video_files(folder, unreadable)
     except OSError as e:
         raise CheckUsageError(f"Cannot read '{folder}': {e}") from e
-    if not videos:
+    if not videos and not unreadable:
         raise CheckUsageError(
             f"No compatible video files found at '{folder}'. "
             f"Supported extensions: {', '.join(sorted(VIDEO_EXTENSIONS))}",
             "no_videos_found",
         )
-    return videos
+    return videos, unreadable
 
 
 def supplied_options(argv: Optional[Sequence[str]]) -> set:
@@ -5377,13 +5402,14 @@ def run_check(
     output_format = args.output_format if "output_format" in supplied else None
 
     videos: Optional[List[Path]] = None
+    unreadable: List[Tuple[Path, OSError]] = []
     try:
         if args.input.is_dir():
             if args.against is not None:
                 raise CheckUsageError(
                     f"--against compares one video or subtitle file; '{args.input}' is a folder."
                 )
-            videos = check_folder_videos(args.input)
+            videos, unreadable = check_folder_videos(args.input)
         else:
             files, video = check_targets(args.input, args.output_dir, output_format, tags)
             own_files = list(files)
@@ -5408,7 +5434,7 @@ def run_check(
         return EXIT_USAGE
 
     if videos is not None:
-        return run_check_folder(args, supplied, videos, output_format, tags, source, target)
+        return run_check_folder(args, supplied, videos, unreadable, output_format, tags, source, target)
     checked = check_loaded_files(args, supplied, own_files, video, loaded, source, target)
     report_data = check_report_data(checked)
     if args.json:
@@ -5497,6 +5523,7 @@ def run_check_folder(
     args: argparse.Namespace,
     supplied: set,
     videos: List[Path],
+    unreadable: List[Tuple[Path, OSError]],
     output_format: Optional[str],
     tags: Sequence[str],
     source: Optional[str],
@@ -5505,9 +5532,12 @@ def run_check_folder(
     """
     --check DIR: checks each video on its own, with its subtitle files looked up where batch
     generation writes them (output_dir_for). A video that cannot be read or has no subtitle files
-    gets an error entry and is not checked; the others still are.
+    gets an error entry and is not checked; the others still are. So does each UNREADABLE
+    subfolder, whose videos cannot even be listed.
     """
-    results: List[Tuple[Path, Optional[str], CheckedFiles]] = []
+    results: List[Tuple[Path, Optional[str], CheckedFiles]] = [
+        (folder, f"Cannot read folder '{folder}': {e.strerror or e}", []) for folder, e in unreadable
+    ]
     for video in videos:
         output_dir = output_dir_for(video, args.input, args.output_dir)
         try:
@@ -5519,6 +5549,7 @@ def run_check_folder(
         # The video's retry commands write to its mirrored folder, the one its files were read from
         video_args = argparse.Namespace(**{**vars(args), "output_dir": output_dir})
         results.append((video, None, check_loaded_files(video_args, supplied, files, video, loaded, source, target)))
+    results.sort(key=lambda result: result[0])
 
     report_data = check_report_data([pair for _, _, checked in results for pair in checked])
     report_data["videos"] = [
@@ -7118,8 +7149,10 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         parser.error(f"--api-timeout must be a finite number greater than 0 (got {args.api_timeout}).")
     if not math.isfinite(args.temperature) or not 0.0 <= args.temperature <= 1.0:
         parser.error(f"--temperature must be between 0 and 1 (got {args.temperature}).")
-    if args.full and (not args.check or args.json):
-        parser.error("--full applies to --check output in TOON; --json always lists every finding.")
+    if args.full and (not args.check or args.json or not args.axi):
+        parser.error(
+            "--full applies to --check output in AXI TOON; the human report and --json always list every finding."
+        )
     if not 0.0 <= args.lang_check_threshold <= 1.0:
         parser.error(f"--lang-check-threshold must be between 0 and 1 (got {args.lang_check_threshold}).")
     for name, value in (("--min-hole", args.min_hole), ("--min-gap", args.min_gap),
@@ -7209,7 +7242,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         video_files = discover_video_files(args.input)
     except FileNotFoundError as e:
         return runtime_error("input_not_found", str(e), "Pass an existing video file or directory.", 2)
-    except PermissionError as e:
+    except OSError as e:  # the input folder or a subfolder in it cannot be listed
         return runtime_error("input_unreadable", f"Cannot read '{args.input}': {e}", "Check the directory permissions.", 2)
 
     if not video_files:
@@ -7803,7 +7836,13 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 else:
                     sub_language = "en" if args.task == "translate" else args.language
                 if args.axi:
-                    sub_cues = parse_subtitle_file(sub_paths.get("srt") or sub_paths["vtt"])
+                    # Only to count cues for the report: a file the strict parser rejects (short-form
+                    # WebVTT timings, not UTF-8) still embeds, as in human mode, and reports 0 cues
+                    reused = sub_paths.get("srt") or sub_paths["vtt"]
+                    try:
+                        sub_cues = parse_subtitle_file(reused)
+                    except ValueError as e:
+                        logger.warning(f"Could not count the cues of '{reused.name}': {e}")
 
             kept = [path.name for fmt, path in sub_paths.items() if fmt not in missing_formats]
             if kept and missing_formats:
@@ -7869,10 +7908,12 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 "hint": "Check the input and engine settings, then retry the failed video(s).",
             }
         elif refused:
+            # The same run with --overwrite: every flag given is kept, a key only as its template
+            rerun = retry_command({}, args, supplied_options(raw_argv) - {"min"}, media=args.input)
             document["error"] = {
                 "code": "subtitles_exist",
                 "message": "; ".join(refusal_messages),
-                "hint": f"To recreate the subtitles, run: {command} {shlex.quote(str(args.input))} --overwrite",
+                "hint": f"To recreate the subtitles, run: {rerun['command']}",
             }
         else:
             written = [f["path"] for f in axi_files if Path(f["path"]).suffix.lower() in SUBTITLE_EXTENSIONS]

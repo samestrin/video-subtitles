@@ -611,6 +611,88 @@ class TestCheckAXI(AXICase):
         self.assertEqual(err, "")
 
 
+class TestReleaseGate8(AXICase):
+    """Release gate 8: unreadable subfolders, lenient cue counting for --embed, the full rerun hint."""
+
+    def test_unreadable_subfolder_is_input_unreadable_in_generation(self):
+        if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            self.skipTest("needs a non-root POSIX user: root reads any folder")
+        locked = self.temp_dir / "locked"
+        locked.mkdir()
+        (locked / "b.mp4").write_bytes(b"video")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+        with mock.patch.object(video_subtitles, "ensure_ffmpeg"):
+            code, out, err = run_cli([str(self.temp_dir), "--json"])
+            self.assertEqual(code, 2, out + err)
+            error = json.loads(out)["error"]
+            self.assertEqual(error["code"], "input_unreadable")
+            self.assertIn(str(locked), error["message"])
+            # Human mode: the same exit, never a silent run over the readable videos only
+            with self.assertLogs(video_subtitles.logger, "ERROR") as logs:
+                code, out, err = run_cli([str(self.temp_dir)], terminal=True)
+            self.assertEqual(code, 2, out + err)
+            self.assertIn(str(locked), "\n".join(logs.output))
+
+    def test_embed_reuses_a_sidecar_the_strict_parser_rejects(self):
+        sidecars = {
+            "short-form WebVTT": ("clip.vtt", "WEBVTT\n\n00:01.000 --> 00:04.000\nHello\n".encode("utf-8")),
+            "not UTF-8": ("clip.srt", "1\n00:00:00,000 --> 00:00:01,000\nCaf\u00e9\n".encode("cp1252")),
+        }
+        for label, (name, data) in sidecars.items():
+            output_format = Path(name).suffix[1:]
+            sidecar = self.temp_dir / name
+            sidecar.write_bytes(data)
+            embedded = self.temp_dir / "clip_subtitled.mp4"
+            with self.subTest(label), mock.patch.object(
+                video_subtitles, "embed_subtitles_into_container", return_value=embedded
+            ) as embed:
+                # Piped: AXI is selected automatically and must not turn the reuse into a failure
+                code, out, err, transcribe = self.run_generation(["--embed", "--output-format", output_format])
+                self.assertEqual(code, 0, out + err)
+                data = parse_generation_toon(out)
+                self.assertEqual(data["summary"]["failed"], 0)
+                self.assertEqual(data["files"][0]["path"], str(embedded))
+                self.assertEqual(data["files"][0]["cues"], 0)
+                embed.assert_called_once()
+                transcribe.assert_not_called()
+            sidecar.unlink()
+
+    def test_subtitles_exist_hint_keeps_every_flag_given(self):
+        (self.temp_dir / "clip.fr.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nSalut\n", encoding="utf-8")
+        flags = ["--language", "en", "--translate-to", "fr", "--llm-url", "http://llm", "--llm-model", "translator"]
+        with mock.patch.object(video_subtitles, "check_llm_api", return_value=True):
+            code, out, _, transcribe = self.run_generation(
+                [*flags, "--llm-api-key", "sk-fake-planted-hint-key", "--json"]
+            )
+        self.assertEqual(code, 3)
+        hint = json.loads(out)["error"]["hint"]
+        self.assertEqual(
+            hint,
+            f"To recreate the subtitles, run: video-subtitles {self.video} --language en "
+            "--llm-api-key '<your-llm-api-key>' --llm-model translator --llm-url http://llm "
+            "--overwrite --translate-to fr",
+        )
+        self.assertNotIn("sk-fake-planted-hint-key", out)
+        transcribe.assert_not_called()
+
+    def test_documented_subtitles_exist_hint_is_what_the_code_prints(self):
+        (self.temp_dir / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+        code, out, _, _ = self.run_generation(["--language", "en", "--json"])
+        self.assertEqual(code, 3)
+        hint = json.loads(out)["error"]["hint"].replace(str(self.video), "/videos/clip.mp4")
+        docs = (Path(video_subtitles.__file__).resolve().parent / "docs" / "axi.md").read_text(encoding="utf-8")
+        self.assertIn(f'"hint": "{hint}"', docs)
+
+    def test_full_is_refused_with_the_human_check_report(self):
+        fixture = Path(video_subtitles.__file__).resolve().parent / "fixtures" / "check" / "good.srt"
+        with mock.patch.dict(os.environ, {"VIDEO_SUBTITLES_OUTPUT": "auto"}):
+            code, out, err = run_cli([str(fixture), "--check", "--full"], terminal=True)
+        self.assertEqual(code, 2)
+        self.assertEqual(out, "")
+        self.assertIn("--full", err)
+
+
 class TestTerminalCompatibility(AXICase):
     def test_existing_subtitles_output_is_unchanged_on_a_terminal(self):
         subtitle = self.temp_dir / "clip.srt"

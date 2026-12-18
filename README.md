@@ -177,7 +177,7 @@ The subtitle API service, the web demo, the Parakeet server and the tests have t
 
 | Name | Default | Meaning |
 |---|---|---|
-| `DEMO_GATEWAY_URL` | unset | Service: the gateway demo codes run through. Unset means demo routes answer `503 demo_unavailable`. |
+| `DEMO_GATEWAY_URL` | unset | Service: the gateway demo codes run through. Must be `https`; plain `http` only for a LAN host (private IP, `localhost`, `.lan`, `.local`, `.internal`, `.localhost`). Unset, or any other URL, means demo routes answer `503 demo_unavailable`. |
 | `MAX_CONCURRENT_JOBS` | `2` | Service: jobs that may run at once; more get `429` with `Retry-After`. |
 | `VIDEO_SUBTITLES_SERVICE_TMPDIR` | system temp directory | Service: where per-job upload directories go. |
 | `PORT` | `4173` | `npm run serve` in `web/`: the port of the local page. |

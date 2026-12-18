@@ -31,7 +31,10 @@ from video_subtitles_service.limits import LimitError, duration_cap_for
 
 PRESETS_PATH = Path(__file__).with_name("presets.json")
 GATEWAY_ENV = "DEMO_GATEWAY_URL"
-INVALID_GATEWAY_URL_WARNING = "DEMO_GATEWAY_URL is invalid; demo codes are unavailable"
+INVALID_GATEWAY_URL_WARNING = (
+    "DEMO_GATEWAY_URL is invalid; demo codes are unavailable. It must be an https URL, or plain http "
+    "only for a LAN host (a private IP, localhost, or a name ending .lan, .local, .internal or .localhost)"
+)
 DEMO_PRESET = "demo"
 DEMO_CODE = "demo_code"
 MODEL_KEY = "model_key"

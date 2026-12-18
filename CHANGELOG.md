@@ -17,7 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Generation totals report succeeded, skipped, refused and failed videos.
 - `--json` prints the same data as JSON; `--min` prints written paths only.
 - Progress is short and on stderr, with per-segment progress disabled.
-- Errors are structured on stdout with `code`, `message` and `hint`; exit codes 0/1/2/3 are preserved.
+- Errors are structured on stdout with `code`, `message` and `hint`; exit codes 0/1/2/3 are preserved, except that in generation a missing input (`input_not_found`) and an input with no videos (`no_videos_found`) now exit 2 instead of 1.
 - `--check --axi` encodes the unchanged version-1 JSON report as TOON.
 - Inapplicable flags (`--show-engines` with an explicit `--axi`, `--min` for a check or with `--json`) are usage errors.
 - The AXI schema, behavior, evidence and remaining gaps are documented in `docs/axi.md`, `docs/axi-audit.md`, the README and CLI reference.
@@ -45,6 +45,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - `--version` answers without importing the speech-to-text libraries (about 0.2 s instead of 0.26 s).
+- Release gate 8: a subfolder that cannot be read is no longer skipped silently. Folder `--check` lists it as a `not checked` entry (exit 1), an input folder that cannot be read is `Cannot read '<path>'` instead of `no_videos_found`, and generation stops with `input_unreadable` (exit 2).
+- Release gate 8: in AXI mode, `--embed` reusing an existing sidecar no longer fails the video when the sidecar has short-form WebVTT timings or is not UTF-8; its row reports `cues: 0` and the run exits 0, as in human mode.
+- Release gate 8: the AXI `subtitles_exist` hint is the same command with every flag given plus `--overwrite` (keys only as placeholders), instead of dropping flags such as `--translate-to`, `--llm-url` and `--llm-model`.
+- Release gate 8: `--check --full` with the human report is a usage error, like `--full` with `--json`; the human report already lists every finding.
+- Release gate 8: the warning for an invalid `DEMO_GATEWAY_URL` names the rule (`https`, or plain `http` only for a LAN host). Docs: `DEMO_GATEWAY_URL` rule in the README, `docs/hosting.md` and `docs/api.md`; a memory note for the language-drift detector in `docs/hosting.md`; `docs/check-report.md` names real check types (`speech_hole`, `music_hole`); `docs/axi.md` shows the hint the code prints.
 - The home view prints the absolute `bin` path and honors human mode.
 - The program name in usage text is not taken from `argv` under pytest.
 - Usage hints are concrete, a successful result carries a `next` step, and "Did you mean" suggests the fixed flag.
@@ -168,7 +173,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Demo-code gateway failures are mapped by their LiteLLM error body: a response that positively marks a demo code as expired, out of budget or invalid now answers `401` with `demo_code_used_up` and the fixed message `This demo code is used up or expired`, for speech-to-text and translation chat alike. Other upstream failures keep their existing codes, visitor keys are unaffected, and no upstream text is returned.
 
-- Service presets can no longer point at a LAN address: on top of the `https://` check, `load_presets` in `service/credentials.py` rejects a `base_url` whose host is a loopback, private or link-local IP literal (IPv4 and IPv6, including IPv4-mapped and legacy numeric forms such as `2130706433` or `127.1`), `localhost`, or a name ending `.lan`, `.local` or `.internal`, so a visitor's key and audio can only go to a public provider. A bad presets file still stops the service at import with a fixed message that never echoes the URL. The shipped presets (`demo`, `openai`, `groq`) are unchanged, and the demo gateway URL (`DEMO_GATEWAY_URL`) is not affected: it is internal by design.
+- Service presets can no longer point at a LAN address: on top of the `https://` check, `load_presets` in `service/credentials.py` rejects a `base_url` whose host is a loopback, private or link-local IP literal (IPv4 and IPv6, including IPv4-mapped and legacy numeric forms such as `2130706433` or `127.1`), `localhost`, or a name ending `.lan`, `.local` or `.internal`, so a visitor's key and audio can only go to a public provider. A bad presets file still stops the service at import with a fixed message that never echoes the URL. The shipped presets (`demo`, `openai`, `groq`) are unchanged, and the demo gateway URL (`DEMO_GATEWAY_URL`) is not affected by this preset rule: it may be a LAN address. Since 0.5.0 it has its own rule: plain `http` only for a LAN host (a private IP, `localhost`, `.lan`, `.local`, `.internal`, `.localhost`), otherwise `https`; any other URL is treated as unset and demo codes get `503 demo_unavailable`.
 - The two-pass loop gate now lists every loop run, not only the worst one. When a file stops because the source subtitles repeat the same cue 10 or more times in a row, the error names every such run: cue range, timecodes and the repeated text (truncated to 60 characters), worst first, at most 20 runs followed by a count of the rest (`... and N more loop runs`). Before, only the single worst run was named, so an episode with several loops was rescued one loop per run and tripped the gate again each time. Shorter runs (3–9 identical cues) are logged as one warning summary line when the gate stops the file. Exit codes are unchanged: a stopped file still fails the run with exit code 1, in file and directory mode.
 
 ### Fixed

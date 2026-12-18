@@ -49,7 +49,7 @@ A completed generation run prints one object with `files` and `summary`. Each su
 | `files` | array | Subtitle and embedded-video files written by this run, in write order. |
 | `files[].path` | string | Output path. |
 | `files[].language` | string | Subtitle language code, or `und` if it cannot be determined. |
-| `files[].cues` | integer | Number of subtitle cues represented by the output. |
+| `files[].cues` | integer | Number of subtitle cues represented by the output. `0` when `--embed` reuses an existing sidecar whose cues cannot be counted (for example short-form WebVTT timings or a file that is not UTF-8); the video still succeeds, as in human mode. |
 | `files[].duration` | number | Media duration in seconds, rounded to milliseconds. It is `0` when existing subtitles are reused (including `--repair-only`) and no duration was measured. |
 | `files[].engine` | string | The selected model name, or the engine name from the engines file. `from-subs` when the cues came from existing subtitles (`--from-subs`): no engine ran. |
 | `summary.videos` | integer | Number of videos discovered for this run. |
@@ -90,7 +90,7 @@ AXI errors go to stdout in the selected TOON or JSON format. The error object ha
   "error": {
     "code": "subtitles_exist",
     "message": "subtitles for \"en\" already exist: /videos/clip.srt — use --overwrite to recreate subtitles in en",
-    "hint": "Use --overwrite to recreate the existing subtitles."
+    "hint": "To recreate the subtitles, run: video-subtitles /videos/clip.mp4 --language en --overwrite"
   }
 }
 ```
@@ -100,12 +100,12 @@ An error before video processing starts prints this object alone. A completed ba
 | `error.code` | Exit | Meaning and next step |
 |---|---|---|
 | `usage` | 2 | Invalid flags, values, input for `--check`, or an engines file that cannot be loaded. Follow `hint`. |
-| `subtitles_exist` | 3 | One or more videos were refused. Use `--overwrite` if replacement is intended. |
+| `subtitles_exist` | 3 | One or more videos were refused. Use `--overwrite` if replacement is intended: `hint` is the same command with every flag you gave plus `--overwrite`; a key given with `--api-key` or `--llm-api-key` appears only as a placeholder such as `'<your-llm-api-key>'`. |
 | `processing_failed` | 1 | At least one video failed during processing. Successful outputs remain listed in `files`. |
 | `ffmpeg_unavailable` | 1 | Install FFmpeg and put it on `PATH`. |
 | `input_not_found` | 2 | Pass an existing video or directory. |
 | `no_videos_found` | 2 | Pass a supported video or a directory containing one. |
-| `input_unreadable` | 2 | Check directory permissions. |
+| `input_unreadable` | 2 | The input folder, or a subfolder in it, cannot be read; no video is processed. Check directory permissions. |
 | `output_collision` | 2 | Give same-named videos distinct output paths. |
 | `model_load_failed` | 1 | Check `--model`, `--device`, and `--compute-type`. |
 | `speech_to_text_unavailable` | 1 | Check `--api-url` and the remote server. |
@@ -127,3 +127,4 @@ Flags are never silently ignored: inapplicable combinations are usage errors and
 - `--axi --show-engines`: the engine-description view has no AXI schema; remove `--axi`. Automatic AXI selection alone prints the normal table.
 - `--json --min`: choose one output format.
 - `--check --show-engines`: choose either the read-only check or engine-description view.
+- `--full` outside a TOON check report (without `--check`, with `--json`, or with the human report, which already lists every finding): `--full` only lifts the TOON finding cap.
