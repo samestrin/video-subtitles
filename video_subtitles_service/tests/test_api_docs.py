@@ -13,6 +13,7 @@ named below; a row's subject is the backticked name in its first column.
 """
 
 import re
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from video_subtitles_service.schemas import STAGE_IDS
 DOC_PATH = Path(__file__).resolve().parents[2] / "docs" / "api.md"
 HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 ROW_NAME = re.compile(r"^\|\s*`([^`]+)`\s*\|")
+ERROR_CODE = re.compile(r"^`([a-z0-9_]+)`$")
 OPERATION = ("post", "/v1/subtitles")
 
 
@@ -80,9 +82,11 @@ def documented_errors(text: str):
     """(status, code) for each row of the errors table."""
     rows = []
     for cells in table(text, "Errors"):
-        if len(cells) >= 2 and cells[0].isdigit() and cells[1].startswith("`"):
-            rows.append((int(cells[0]), cells[1].strip("`")))
-    assert rows, "docs/api.md has no rows of status and backticked error code"
+        code = ERROR_CODE.match(cells[1]) if len(cells) >= 2 else None
+        assert len(cells) >= 2 and cells[0].isdigit() and code, (
+            f"docs/api.md Errors table has a row that is not a status and a backticked error code: {cells}"
+        )
+        rows.append((int(cells[0]), code.group(1)))
     return rows
 
 
@@ -100,6 +104,13 @@ def compare(documented, actual, what: str) -> None:
         f"in the docs but not in the document: {sorted(test_only)}; "
         f"in the document but not in the docs: {sorted(schema_only)}"
     )
+
+
+def compare_counted(documented, actual, what: str) -> None:
+    """compare(), and also fail naming any name the docs list more than once."""
+    repeated = sorted(name for name, count in Counter(documented).items() if count > 1)
+    assert not repeated, f"docs/api.md lists these {what} more than once: {repeated}"
+    compare(documented, actual, what)
 
 
 def operation(openapi):
@@ -185,7 +196,7 @@ def test_error_fields_are_the_schema_error_response_properties(openapi):
 def test_error_codes_are_the_schema_error_enum(openapi):
     documented = [code for _, code in documented_errors(doc_text())]
     actual = properties(openapi, response_schema(openapi, 400))["error"]["enum"]
-    compare(documented, actual, "error codes")
+    compare_counted(documented, actual, "error codes")
 
 
 def test_error_statuses_are_the_schema_response_codes(openapi):
@@ -215,6 +226,40 @@ def test_a_documented_name_the_schema_does_not_have_is_caught():
 def test_a_schema_name_the_docs_do_not_have_is_caught():
     with pytest.raises(AssertionError, match="x-model-key"):
         compare(["x-demo-code"], ["x-demo-code", "x-model-key"], "request headers")
+
+
+ERRORS_DOC = """\
+### Errors
+
+| Status | `error` | When |
+| --- | --- | --- |
+| 400 | `bad_request` | The body is not a valid multipart upload. |
+{extra}
+| 504 | `stt_timeout` | Speech-to-text did not answer within 120 s. |
+"""
+
+
+def test_a_well_formed_errors_table_is_read():
+    assert documented_errors(ERRORS_DOC.format(extra="| 429 | `too_many_jobs` | Busy. |")) == [
+        (400, "bad_request"), (429, "too_many_jobs"), (504, "stt_timeout"),
+    ]
+
+
+@pytest.mark.parametrize("row", [
+    "| 42x | `too_many_jobs` | Busy. |",
+    "| 429 | too_many_jobs | Busy. |",
+    "| 429 | `too_many_jobs` (retry) | Busy. |",
+    "| `too_many_jobs` |",
+])
+def test_a_malformed_errors_row_is_caught(row):
+    with pytest.raises(AssertionError, match=re.escape(row.split("|")[1].strip())):
+        documented_errors(ERRORS_DOC.format(extra=row))
+
+
+def test_a_duplicated_errors_row_is_caught():
+    documented = [code for _, code in documented_errors(ERRORS_DOC.format(extra="| 400 | `bad_request` | Again. |"))]
+    with pytest.raises(AssertionError, match="more than once.*bad_request"):
+        compare_counted(documented, ["bad_request", "stt_timeout"], "error codes")
 
 
 def test_the_tables_are_read_from_the_real_document():

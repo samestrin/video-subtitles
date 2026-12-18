@@ -19,7 +19,7 @@ import video_subtitles_service.limits as limits
 import video_subtitles_service.main as main
 from video_subtitles_service.credentials import Credentials, require_credentials
 from video_subtitles_service.limits import BODY_SIZE_CAP, DEMO_DURATION_CAP, LimitError, VISITOR_DURATION_CAP
-from video_subtitles_service.tests.conftest import GATEWAY_URL
+from video_subtitles_service.tests.support import GATEWAY_URL
 
 KEY = "sk-planted-FAKE-key-7f3a9c1e5b"
 CODE = "sk-planted-FAKE-demo-code-42d8"
