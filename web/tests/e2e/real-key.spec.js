@@ -28,6 +28,13 @@ const READY = 'Subtitles ready.';
 // land in test-results/ on a failure: this spec keeps no trace.
 test.use({ trace: 'off' });
 
+// On a failure Playwright writes error-context.md with a snapshot of the open
+// page, and the snapshot shows a password field's value. Closing the page
+// first leaves it nothing to snapshot (tests/unit/real-key.test.js checks).
+test.afterEach(async ({ page }) => {
+  await page.close();
+});
+
 const radio = (page, name) => page.getByRole('radio', { name });
 const isSubtitlesPost = (response) =>
   response.request().method() === 'POST' && new URL(response.url()).pathname === '/v1/subtitles';
