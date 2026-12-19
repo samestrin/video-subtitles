@@ -731,7 +731,7 @@ class TestReleaseGate9(AXICase):
             code, out, err, transcribe = self.run_folder([], terminal=True)
         self.assertEqual(code, 1, out + err)
         self.assertIn(str(locked), "\n".join(logs.output))
-        self.assertIn(f"Skipped 1 folder(s) that cannot be read", out)
+        self.assertIn("Skipped 1 folder(s) that cannot be read", out)
         self.assertIn(f"  {locked}: Permission denied", out)
         self.assertTrue((self.temp_dir / "clip.srt").exists())
         transcribe.assert_called_once()

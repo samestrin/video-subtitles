@@ -49,7 +49,7 @@ A completed generation run prints one object with `files` and `summary`. Each su
 | `files` | array | Subtitle and embedded-video files written by this run, in write order. |
 | `files[].path` | string | Output path. |
 | `files[].language` | string | Subtitle language code, or `und` if it cannot be determined. |
-| `files[].cues` | integer | Number of subtitle cues represented by the output. `0` when `--embed` reuses an existing sidecar whose cues cannot be counted (for example short-form WebVTT timings or a file that is not UTF-8); the video still succeeds, as in human mode. |
+| `files[].cues` | integer | Number of subtitle cues represented by the output. `0` when `--embed` reuses an existing sidecar whose cues cannot be counted (for example short-form WebVTT timings); the video still succeeds, as in human mode. |
 | `files[].duration` | number | Media duration in seconds, rounded to milliseconds. It is `0` when existing subtitles are reused (including `--repair-only`) and no duration was measured. |
 | `files[].engine` | string | The selected model name, or the engine name from the engines file. `from-subs` when the cues came from existing subtitles (`--from-subs`): no engine ran. |
 | `summary.videos` | integer | Number of videos discovered for this run. |
@@ -57,6 +57,7 @@ A completed generation run prints one object with `files` and `summary`. Each su
 | `summary.skipped` | integer | Videos whose requested outputs were already complete. |
 | `summary.refused` | integer | Videos refused because subtitles already exist. |
 | `summary.failed` | integer | Videos that failed. A runtime failure makes the exit code 1 even when other videos succeeded. |
+| `skipped_folders` | array | Only when a subfolder of the input folder cannot be read: one `{path, error}` row per skipped folder, with the OS reason (for example `Permission denied`). The readable videos are still processed; the run reports `folders_unreadable` and exits 1. |
 
 The default TOON form carries the same data:
 
@@ -71,7 +72,9 @@ summary:
   failed: 0
 ```
 
-An empty successful result is explicit: `files: []` and zero counts, or `skipped: 1` for an already-complete `--embed` run. A plain rerun instead reports `refused: 1` with `subtitles_exist` and exit 3. No discoverable videos is a `no_videos_found` usage error, not an empty successful result. `--min` prints only `files[].path` on success, with no summary; a successful no-op prints `No output files written.`. Errors remain structured in TOON even when `--min` was requested.
+An empty successful result is explicit: `files: []` and zero counts, or `skipped: 1` for an already-complete `--embed` run. A plain rerun instead reports `refused: 1` with `subtitles_exist` and exit 3. No discoverable videos is a `no_videos_found` usage error, not an empty successful result.
+
+A subfolder that cannot be read is skipped with a warning on stderr, never silently: every readable video is still processed, the result lists the folder in `skipped_folders`, and the run exits 1 with `folders_unreadable`. Human mode prints the same list after the run (`Skipped N folder(s) that cannot be read`). Folders the system keeps for itself are not walked and never count: `lost+found`, and in any letter case `System Volume Information` and `$RECYCLE.BIN`. Folder `--check` lists an unreadable subfolder as a `not checked` entry instead. `--min` prints only `files[].path` on success, with no summary; a successful no-op prints `No output files written.`. Errors remain structured in TOON even when `--min` was requested.
 
 ## Check report
 
@@ -90,7 +93,7 @@ AXI errors go to stdout in the selected TOON or JSON format. The error object ha
   "error": {
     "code": "subtitles_exist",
     "message": "subtitles for \"en\" already exist: /videos/clip.srt — use --overwrite to recreate subtitles in en",
-    "hint": "To recreate the subtitles, run: video-subtitles /videos/clip.mp4 --language en --overwrite"
+    "hint": "To recreate the subtitles, run: video-subtitles /videos/clip.mp4 --json --language en --overwrite"
   }
 }
 ```
@@ -100,12 +103,13 @@ An error before video processing starts prints this object alone. A completed ba
 | `error.code` | Exit | Meaning and next step |
 |---|---|---|
 | `usage` | 2 | Invalid flags, values, input for `--check`, or an engines file that cannot be loaded. Follow `hint`. |
-| `subtitles_exist` | 3 | One or more videos were refused. Use `--overwrite` if replacement is intended: `hint` is the same command with every flag you gave plus `--overwrite`; a key given with `--api-key` or `--llm-api-key` appears only as a placeholder such as `'<your-llm-api-key>'`. |
+| `subtitles_exist` | 3 | One or more videos were refused. Use `--overwrite` if replacement is intended: `hint` is the same command with every flag you gave, including `--json` and `--min`, plus `--overwrite`; a key given with `--api-key` or `--llm-api-key` appears only as a placeholder such as `'<your-llm-api-key>'`. |
 | `processing_failed` | 1 | At least one video failed during processing. Successful outputs remain listed in `files`. |
+| `folders_unreadable` | 1 | No video failed, but at least one subfolder could not be read and was skipped; it is listed in `skipped_folders`. Fix the folder permissions and rerun. This takes precedence over `subtitles_exist`. |
 | `ffmpeg_unavailable` | 1 | Install FFmpeg and put it on `PATH`. |
 | `input_not_found` | 2 | Pass an existing video or directory. |
 | `no_videos_found` | 2 | Pass a supported video or a directory containing one. |
-| `input_unreadable` | 2 | The input folder, or a subfolder in it, cannot be read; no video is processed. Check directory permissions. |
+| `input_unreadable` | 2 | The input folder itself cannot be read; no video is processed. Check directory permissions. A subfolder that cannot be read is `folders_unreadable` instead. |
 | `output_collision` | 2 | Give same-named videos distinct output paths. |
 | `model_load_failed` | 1 | Check `--model`, `--device`, and `--compute-type`. |
 | `speech_to_text_unavailable` | 1 | Check `--api-url` and the remote server. |
@@ -118,7 +122,7 @@ Progress is a short per-video line on stderr. The interactive per-segment progre
 | Code | Generation | `--check` |
 |---|---|---|
 | 0 | All videos succeeded or were already complete. | Check completed with no `error` or `warn` finding. |
-| 1 | At least one video failed; this takes precedence over 3. | Check completed with an `error` or `warn` finding. |
+| 1 | At least one video failed, or a subfolder could not be read; this takes precedence over 3. | Check completed with an `error` or `warn` finding. |
 | 2 | Usage error. | Usage error or a path that cannot be checked. |
 | 3 | At least one video was refused because its subtitles exist. | Not used. |
 

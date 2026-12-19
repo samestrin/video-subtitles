@@ -64,7 +64,7 @@ video-subtitles VIDEO --language it --translate-to en --llm-url URL --llm-model 
 | Code | Meaning |
 |---|---|
 | 0 | Every video was written or was already done. For `--check`: no `error` or `warn` finding. |
-| 1 | At least one video failed. For `--check`: at least one `error` or `warn` finding. |
+| 1 | At least one video failed, or a subfolder could not be read (`folders_unreadable`; the readable videos are still processed, the skipped folders are in `skipped_folders`). For `--check`: at least one `error` or `warn` finding. |
 | 2 | Usage error. Read `error.hint` in the output and fix the command. |
 | 3 | A video was refused because its subtitles already exist. Add `--overwrite` to replace them. |
 
