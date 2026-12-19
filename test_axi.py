@@ -663,9 +663,9 @@ class TestReleaseGate8(AXICase):
         hint = json.loads(out)["error"]["hint"]
         self.assertEqual(
             hint,
-            f"To recreate the subtitles, run: video-subtitles {self.video} --language en "
+            f"To recreate the subtitles, run: video-subtitles {self.video} --json --language en "
             "--llm-api-key '<your-llm-api-key>' --llm-model translator --llm-url http://llm "
-            "--json --overwrite --translate-to fr",
+            "--overwrite --translate-to fr",
         )
         self.assertNotIn("sk-fake-planted-hint-key", out)
         transcribe.assert_not_called()

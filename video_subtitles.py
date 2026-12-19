@@ -4163,13 +4163,23 @@ def embed_subtitles_into_container(
 # Batch Processing & Discovery
 # ----------------------------------------------------------------------
 
+# Folders a file system or OS keeps for itself: never walked, so never reported as unreadable
+SYSTEM_FOLDERS = {"lost+found"}
+WINDOWS_SYSTEM_FOLDERS = {"system volume information", "$recycle.bin"}
+
+
+def is_system_folder(name: str) -> bool:
+    return name in SYSTEM_FOLDERS or name.lower() in WINDOWS_SYSTEM_FOLDERS
+
+
 def discover_video_files(
     input_target: Path, unreadable: Optional[List[Tuple[Path, OSError]]] = None
 ) -> List[Path]:
     """
     Resolves input path into a list of target video files. A folder it cannot read is never
     skipped silently: its OSError is raised, unless UNREADABLE is given, which then collects each
-    unreadable subfolder with its error (the input folder itself still raises).
+    unreadable subfolder with its error (the input folder itself still raises). System folders
+    (SYSTEM_FOLDERS, WINDOWS_SYSTEM_FOLDERS in any case) are not walked.
     """
     if not input_target.exists():
         raise FileNotFoundError(f"Input path does not exist: {input_target}")
@@ -4193,7 +4203,7 @@ def discover_video_files(
         # Unlike rglob, os.walk reports a folder it cannot list instead of skipping it
         for root, dirs, files in os.walk(input_target, onerror=walk_error):
             # Skip hidden files and hidden folders (e.g. .Trashes, .git), without descending into them
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            dirs[:] = [d for d in dirs if not d.startswith(".") and not is_system_folder(d)]
             for name in files:
                 p = Path(root) / name
                 if (
@@ -5175,6 +5185,7 @@ def retry_command(
     args: argparse.Namespace,
     supplied: set,
     media: Optional[Path] = None,
+    rerun: bool = False,
 ) -> Dict[str, Any]:
     """
     One suggested command line: the flags supplied with --check (minus --check, --against and
@@ -5183,11 +5194,13 @@ def retry_command(
     is never copied: its flag carries a labelled template instead. media is the
     video to run on; without one the command carries a quoted, labelled template. Returns
     {"command": str, "template": bool, "label": Optional[str]}; a template command is not
-    runnable as printed.
+    runnable as printed. With RERUN the supplied flags are those of a generation run, and its
+    output-format flags --json and --min are kept.
     """
     parser = build_parser()
     flags: Dict[str, Tuple[str, Optional[str]]] = {}
-    for dest in sorted(supplied - {"check", "against", "json", "axi", "input", "full"}):
+    dropped = {"check", "against", "axi", "input", "full"} | (set() if rerun else {"json"})
+    for dest in sorted(supplied - dropped):
         action = PUBLIC_FLAG_TABLE[dest]
         value = getattr(args, dest)
         flag = max(action.option_strings, key=len)
@@ -7237,15 +7250,19 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
     except RuntimeError as e:
         return runtime_error("ffmpeg_unavailable", str(e), "Install FFmpeg and ensure it is on PATH.")
 
-    # 2. Discover video targets
+    # 2. Discover video targets; a subfolder that cannot be listed is skipped, reported and fails the run
+    unreadable_folders: List[Tuple[Path, OSError]] = []
     try:
-        video_files = discover_video_files(args.input)
+        video_files = discover_video_files(args.input, unreadable_folders)
     except FileNotFoundError as e:
         return runtime_error("input_not_found", str(e), "Pass an existing video file or directory.", 2)
-    except OSError as e:  # the input folder or a subfolder in it cannot be listed
+    except OSError as e:  # the input folder itself cannot be listed
         return runtime_error("input_unreadable", f"Cannot read '{args.input}': {e}", "Check the directory permissions.", 2)
+    skipped_folders = [{"path": str(folder), "error": e.strerror or str(e)} for folder, e in unreadable_folders]
+    for folder in skipped_folders:
+        logger.warning(f"Skipping folder '{folder['path']}': cannot read it ({folder['error']}).")
 
-    if not video_files:
+    if not video_files and not skipped_folders:
         return runtime_error(
             "no_videos_found",
             f"No compatible video files found at '{args.input}'. "
@@ -7879,6 +7896,7 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             f"\nDone! Successfully processed {successful_count}/{requested_count} file(s)"
             + (f", skipped {skipped_count} already done" if skipped_count else "")
             + (f", refused {len(refused)} with existing subtitles" if refused else "")
+            + (f", skipped {len(skipped_folders)} unreadable folder(s)" if skipped_folders else "")
             + f" in {elapsed:.1f}s."
         )
     if refused and args.input.is_dir() and not args.axi:
@@ -7887,8 +7905,12 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
         for video_path, paths in refused:
             for path in paths:
                 print(f"  {video_path}: {path}")
+    if skipped_folders and not args.axi:
+        print(f"Skipped {len(skipped_folders)} folder(s) that cannot be read (check the permissions):")
+        for folder in skipped_folders:
+            print(f"  {folder['path']}: {folder['error']}")
 
-    exit_code = 1 if failed_count else EXIT_SUBTITLES_EXIST if refused else 0
+    exit_code = 1 if failed_count or skipped_folders else EXIT_SUBTITLES_EXIST if refused else 0
     if args.axi:
         document: Dict[str, Any] = {
             "files": axi_files,
@@ -7900,6 +7922,8 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 "failed": failed_count,
             },
         }
+        if skipped_folders:
+            document["skipped_folders"] = skipped_folders
         command = " ".join(command_prefix(parser.prog))
         if failed_count:
             document["error"] = {
@@ -7907,9 +7931,15 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 "message": "; ".join(failures),
                 "hint": "Check the input and engine settings, then retry the failed video(s).",
             }
+        elif skipped_folders:
+            document["error"] = {
+                "code": "folders_unreadable",
+                "message": "; ".join(f"Cannot read folder '{f['path']}': {f['error']}" for f in skipped_folders),
+                "hint": "Check the folder permissions, then rerun to process the videos in the skipped folders.",
+            }
         elif refused:
             # The same run with --overwrite: every flag given is kept, a key only as its template
-            rerun = retry_command({}, args, supplied_options(raw_argv) - {"min"}, media=args.input)
+            rerun = retry_command({}, args, supplied_options(raw_argv), media=args.input, rerun=True)
             document["error"] = {
                 "code": "subtitles_exist",
                 "message": "; ".join(refusal_messages),
