@@ -78,17 +78,28 @@ def parse_generation_toon(text):
         raise AssertionError(f"missing summary: {text!r}")
     summary = {}
     next_step = None
-    for line in lines[count + 2:]:
+    skipped_folders = None
+    rest = iter(lines[count + 2:])
+    for line in rest:
         if line == "error:":
             break
         if line.startswith("next: "):
             next_step = toon_value(line[len("next: "):])
             break
+        folders = re.fullmatch(r"skipped_folders\[(\d+)]\{path,error}:", line)
+        if folders:
+            skipped_folders = []
+            for _ in range(int(folders.group(1))):
+                row = next(csv.reader([next(rest)[2:]], skipinitialspace=True))
+                skipped_folders.append(dict(zip(("path", "error"), map(toon_value, row))))
+            continue
         match = re.fullmatch(r"  ([a-z]+): (.*)", line)
-        if not match:
+        if not match or skipped_folders is not None:
             raise AssertionError(f"unexpected TOON summary line: {line!r}")
         summary[match.group(1)] = toon_value(match.group(2))
     result = {"files": files, "summary": summary}
+    if skipped_folders is not None:
+        result["skipped_folders"] = skipped_folders
     if next_step is not None:
         result["next"] = next_step
     return result
@@ -612,29 +623,12 @@ class TestCheckAXI(AXICase):
 
 
 class TestReleaseGate8(AXICase):
-    """Release gate 8: unreadable subfolders, lenient cue counting for --embed, the full rerun hint."""
+    """Release gate 8: lenient cue counting for --embed, the full rerun hint."""
 
-    def test_unreadable_subfolder_is_input_unreadable_in_generation(self):
-        if not hasattr(os, "geteuid") or os.geteuid() == 0:
-            self.skipTest("needs a non-root POSIX user: root reads any folder")
-        locked = self.temp_dir / "locked"
-        locked.mkdir()
-        (locked / "b.mp4").write_bytes(b"video")
-        locked.chmod(0)
-        self.addCleanup(locked.chmod, 0o755)
-        with mock.patch.object(video_subtitles, "ensure_ffmpeg"):
-            code, out, err = run_cli([str(self.temp_dir), "--json"])
-            self.assertEqual(code, 2, out + err)
-            error = json.loads(out)["error"]
-            self.assertEqual(error["code"], "input_unreadable")
-            self.assertIn(str(locked), error["message"])
-            # Human mode: the same exit, never a silent run over the readable videos only
-            with self.assertLogs(video_subtitles.logger, "ERROR") as logs:
-                code, out, err = run_cli([str(self.temp_dir)], terminal=True)
-            self.assertEqual(code, 2, out + err)
-            self.assertIn(str(locked), "\n".join(logs.output))
-
-    def test_embed_reuses_a_sidecar_the_strict_parser_rejects(self):
+    def test_axi_cue_count_never_fails_a_reused_sidecar(self):
+        # Only the AXI cue count is under test: embedding is mocked. Real FFmpeg embeds the
+        # short-form WebVTT sidecar, but refuses a sidecar that is not UTF-8 ("Invalid UTF-8"),
+        # which fails that video with processing_failed in either output mode.
         sidecars = {
             "short-form WebVTT": ("clip.vtt", "WEBVTT\n\n00:01.000 --> 00:04.000\nHello\n".encode("utf-8")),
             "not UTF-8": ("clip.srt", "1\n00:00:00,000 --> 00:00:01,000\nCaf\u00e9\n".encode("cp1252")),
@@ -647,7 +641,7 @@ class TestReleaseGate8(AXICase):
             with self.subTest(label), mock.patch.object(
                 video_subtitles, "embed_subtitles_into_container", return_value=embedded
             ) as embed:
-                # Piped: AXI is selected automatically and must not turn the reuse into a failure
+                # Piped: AXI is selected automatically and its cue count must not add a failure
                 code, out, err, transcribe = self.run_generation(["--embed", "--output-format", output_format])
                 self.assertEqual(code, 0, out + err)
                 data = parse_generation_toon(out)
@@ -671,7 +665,7 @@ class TestReleaseGate8(AXICase):
             hint,
             f"To recreate the subtitles, run: video-subtitles {self.video} --language en "
             "--llm-api-key '<your-llm-api-key>' --llm-model translator --llm-url http://llm "
-            "--overwrite --translate-to fr",
+            "--json --overwrite --translate-to fr",
         )
         self.assertNotIn("sk-fake-planted-hint-key", out)
         transcribe.assert_not_called()
@@ -691,6 +685,119 @@ class TestReleaseGate8(AXICase):
         self.assertEqual(code, 2)
         self.assertEqual(out, "")
         self.assertIn("--full", err)
+
+
+class TestReleaseGate9(AXICase):
+    """Release gate 9: generation skips unreadable subfolders; the rerun hint keeps --json and --min."""
+
+    def lock(self, name):
+        """A chmod 000 subfolder NAME holding a video; the cleanup restores it so the tree can be removed."""
+        if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            self.skipTest("needs a non-root POSIX user: root reads any folder")
+        folder = self.temp_dir / name
+        folder.mkdir()
+        (folder / "b.mp4").write_bytes(b"video")
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o755)
+        return folder
+
+    def run_folder(self, extra, terminal=False):
+        with mock.patch.object(self, "video", self.temp_dir):
+            return self.run_generation(extra, terminal=terminal)
+
+    def test_unreadable_subfolder_is_skipped_listed_and_exits_one(self):
+        locked = self.lock("locked")
+        code, out, err, transcribe = self.run_folder(["--json"])
+        self.assertEqual(code, 1, out + err)
+        data = json.loads(out)
+        self.assertEqual([f["path"] for f in data["files"]], [str(self.temp_dir / "clip.srt")])
+        self.assertEqual(data["summary"]["succeeded"], 1)
+        self.assertEqual(data["skipped_folders"], [{"path": str(locked), "error": "Permission denied"}])
+        self.assertEqual(data["error"]["code"], "folders_unreadable")
+        self.assertIn(str(locked), data["error"]["message"])
+        self.assertTrue(data["error"]["hint"])
+        transcribe.assert_called_once()
+
+        (self.temp_dir / "clip.srt").unlink()
+        code, out, err, _ = self.run_folder([])
+        self.assertEqual(code, 1, out + err)
+        toon = parse_generation_toon(out)
+        self.assertEqual(toon["skipped_folders"], data["skipped_folders"])
+        self.assertEqual(parse_error_toon(out[out.index("error:"):])["code"], "folders_unreadable")
+
+    def test_human_mode_warns_lists_the_folder_and_exits_one(self):
+        locked = self.lock("locked")
+        with self.assertLogs(video_subtitles.logger, "WARNING") as logs:
+            code, out, err, transcribe = self.run_folder([], terminal=True)
+        self.assertEqual(code, 1, out + err)
+        self.assertIn(str(locked), "\n".join(logs.output))
+        self.assertIn(f"Skipped 1 folder(s) that cannot be read", out)
+        self.assertIn(f"  {locked}: Permission denied", out)
+        self.assertTrue((self.temp_dir / "clip.srt").exists())
+        transcribe.assert_called_once()
+
+    def test_only_unreadable_subfolders_is_an_empty_run_that_exits_one(self):
+        self.video.unlink()
+        locked = self.lock("locked")
+        code, out, err, transcribe = self.run_folder(["--json"])
+        self.assertEqual(code, 1, out + err)
+        data = json.loads(out)
+        self.assertEqual(data["files"], [])
+        self.assertEqual(data["skipped_folders"][0]["path"], str(locked))
+        transcribe.assert_not_called()
+
+    def test_unreadable_system_folders_are_ignored(self):
+        for name in ("lost+found", "System Volume Information", "$RECYCLE.BIN", "$Recycle.Bin", "system volume information"):
+            self.lock(name)
+        code, out, err, transcribe = self.run_folder(["--json"])
+        self.assertEqual(code, 0, out + err)
+        data = json.loads(out)
+        self.assertNotIn("skipped_folders", data)
+        self.assertNotIn("error", data)
+        transcribe.assert_called_once()
+        unreadable = []
+        self.assertEqual(video_subtitles.discover_video_files(self.temp_dir, unreadable), [self.video])
+        self.assertEqual(unreadable, [])
+
+    def test_system_folder_names_match_exactly(self):
+        # lost+found is matched case-sensitively (a Unix name); a lookalike is a normal folder
+        self.lock("Lost+Found")
+        code, out, err, _ = self.run_folder(["--json"])
+        self.assertEqual(code, 1, out + err)
+
+    def test_unreadable_input_folder_still_exits_two(self):
+        locked = self.lock("locked")
+        with mock.patch.object(self, "video", locked):
+            code, out, err, transcribe = self.run_generation(["--json"])
+        self.assertEqual(code, 2, out + err)
+        self.assertEqual(json.loads(out)["error"]["code"], "input_unreadable")
+        transcribe.assert_not_called()
+
+    def test_folder_check_still_lists_unreadable_subfolders_but_not_system_folders(self):
+        locked = self.lock("locked")
+        self.lock("lost+found")
+        (self.temp_dir / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+        code, out, err = run_cli([str(self.temp_dir), "--check", "--language", "en", "--json"])
+        self.assertEqual(code, 1, out + err)
+        errors = {video["path"]: video["error"] for video in json.loads(out)["videos"]}
+        self.assertIn(str(locked), errors)
+        self.assertTrue(errors[str(locked)].startswith("Cannot read folder"))
+        self.assertEqual(len(errors), 2)
+
+    def test_subtitles_exist_hint_keeps_the_output_format_flags(self):
+        (self.temp_dir / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHi\n", encoding="utf-8")
+        code, out, _, _ = self.run_generation(["--language", "en", "--json"])
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            json.loads(out)["error"]["hint"],
+            f"To recreate the subtitles, run: video-subtitles {self.video} --json --language en --overwrite",
+        )
+        code, out, _, _ = self.run_generation(["--language", "en", "--min"])
+        self.assertEqual(code, 3)
+        hint = parse_error_toon(out[out.index("error:"):])["hint"]
+        self.assertEqual(
+            hint, f"To recreate the subtitles, run: video-subtitles {self.video} --language en --min --overwrite"
+        )
 
 
 class TestTerminalCompatibility(AXICase):
