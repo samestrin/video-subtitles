@@ -528,14 +528,35 @@ class TestCliUsageDocs(unittest.TestCase):
         self.assertIn("the docs/usage.md CLI usage block is missing --json", problems)
 
     def test_known_good_usage_block_passes(self):
+        self.assertEqual(check_cli_usage(self.known_good_usage_page()), [])
+
+    def known_good_usage_page(self):
         with unittest.mock.patch.object(__import__("sys"), "argv", ["video_subtitles.py"]):
             usage = video_subtitles.build_parser().format_usage()
-        readme = (
+        return (
             "# Project\n\n## CLI usage\n\n```text\n"
             + usage
             + "```\n\n### Options\n\n| `--check` | `--against` | `--json` |\n\n## Next\n"
         )
-        self.assertEqual(check_cli_usage(readme), [])
+
+    def test_a_page_without_the_cli_usage_heading_fails(self):
+        readme = self.known_good_usage_page().replace("## CLI usage", "## Usage", 1)
+        self.assertEqual(cli_usage_block(readme), "")
+        self.assertEqual(check_cli_usage(readme), ["docs/usage.md has no CLI usage block"])
+
+    def test_a_cli_usage_heading_without_a_text_block_fails(self):
+        readme = self.known_good_usage_page().replace("```text\n", "```\n", 1)
+        self.assertEqual(cli_usage_block(readme), "")
+        self.assertEqual(check_cli_usage(readme), ["docs/usage.md has no CLI usage block"])
+
+    def test_each_flag_missing_from_the_options_table_fails(self):
+        for flag in ("--check", "--against", "--json"):
+            with self.subTest(flag=flag):
+                readme = self.known_good_usage_page().replace(f"| `{flag}` ", "| ", 1)
+                self.assertEqual(
+                    check_cli_usage(readme),
+                    [f"the docs/usage.md Options table is missing `{flag}`"],
+                )
 
 
 README_CHECK_CODES_MARKER = "`--check` has its own codes:"
