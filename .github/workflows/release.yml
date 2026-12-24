@@ -23,13 +23,7 @@ jobs:
           version: "0.13.13"
           python-version: "3.12"
       - name: Check that the tag matches the pyproject version
-        run: |
-          project=$(grep -m1 '^version = ' pyproject.toml | cut -d '"' -f 2)
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$tag" != "$project" ]; then
-            echo "Tag ${GITHUB_REF_NAME} does not match pyproject version ${project}" >&2
-            exit 1
-          fi
+        run: bash scripts/check_release_tag.sh
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: Install package and test dependencies

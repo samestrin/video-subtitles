@@ -11,6 +11,7 @@ not as raw text (review follow-up).
 import copy
 import re
 import shlex
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -28,6 +29,7 @@ PYPROJECT = REPO_ROOT / "pyproject.toml"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 DOCKERFILE = REPO_ROOT / "Dockerfile"
+RELEASE_TAG_CHECK = REPO_ROOT / "scripts" / "check_release_tag.sh"
 
 RUFF_SELECT = ["E4", "E7", "E9", "F"]  # lint rule selection finalized 2026-11-24
 
@@ -479,15 +481,33 @@ class TestReleaseWorkflow(unittest.TestCase):
             "a read-only job must run `uv build` (both sdist and wheel)",
         )
 
+    def assert_verify_checks_the_tag(self, workflow):
+        commands = job_commands(workflow["jobs"]["verify"])
+        self.assertIn(
+            ["bash", "scripts/check_release_tag.sh"],
+            commands,
+            "the verify job must run scripts/check_release_tag.sh",
+        )
+
+    def test_verify_job_calls_the_tag_check_script(self):
+        self.assert_verify_checks_the_tag(self.workflow)
+
+    def test_check_rejects_verify_job_without_the_tag_check(self):
+        workflow = copy.deepcopy(self.workflow)
+        verify = workflow["jobs"]["verify"]
+        verify["steps"] = [
+            step for step in verify["steps"] if "check_release_tag.sh" not in (step.get("run") or "")
+        ]
+        self.assertNotEqual(verify["steps"], self.workflow["jobs"]["verify"]["steps"])
+        with self.assertRaises(AssertionError):
+            self.assert_verify_checks_the_tag(workflow)
+
     def test_verify_job_checks_the_tag_and_runs_the_tests_before_anything_is_built(self):
         jobs = self.workflow["jobs"]
         commands = job_commands(jobs["verify"])
-        self.assertIn(["tag=${GITHUB_REF_NAME#v}"], commands)
-        self.assertTrue(
-            any(argv[0] == "grep" and "pyproject.toml" in argv for argv in commands),
-            "the verify job must read the version from pyproject.toml",
-        )
-        self.assertIn(["[", "$tag", "!=", "$project", "]"], commands)
+        tag_check = commands.index(["bash", "scripts/check_release_tag.sh"])
+        tests = next(i for i, argv in enumerate(commands) if argv[:3] == ["uv", "run", "pytest"])
+        self.assertLess(tag_check, tests, "the tag must be checked before the tests run")
         self.assertTrue(any(argv[:3] == ["uv", "run", "pytest"] for argv in commands), "no `uv run pytest`")
         self.assertEqual(jobs["build"]["needs"], "verify")
         self.assertEqual(jobs["publish-image"]["needs"], "verify")
@@ -533,6 +553,41 @@ class TestReleaseWorkflow(unittest.TestCase):
         self.assertEqual(argv[3], "ghcr.io/samestrin/video-subtitles:${{steps.version.outputs.version}}")
         self.assertEqual(probe.get("env", {}).get("DOCKER_CONFIG"), "${{ runner.temp }}/anonymous-docker-config")
         self.assertFalse(any(argv[:2] == ["docker", "login"] for argv in step_commands(probe)))
+
+
+class TestReleaseTagCheck(unittest.TestCase):
+    """scripts/check_release_tag.sh passes only when the tag matches pyproject.toml (epic 16 T1)."""
+
+    def run_check(self, ref_name):
+        return subprocess.run(
+            ["bash", str(RELEASE_TAG_CHECK)],
+            cwd=REPO_ROOT,
+            env={"PATH": "/usr/bin:/bin", "GITHUB_REF_NAME": ref_name},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def test_tag_of_the_current_version_passes(self):
+        version = load_pyproject()["project"]["version"]
+        result = self.run_check(f"v{version}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mismatched_tag_fails(self):
+        version = load_pyproject()["project"]["version"]
+        self.assertNotEqual(version, "9.9.9")
+        result = self.run_check("v9.9.9")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("v9.9.9", result.stderr)
+        self.assertIn(version, result.stderr)
+
+    def test_tag_without_the_v_fails(self):
+        # Only a leading v is stripped; the bare version is not a release tag.
+        version = load_pyproject()["project"]["version"]
+        self.assertNotEqual(self.run_check(version).returncode, 0)
+
+    def test_missing_tag_fails(self):
+        self.assertNotEqual(self.run_check("").returncode, 0)
 
 
 class TestPublishImageJob(unittest.TestCase):
