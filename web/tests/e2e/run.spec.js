@@ -71,6 +71,23 @@ function setDeadline(page, ms) {
   }, ms);
 }
 
+async function watchDeadlineTimer(page, deadlineMs) {
+  await page.addInitScript((delay) => {
+    const setTimeout = window.setTimeout;
+    const clearTimeout = window.clearTimeout;
+    window.__pendingDeadline = null;
+    window.setTimeout = function (callback, ms, ...args) {
+      const timer = setTimeout.call(this, callback, ms, ...args);
+      if (ms === delay) window.__pendingDeadline = timer;
+      return timer;
+    };
+    window.clearTimeout = function (timer) {
+      if (window.__pendingDeadline === timer) window.__pendingDeadline = null;
+      return clearTimeout.call(this, timer);
+    };
+  }, deadlineMs);
+}
+
 // Answer POST /v1/subtitles never, keeping the route so a test can answer late.
 async function holdSubtitles(page) {
   const held = { route: null };
@@ -242,7 +259,6 @@ test('a POST that never answers hits the (shortened) deadline; a late answer doe
   await expectNoResult(page);
 
   await held.answerLate();
-  await page.waitForTimeout(500);
   await expect(page.locator('#status')).toHaveText(TIMEOUT);
   await expectNoResult(page);
 });
@@ -260,7 +276,6 @@ test('Cancel stops waiting; a late answer does not overwrite the page', async ({
   await expectNoResult(page);
 
   await held.answerLate();
-  await page.waitForTimeout(500);
   await expect(page.locator('#status')).toHaveText(STOPPED);
   await expectNoResult(page);
 });
@@ -276,7 +291,6 @@ test('Cancel while the sound is still being read sends nothing', async ({ page }
   await cancel(page).click();
   await expect(page.locator('#status')).toHaveText(STOPPED);
   await expectNoResult(page);
-  await page.waitForTimeout(300);
   expect(service.requests.filter((r) => r.method === 'POST')).toEqual([]);
 });
 
@@ -371,12 +385,13 @@ test('with a short deadline a normal answer still completes, and the deadline ne
   page,
 }) => {
   await mockService(page);
+  await watchDeadlineTimer(page, 1500);
   await openPage(page);
   await chooseVideo(page);
   await setDeadline(page, 1500);
   await start(page).click();
   await expect(page.locator('#status')).toHaveText(READY);
-  await page.waitForTimeout(2000);
+  await expect.poll(() => page.evaluate(() => window.__pendingDeadline)).toBeNull();
   await expect(page.locator('#status')).toHaveText(READY);
   await expect(downloadButtons(page)).toHaveCount(4);
   await expect(page.getByRole('group', { name: 'Captions' })).toBeVisible();
@@ -426,9 +441,8 @@ for (const [what, options, file, message] of [
     if (file) await expect(page.locator('#status')).toHaveAttribute('data-length-check', /ok|refused/);
     await start(page).click();
     await expect(page.locator('#status')).toHaveText(message);
-    await page.waitForTimeout(200);
-    expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
     await expectNoResult(page);
+    expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
   });
 }
 
@@ -452,7 +466,6 @@ test('a video whose decoded sound is over the cap is refused after extraction, a
   await expect(page.locator('#status')).toHaveText('This video is 181 s long, over the 180 s limit for a demo code.');
   await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'refused');
   await expectNoResult(page);
-  await page.waitForTimeout(200);
   expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
 });
 
@@ -477,7 +490,6 @@ test('pressed before the length is read, Make subtitles says so and decodes and 
   await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'ok');
   await expectNoResult(page);
   expect((await page.evaluate(() => window.__statusLog)).filter((t) => /sound track|Waiting/.test(t))).toEqual([]);
-  await page.waitForTimeout(200);
   expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
   expect(page.seen.filter((u) => u.includes('/vendor/'))).toEqual([]);
 });
@@ -534,6 +546,5 @@ test('a video whose metadata length is Infinity is capped by its decoded length,
   await expect(page.locator('#status')).toHaveText('This video is 181 s long, over the 180 s limit for a demo code.');
   await expect(page.locator('#status')).toHaveAttribute('data-length-check', 'refused');
   await expectNoResult(page);
-  await page.waitForTimeout(200);
   expect(service.requests.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/presets']);
 });
