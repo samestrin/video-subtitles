@@ -1109,28 +1109,38 @@ class TestModelLoadingFallbacks(unittest.TestCase):
 
 
 class SlowDripSTTServer:
-    def __init__(self):
+    def __init__(self, behavior="drip"):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import threading
 
+        server = self
+
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"]))
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", "5")
-                self.end_headers()
-                for byte in b"{}   ":
-                    try:
+                try:
+                    self.rfile.read(int(self.headers["Content-Length"]))
+                    if server.behavior == "upload":
+                        time.sleep(2)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "5")
+                    self.end_headers()
+                    if server.behavior == "headers":
+                        time.sleep(4)
+                        return
+                    for index, byte in enumerate(b"{}   "):
                         self.wfile.write(bytes([byte]))
                         self.wfile.flush()
-                    except (BrokenPipeError, ConnectionResetError):
-                        break
-                    time.sleep(1)
+                        time.sleep(1)
+                        if server.behavior == "stall" and index == 1:
+                            time.sleep(4)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
 
             def log_message(self, *args):
                 pass
 
+        self.behavior = behavior
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
@@ -1143,6 +1153,24 @@ class SlowDripSTTServer:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join()
+
+
+class SlowUpload:
+    def __init__(self, path):
+        self.file = path.open("rb")
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.file.close()
+
+    def read(self, size=-1):
+        time.sleep(0.6)
+        return self.file.read(size)
 
 
 def remote_http_response(status_code=200, payload=None, text=None):
@@ -1233,19 +1261,37 @@ class TestRemoteAPIClient(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "500"):
                 request_remote_inference("http://host:1", self.wav_path)
 
-    def test_slow_drip_response_obeys_overall_deadline(self):
-        with SlowDripSTTServer() as server:
-            started = time.monotonic()
-            with self.assertRaises(RuntimeError) as raised:
-                request_remote_inference(
-                    server.url, self.wav_path, timeout=2, api_key="slow-secret"
-                )
-            elapsed = time.monotonic() - started
+    def assert_overall_deadline(self, server):
+        started = time.monotonic()
+        with self.assertRaises(RuntimeError) as raised:
+            request_remote_inference(
+                server.url, self.wav_path, timeout=2, api_key="slow-secret"
+            )
+        elapsed = time.monotonic() - started
         self.assertLess(elapsed, 3)
         self.assertIn("Remote Whisper API request timed out after 2s", str(raised.exception))
         self.assertNotIn("slow-secret", str(raised.exception))
         self.assertIsInstance(raised.exception.__cause__, httpx.TimeoutException)
         self.assertNotIn("slow-secret", str(raised.exception.__cause__))
+
+    def test_slow_drip_response_obeys_overall_deadline(self):
+        with SlowDripSTTServer() as server:
+            self.assert_overall_deadline(server)
+
+    def test_drip_then_stall_obeys_overall_deadline(self):
+        with SlowDripSTTServer("stall") as server:
+            self.assert_overall_deadline(server)
+
+    def test_empty_response_body_obeys_overall_deadline(self):
+        with SlowDripSTTServer("headers") as server:
+            self.assert_overall_deadline(server)
+
+    def test_slow_upload_obeys_overall_deadline(self):
+        self.wav_path.write_bytes(b"R" * (2 * 65536))
+        upload = SlowUpload(self.wav_path)
+        with SlowDripSTTServer("upload") as server:
+            with mock.patch("builtins.open", return_value=upload):
+                self.assert_overall_deadline(server)
 
 
 @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
