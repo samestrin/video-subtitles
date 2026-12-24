@@ -95,6 +95,15 @@ VIDEO_OVERLAP_REPORT = (
     "  language_drift: skipped: language unknown\n"
 )
 
+# A video with only the translated file beside it: the pair is reported, skipped, under its own header
+VIDEO_SKIPPED_PAIR_REPORT = (
+    "clip.en.srt: 0 finding(s) (0 error, 0 warn, 0 info)\n"
+    "  speech_hole: skipped: no audio\n"
+    "  music_hole: skipped: no audio\n"
+    "clip.en.srt (translation of an unknown source): 0 finding(s) (0 error, 0 warn, 0 info)\n"
+    "  translation: skipped: no source file 'clip.es' next to 'clip.en.srt'\n"
+)
+
 # Suggested commands use the current invocation name at both development and installed runtimes.
 PROG = video_subtitles.build_parser().prog
 OVERLAP_REPORT = OVERLAP_REPORT.replace("python video_subtitles.py", PROG)
@@ -175,6 +184,15 @@ class TestTextReportSnapshots(ReportCase):
             f"{PROG} clip.mp4 --language es --llm-model '<another-llm-model>' "
             "--llm-url '<another-llm-url>' --overwrite --translate-to en",
         ])
+
+    def test_video_with_no_source_file_reports_the_skipped_pair(self):
+        self.copy(PAIRS / "filler.en.srt", "clip.en.srt")
+        (self.dir / "clip.mp4").write_bytes(b"dummy")
+        audio = CheckAudio(skipped={"speech_hole": "skipped: no audio", "music_hole": "skipped: no audio"})
+        with mock.patch.object(video_subtitles, "read_check_audio", return_value=audio), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=40.0):
+            code, out, err = self.run_check(["clip.mp4", "--check", "--language", "es", "--translate-to", "en"])
+        self.assertEqual((code, out, err), (0, VIDEO_SKIPPED_PAIR_REPORT, ""))
 
     def test_video_run_without_a_setting_fix_has_no_runnable_commands(self):
         self.copy(CHECK_FIXTURES / "overlap.srt", "clip.srt")
