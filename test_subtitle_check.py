@@ -3,8 +3,9 @@ test_subtitle_check.py - The --check engine (epic 07 T1, T2): loading, loops and
 where speech or music has no caption, and language drift. No model server and no network call.
 
 Each SRT in fixtures/check/ holds one problem and must yield exactly that finding; good.srt and
-fixtures/lang_gate/es_clean.srt must yield none. The audio checks get fake speech regions and fake
-music taggers; the language check runs the offline detector.
+fixtures/lang_gate/es_clean.srt must yield none. Most audio checks get fake speech regions and fake
+music taggers; the real-clip checks use Silero and cached YAMNet weights. The language check runs
+the offline detector.
 """
 
 import contextlib
@@ -24,6 +25,7 @@ import wave
 import numpy as np
 
 import video_subtitles
+from test_music_spans import cached_model_path
 from video_subtitles import (
     CHECK_MAX_CHARS_PER_SECOND,
     CHECK_MAX_CUE_SECONDS,
@@ -782,6 +784,40 @@ class TestRealVideo(unittest.TestCase):
         (finding,) = json.loads(out)["files"][0]["findings"]
         self.assertEqual((finding["check"], finding["cues"]), ("past_media_end", [2]))
 
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "needs ffmpeg")
+class TestRealClipSpeech(unittest.TestCase):
+    def test_speech_is_found_in_the_known_opening_span(self):
+        regions = video_subtitles.detect_speech_regions(CHECK_FIXTURES / "speech_then_music.wav")
+        opening = [(start, end) for start, end in regions if start < 3.75 and end > 0.0]
+        self.assertTrue(opening, regions)
+        start, end = opening[0]
+        self.assertAlmostEqual(start, 0.0, delta=1.5)
+        self.assertAlmostEqual(end, 3.75, delta=1.5)
+
+
+@unittest.skipUnless(cached_model_path(), "YAMNet weights are not in the local cache (CI downloads none)")
+class TestRealClipMusic(unittest.TestCase):
+    real_tagger_loader = True
+
+    def test_uncaptioned_music_is_one_hole(self):
+        music_spans, skipped = video_subtitles.check_music_spans(CHECK_FIXTURES / "speech_then_music.wav")
+        self.assertIsNone(skipped)
+        self.assertEqual(len(music_spans), 1)
+        start, end = music_spans[0]
+        self.assertAlmostEqual(start, 3.75, delta=1.5)
+        self.assertAlmostEqual(end, 9.3, delta=1.5)
+        self.assertGreaterEqual(end - start, video_subtitles.MUSIC_MIN_SPAN)
+
+        cues = [cue(1, 0.0, 3.75, "LibriVox opening.")]
+        findings = video_subtitles.check_music_holes(cues, music_spans)
+        self.assertEqual(len(findings), 1)
+        finding = findings[0]
+        self.assertEqual(finding["check"], "music_hole")
+        self.assertAlmostEqual(finding["start"], 3.75, delta=1.5)
+        self.assertAlmostEqual(finding["end"], 9.3, delta=1.5)
+        self.assertGreaterEqual(finding["end"] - finding["start"], video_subtitles.MUSIC_GAP_SECONDS)
 
 
 SR = 16000

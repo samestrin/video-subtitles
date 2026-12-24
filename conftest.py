@@ -3,8 +3,8 @@ conftest.py - Keeps the test suite offline: no test may download the music tagge
 
 Hole repair is on by default, so any test that runs the CLI or build_cues with repair on would
 otherwise reach load_music_tagger. Tests that need music spans pass a fake tagger, or patch
-detect_music_spans. The real-model test in test_music_spans.py loads the weights from the
-local cache itself and is skipped when they are missing.
+detect_music_spans. Real-model tests load the weights from the local cache itself and skip when
+they are missing.
 """
 
 import pytest
