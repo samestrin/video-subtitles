@@ -2066,12 +2066,12 @@ def request_remote_inference(
     word_timestamps: bool = True,
     timeout: float = 600.0,
     api_key: Optional[str] = None,
-    content_type: str = "audio/wav",
+    content_type: Optional[str] = "audio/wav",
 ) -> dict:
     """
     Sends audio to a remote OpenAI-compatible speech-to-text server for transcription or translation.
     The file goes up under its own name and content_type, so a compressed upload
-    (mp3, m4a, ...) is not mislabelled as WAV.
+    (mp3, m4a, ...) is not mislabelled as WAV. timeout bounds the whole upload and response.
     """
     if httpx is None:
         raise RuntimeError(
@@ -2101,10 +2101,28 @@ def request_remote_inference(
     logger.info(
         f"Submitting '{wav_path.name}' to remote server: {endpoint} (task={task}, model={model})..."
     )
+    deadline = time.monotonic() + timeout
     try:
         with open(wav_path, "rb") as f:
             files = {"file": (wav_path.name, f, content_type)}
-            resp = httpx.post(endpoint, data=data, files=files, headers=headers, timeout=timeout)
+            with httpx.stream(
+                "POST", endpoint, data=data, files=files, headers=headers, timeout=timeout
+            ) as resp:
+                chunks = []
+                stream = resp.iter_bytes()
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise httpx.ReadTimeout("overall request deadline exceeded", request=resp.request)
+                    resp.request.extensions["timeout"]["read"] = remaining
+                    try:
+                        chunk = next(stream)
+                    except StopIteration:
+                        break
+                    chunks.append(chunk)
+                    if time.monotonic() >= deadline:
+                        raise httpx.ReadTimeout("overall request deadline exceeded", request=resp.request)
+                content = b"".join(chunks)
     except httpx.TimeoutException as e:
         raise RuntimeError(
             f"Remote Whisper API request timed out after {timeout}s: {_redact_api_key(e, api_key)}"
@@ -2115,12 +2133,13 @@ def request_remote_inference(
         ) from _redacted_api_key_cause(e, api_key)
 
     if resp.status_code != 200:
+        text = content.decode(resp.encoding or "utf-8", errors="replace")
         raise RuntimeError(
             f"Remote Whisper API request failed [{resp.status_code}]: "
-            f"{_redact_api_key(resp.text, api_key)}"
+            f"{_redact_api_key(text, api_key)}"
         )
     try:
-        return resp.json()
+        return json.loads(content)
     except ValueError:
         # The body is not echoed: it may be anything the server sent
         raise RuntimeError("invalid STT reply") from None
@@ -2812,11 +2831,7 @@ def build_cues(
     if stt_audio_path is None:
         content_type = "audio/wav"
     else:
-        content_type = (
-            stt_content_type
-            or mimetypes.guess_type(stt_audio_path.name)[0]
-            or "application/octet-stream"
-        )
+        content_type = stt_content_type or mimetypes.guess_type(stt_audio_path.name)[0]
     source_name = source_name or stt_path.name
     stages: Dict[str, Dict[str, Any]] = {}
     clock = time.perf_counter()
