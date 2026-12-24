@@ -3169,7 +3169,7 @@ _TRACK_LANGUAGE_TAGS.update({
     "bod": "bo", "ces": "cs", "cym": "cy", "deu": "de", "ell": "el", "eus": "eu", "fas": "fa",
     "fra": "fr", "hye": "hy", "isl": "is", "kat": "ka", "mri": "mi", "mkd": "mk", "msa": "ms",
     "mya": "my", "nld": "nl", "ron": "ro", "slk": "sk", "sqi": "sq", "zho": "zh", "cmn": "zh",
-    "nob": "no",
+    "nob": "no", "jv": "jw",
 })
 _TRACK_LANGUAGE_NAMES = {name: code for code, (name, _) in WHISPER_LANGUAGES.items()}
 
@@ -3190,6 +3190,18 @@ def subtitle_track_language(tags: Dict[str, Any]) -> Optional[str]:
         if name in _TRACK_LANGUAGE_NAMES:
             return _TRACK_LANGUAGE_NAMES[name]
     return None
+
+
+def subtitle_track_matches_language(tags: Dict[str, Any], language: Optional[str]) -> bool:
+    """Whether a subtitle track matches the run language, including Cantonese's shared "chi" tag."""
+    track_language = subtitle_track_language(tags)
+    if track_language is None:
+        return False
+    if track_language == language:
+        return True
+    normalized_tags = {str(key).lower(): str(value) for key, value in tags.items()}
+    tag = re.split(r"[-_]", normalized_tags.get("language", "").strip().lower())[0]
+    return track_language == "zh" and language == "yue" and tag == "chi"
 
 
 def probe_subtitle_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -> List[Dict[str, Any]]:
@@ -3448,7 +3460,7 @@ def embedded_tracks_in_language(video_path: Path, language: Optional[str]) -> Li
         track_language = subtitle_track_language(tags if isinstance(tags, dict) else {})
         if track_language is None:
             logger.warning(f"'{video_path.name}': untagged subtitle track #{number}; cannot tell its language.")
-        elif track_language == language:
+        elif subtitle_track_matches_language(tags if isinstance(tags, dict) else {}, language):
             matches.append(number)
     if streams and language is None:
         logger.warning(
@@ -6364,7 +6376,7 @@ def recommend_reference(video: Path, language: Optional[str]) -> Optional[List[S
         streams = []
     for number, stream in enumerate(streams, start=1):
         tags = stream.get("tags")
-        if subtitle_track_language(tags if isinstance(tags, dict) else {}) != language:
+        if not subtitle_track_matches_language(tags if isinstance(tags, dict) else {}, language):
             continue
         codec = str(stream.get("codec_name") or "unknown")
         if codec not in TEXT_SUBTITLE_CODECS or not isinstance(stream.get("index"), int):

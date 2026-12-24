@@ -1614,6 +1614,18 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         self.assertEqual(self.stdout.getvalue(), self.message("en", 2, self.video) + "\n")
         self.assertFalse((self.temp_dir / "a.srt").exists())
 
+    def test_chi_track_matches_yue(self):
+        code = self.run_main([str(self.video), "--language", "yue"], probe=ffprobe_json({"language": "chi"}))
+        self.assertEqual(code, 3)
+        self.fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("yue", 1, self.video) + "\n")
+
+    def test_jv_track_matches_jw(self):
+        code = self.run_main([str(self.video), "--language", "jw"], probe=ffprobe_json({"language": "jv"}))
+        self.assertEqual(code, 3)
+        self.fake_transcribe.assert_not_called()
+        self.assertEqual(self.stdout.getvalue(), self.message("jw", 1, self.video) + "\n")
+
     def test_probe_is_an_argument_list_on_the_resolved_path(self):
         self.run_main([str(self.video), "--language", "en"], probe=ffprobe_json())
         (cmd, kwargs), = self.probe_calls
