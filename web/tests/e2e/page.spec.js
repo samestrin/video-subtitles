@@ -95,6 +95,12 @@ test('a planted key never appears in the DOM text, the HTML or any console messa
   expect(headers).toEqual({ 'X-Model-Key': PLANTED, 'X-Model-Preset': 'openai' });
 });
 
+test('the credential field asks browsers not to fill or save a password', async ({ page }) => {
+  await mockService(page);
+  await page.goto('/');
+  await expect(page.locator('#secret')).toHaveAttribute('autocomplete', 'new-password');
+});
+
 test('the secret is stored per the tick, restored on reload, and clear wipes it', async ({ page }) => {
   await mockService(page);
   await page.goto('/');
