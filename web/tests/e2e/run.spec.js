@@ -434,6 +434,53 @@ test('a new run after a stopped one completes normally', async ({ page }) => {
   await expect(downloadButtons(page)).toHaveCount(4);
 });
 
+// Clear and a preset change drop the credential the run was sent with, so the
+// run is dropped too, silently: the status goes back to the length check, not
+// to an error or "Stopped waiting.".
+for (const [what, act] of [
+  ['Clear', (page) => page.click('#clear')],
+  ['a preset change', (page) => page.selectOption('#preset', 'openai')],
+]) {
+  test(`${what} during a run aborts it and leaves the page idle with no error`, async ({ page }) => {
+    await mockService(page);
+    const held = await holdSubtitles(page);
+    await watchSubtitlesRequests(page);
+    await openPage(page);
+    await chooseVideo(page);
+    await start(page).click();
+    await expect.poll(() => held.route).not.toBeNull();
+    await expect(cancel(page)).toBeVisible();
+    await act(page);
+    await expect.poll(() => subtitlesAborts(page)).toEqual([true]);
+    await expectNoResult(page);
+    const status = page.locator('#status');
+    await expect(status).toHaveAttribute('data-length-check', 'ok');
+    await expect(status).not.toHaveText(STOPPED);
+
+    await held.answerLate();
+    await expect(status).toHaveAttribute('data-length-check', 'ok');
+    await expectNoResult(page);
+  });
+}
+
+test('typing in the credential field during a run does not abort it', async ({ page }) => {
+  await mockService(page);
+  const held = await holdSubtitles(page);
+  await watchSubtitlesRequests(page);
+  await openPage(page);
+  await chooseVideo(page);
+  await start(page).click();
+  await expect.poll(() => held.route).not.toBeNull();
+  await page.locator('#secret').press('End');
+  await page.locator('#secret').pressSequentially('-2');
+  await expect(page.locator('#secret')).toHaveValue('demo-1-2');
+  expect(await subtitlesAborts(page)).toEqual([false]);
+  await expect(cancel(page)).toBeVisible();
+  await held.answerLate();
+  await expect(page.locator('#status')).toHaveText(READY);
+  await expect(downloadButtons(page)).toHaveCount(4);
+});
+
 test('choosing another video drops the old results', async ({ page }) => {
   await mockService(page);
   await openPage(page);

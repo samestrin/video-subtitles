@@ -106,7 +106,10 @@ async function loadPresets() {
   recheckLength();
 }
 
+// Clear and a preset change drop the credential a run in flight was sent
+// with, so they drop the run too, silently; typing in the field does not.
 presetSelect.addEventListener('change', () => {
+  run.reset();
   clearSecret(); // a change event only fires when the selection differs
   state.presetId = presetSelect.value;
   save();
@@ -127,6 +130,7 @@ rememberTick.addEventListener('change', () => {
 });
 
 clearButton.addEventListener('click', () => {
+  run.reset();
   clearSecret();
   state.remember = false;
   rememberTick.checked = false;
