@@ -5088,7 +5088,8 @@ def supplied_options(argv: Optional[Sequence[str]]) -> set:
     """The dests of the options given on the command line (not those left at their default)."""
     probe = build_parser()
     unset = object()
-    for action in probe._actions:
+    probe.set_defaults(input=unset)
+    for action in option_actions(probe):
         if action.dest != "help":
             action.default = unset
     namespace = probe.parse_args(argv)
@@ -6379,7 +6380,7 @@ def recommend_usage_error(
 ) -> Optional[str]:
     """The usage error of a --recommend command line, or None when it is valid."""
     supplied = supplied_options(argv)
-    option_names = {a.dest: max(a.option_strings, key=len) for a in parser._actions if a.option_strings}
+    option_names = {a.dest: max(a.option_strings, key=len) for a in option_actions(parser)}
     refused = sorted(option_names[dest] for dest in supplied & RECOMMEND_REFUSED if dest in option_names)
     if args.task == "translate":
         refused.append("--task translate")
@@ -7104,9 +7105,12 @@ def build_parser(prog: Optional[str] = None) -> argparse.ArgumentParser:
     return parser
 
 
-PUBLIC_FLAG_TABLE = {
-    action.dest: action for action in build_parser()._actions if action.option_strings
-}
+def option_actions(parser: argparse.ArgumentParser) -> List[argparse.Action]:
+    """The parser actions that have command-line option strings."""
+    return [action for action in parser._actions if action.option_strings]
+
+
+PUBLIC_FLAG_TABLE = {action.dest: action for action in option_actions(build_parser())}
 
 
 def _stdout_is_terminal() -> bool:
