@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import httpx
 import numpy as np
 from types import SimpleNamespace
@@ -1107,6 +1108,50 @@ class TestModelLoadingFallbacks(unittest.TestCase):
                 load_whisper_model("tiny", device="cpu")
 
 
+class SlowDripSTTServer:
+    def __init__(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "5")
+                self.end_headers()
+                for byte in b"{}   ":
+                    try:
+                        self.wfile.write(bytes([byte]))
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError):
+                        break
+                    time.sleep(1)
+
+            def log_message(self, *args):
+                pass
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join()
+
+
+def remote_http_response(status_code=200, payload=None, text=None):
+    request = httpx.Request("POST", "http://host:1", extensions={"timeout": {}})
+    if text is not None:
+        return httpx.Response(status_code, text=text, request=request)
+    return httpx.Response(status_code, json=payload, request=request)
+
+
 class TestRemoteAPIClient(unittest.TestCase):
     def setUp(self):
         self.temp_dir = Path(tempfile.mkdtemp(prefix="test_remote_"))
@@ -1136,13 +1181,15 @@ class TestRemoteAPIClient(unittest.TestCase):
                 request_remote_inference("http://host:1", self.wav_path)
 
     def test_transcription_request(self):
-        resp = SimpleNamespace(status_code=200, json=lambda: {"segments": []})
-        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+        resp = remote_http_response(payload={"segments": []})
+        with mock.patch.object(
+            httpx, "stream", return_value=contextlib.nullcontext(resp)
+        ) as fake_post:
             self.assertEqual(
                 request_remote_inference("http://host:1", self.wav_path, language="fr"),
                 {"segments": []},
             )
-        url = fake_post.call_args[0][0]
+        url = fake_post.call_args[0][1]
         data = fake_post.call_args[1]["data"]
         self.assertEqual(url, "http://host:1/v1/audio/transcriptions")
         self.assertEqual(data["language"], "fr")
@@ -1150,8 +1197,10 @@ class TestRemoteAPIClient(unittest.TestCase):
         self.assertIsNone(fake_post.call_args[1]["headers"])
 
     def test_api_key_is_sent_as_bearer_token(self):
-        resp = SimpleNamespace(status_code=200, json=lambda: {})
-        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+        resp = remote_http_response(payload={})
+        with mock.patch.object(
+            httpx, "stream", return_value=contextlib.nullcontext(resp)
+        ) as fake_post:
             request_remote_inference("http://host:1", self.wav_path, api_key="secret")
         self.assertEqual(fake_post.call_args[1]["headers"], {"Authorization": "Bearer secret"})
 
@@ -1161,10 +1210,12 @@ class TestRemoteAPIClient(unittest.TestCase):
         self.assertEqual(fake_get.call_args[1]["headers"], {"Authorization": "Bearer secret"})
 
     def test_translation_request(self):
-        resp = SimpleNamespace(status_code=200, json=lambda: {})
-        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+        resp = remote_http_response(payload={})
+        with mock.patch.object(
+            httpx, "stream", return_value=contextlib.nullcontext(resp)
+        ) as fake_post:
             request_remote_inference("http://host:1", self.wav_path, task="translate")
-        self.assertEqual(fake_post.call_args[0][0], "http://host:1/v1/audio/translations")
+        self.assertEqual(fake_post.call_args[0][1], "http://host:1/v1/audio/translations")
         self.assertNotIn("timestamp_granularities[]", fake_post.call_args[1]["data"])
 
     def test_request_errors(self):
@@ -1173,14 +1224,28 @@ class TestRemoteAPIClient(unittest.TestCase):
             httpx.ConnectError("down"),
         ):
             with self.subTest(error=type(error).__name__):
-                with mock.patch.object(httpx, "post", side_effect=error):
+                with mock.patch.object(httpx, "stream", side_effect=error):
                     with self.assertRaises(RuntimeError):
                         request_remote_inference("http://host:1", self.wav_path)
 
-        resp = SimpleNamespace(status_code=500, text="server error")
-        with mock.patch.object(httpx, "post", return_value=resp):
+        resp = remote_http_response(status_code=500, text="server error")
+        with mock.patch.object(httpx, "stream", return_value=contextlib.nullcontext(resp)):
             with self.assertRaisesRegex(RuntimeError, "500"):
                 request_remote_inference("http://host:1", self.wav_path)
+
+    def test_slow_drip_response_obeys_overall_deadline(self):
+        with SlowDripSTTServer() as server:
+            started = time.monotonic()
+            with self.assertRaises(RuntimeError) as raised:
+                request_remote_inference(
+                    server.url, self.wav_path, timeout=2, api_key="slow-secret"
+                )
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 3)
+        self.assertIn("Remote Whisper API request timed out after 2s", str(raised.exception))
+        self.assertNotIn("slow-secret", str(raised.exception))
+        self.assertIsInstance(raised.exception.__cause__, httpx.TimeoutException)
+        self.assertNotIn("slow-secret", str(raised.exception.__cause__))
 
 
 @unittest.skipUnless(check_ffmpeg_installed(), "FFmpeg is required for audio extraction")
@@ -3269,10 +3334,15 @@ class TestBuildCues(unittest.TestCase):
     def test_unknown_extension_is_sent_as_octet_stream(self):
         upload = self.temp_dir / "voice.unknownaudio"
         upload.write_bytes(b"\x00\x01")
-        with FakeSTT(STT_REPLY) as server:
-            with extract_audio_track(self.vid_path) as wav_path:
-                video_subtitles.build_cues(wav_path, stt_audio_path=upload, api_url=server.url)
+        real_stream = httpx.stream
+        with mock.patch.object(httpx, "stream", side_effect=real_stream) as fake_post:
+            with FakeSTT(STT_REPLY) as server:
+                with extract_audio_track(self.vid_path) as wav_path:
+                    video_subtitles.build_cues(wav_path, stt_audio_path=upload, api_url=server.url)
         self.assertEqual(server.requests[0]["content_type"], "application/octet-stream")
+        files = fake_post.call_args[1]["files"]["file"]
+        self.assertEqual(files[0], "voice.unknownaudio")
+        self.assertIsNone(files[2])
 
     def test_stages_report_counts_and_timings(self):
         with FakeSTT(STT_REPLY) as server:
@@ -3339,11 +3409,15 @@ class TestRemoteInferenceContentType(unittest.TestCase):
         wav.write_bytes(b"RIFF")
         flac = self.temp_dir / "audio.flac"
         flac.write_bytes(b"fLaC")
-        resp = SimpleNamespace(status_code=200, json=lambda: {})
-        with mock.patch.object(httpx, "post", return_value=resp) as fake_post:
+        resp = remote_http_response(payload={})
+        with mock.patch.object(
+            httpx, "stream", return_value=contextlib.nullcontext(resp)
+        ) as fake_post:
             request_remote_inference("http://host:1", wav)
             self.assertEqual(fake_post.call_args[1]["files"]["file"][0], "audio.wav")
             self.assertEqual(fake_post.call_args[1]["files"]["file"][2], "audio/wav")
+            resp = remote_http_response(payload={})
+            fake_post.return_value = contextlib.nullcontext(resp)
             request_remote_inference("http://host:1", flac, content_type="audio/flac")
             self.assertEqual(fake_post.call_args[1]["files"]["file"][0], "audio.flac")
             self.assertEqual(fake_post.call_args[1]["files"]["file"][2], "audio/flac")
