@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Remote transcription now applies `--api-timeout` as one overall deadline across upload, response headers, and streamed body reads, so slow-drip servers fail within the requested budget. (epic 17)
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

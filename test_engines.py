@@ -576,8 +576,15 @@ class TestEngineRouting(unittest.TestCase):
 
     def test_remote_request_error_does_not_echo_api_key(self):
         self.wav.write_bytes(b"wav")
-        response = mock.Mock(status_code=500, text="remote server echoed env-secret")
-        with mock.patch.object(video_subtitles.httpx, "post", return_value=response):
+        request = video_subtitles.httpx.Request(
+            "POST", "http://localhost:8000/v1", extensions={"timeout": {}}
+        )
+        response = video_subtitles.httpx.Response(
+            500, text="remote server echoed env-secret", request=request
+        )
+        with mock.patch.object(
+            video_subtitles.httpx.Client, "stream", autospec=True, return_value=contextlib.nullcontext(response)
+        ):
             with self.assertRaises(RuntimeError) as raised:
                 video_subtitles.request_remote_inference(
                     "http://localhost:8000/v1", self.wav, api_key="env-secret"
@@ -588,7 +595,7 @@ class TestEngineRouting(unittest.TestCase):
     def test_timeout_redaction_preserves_the_httpx_cause(self):
         self.wav.write_bytes(b"wav")
         with mock.patch.object(
-            video_subtitles.httpx, "post", side_effect=video_subtitles.httpx.ReadTimeout("slow env-secret")
+            video_subtitles.httpx.Client, "stream", autospec=True, side_effect=video_subtitles.httpx.ReadTimeout("slow env-secret")
         ):
             with self.assertRaises(RuntimeError) as raised:
                 video_subtitles.request_remote_inference(
