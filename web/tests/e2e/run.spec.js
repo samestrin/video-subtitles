@@ -102,6 +102,23 @@ async function holdSubtitles(page) {
   return held;
 }
 
+// The page's own request state proves a late answer cannot reach its run.
+async function watchSubtitlesRequests(page) {
+  await page.addInitScript(() => {
+    const fetch = window.fetch;
+    window.__subtitlesSignals = [];
+    window.fetch = function (input, init) {
+      const url = input instanceof Request ? input.url : input;
+      if (String(url).endsWith('/v1/subtitles')) window.__subtitlesSignals.push(init?.signal);
+      return fetch.call(this, input, init);
+    };
+  });
+}
+
+function subtitlesAborts(page) {
+  return page.evaluate(() => window.__subtitlesSignals.map((signal) => signal?.aborted ?? false));
+}
+
 function captions(page) {
   return page.evaluate(() => {
     const video = document.querySelector('#player video');
@@ -250,6 +267,7 @@ test('a POST that never answers hits the (shortened) deadline; a late answer doe
 }) => {
   await mockService(page);
   const held = await holdSubtitles(page);
+  await watchSubtitlesRequests(page);
   await openPage(page);
   await chooseVideo(page);
   await setDeadline(page, 500);
@@ -259,6 +277,7 @@ test('a POST that never answers hits the (shortened) deadline; a late answer doe
   await expectNoResult(page);
 
   await held.answerLate();
+  await expect.poll(() => subtitlesAborts(page)).toEqual([true]);
   await expect(page.locator('#status')).toHaveText(TIMEOUT);
   await expectNoResult(page);
 });
@@ -266,6 +285,7 @@ test('a POST that never answers hits the (shortened) deadline; a late answer doe
 test('Cancel stops waiting; a late answer does not overwrite the page', async ({ page }) => {
   await mockService(page);
   const held = await holdSubtitles(page);
+  await watchSubtitlesRequests(page);
   await openPage(page);
   await chooseVideo(page);
   await start(page).click();
@@ -276,6 +296,7 @@ test('Cancel stops waiting; a late answer does not overwrite the page', async ({
   await expectNoResult(page);
 
   await held.answerLate();
+  await expect.poll(() => subtitlesAborts(page)).toEqual([true]);
   await expect(page.locator('#status')).toHaveText(STOPPED);
   await expectNoResult(page);
 });
