@@ -4,6 +4,7 @@ Uses Python standard library unittest.
 """
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -1613,6 +1614,21 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         self.fake_transcribe.assert_not_called()
         self.assertEqual(self.stdout.getvalue(), self.message("en", 2, self.video) + "\n")
         self.assertFalse((self.temp_dir / "a.srt").exists())
+
+    def test_message_names_the_track_number_and_the_stream_index(self):
+        # Epic 17 T2: the second subtitle stream, at ffprobe index 4, is track #2 with index 4
+        probe = json.dumps({"streams": [
+            {"index": 2, "tags": {"language": "fre"}}, {"index": 4, "tags": {"language": "eng"}}]})
+        code = self.run_main([str(self.video), "--language", "en"], probe=probe)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            self.stdout.getvalue(),
+            f'subtitles for "en" already exist: embedded track #2 (counting subtitle streams from 1; '
+            f"ffprobe stream index 4) in {self.video} — use --overwrite to recreate subtitles in en\n",
+        )
+        with mock.patch.object(video_subtitles, "probe_subtitle_streams",
+                               return_value=json.loads(probe)["streams"]):
+            self.assertEqual(video_subtitles.embedded_tracks_in_language(self.video, "en"), [(2, 4)])
 
     def test_chi_track_matches_yue(self):
         code = self.run_main([str(self.video), "--language", "yue"], probe=ffprobe_json({"language": "chi"}))
@@ -3806,6 +3822,35 @@ class TestFromSubs(unittest.TestCase):
         )
         self.assertEqual(len(calls), 1)
         self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_track_messages_name_the_track_number_and_the_stream_index(self):
+        # Epic 17 T2: the second subtitle stream, at ffprobe index 4, is track #2 with index 4
+        self.tracks = [self.track(2, "kor", "hdmv_pgs_subtitle"), self.track(4, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertIn(
+            "no \"ko\" subtitles; translating from \"sv\" subtitles "
+            "'track #2 (counting subtitle streams from 1; ffprobe stream index 4)'",
+            logs,
+        )
+        self.assertIn(
+            "Translating from existing subtitles: track #2 (counting subtitle streams from 1; "
+            "ffprobe stream index 4) of 'ep.mkv' (no transcription).",
+            logs,
+        )
+        self.assertIn(["-map", "0:4"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+
+    def test_extraction_timeout_is_the_named_constant(self):
+        self.assertEqual(video_subtitles.SUBTITLE_EXTRACT_TIMEOUT, 600)
+        default = inspect.signature(video_subtitles.extract_subtitle_track).parameters["timeout"].default
+        self.assertIs(default, video_subtitles.SUBTITLE_EXTRACT_TIMEOUT)
+        self.assertNotRegex(inspect.getsource(video_subtitles.extract_subtitle_track), r"\b600\b")
+        self.tracks = [self.track(2, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(calls[0][1]["timeout"], video_subtitles.SUBTITLE_EXTRACT_TIMEOUT)
 
     def test_extraction_command_is_an_argument_list_on_the_resolved_path(self):
         self.tracks = [self.track(3, "swe", "ass")]

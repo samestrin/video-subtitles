@@ -1108,6 +1108,26 @@ class TestRecommendReferenceLookup(RecommendCase):
         self.assertEqual(report["engines"][0]["reference_wer"], 0.0)
         self.assertIn("recommend: reference subtitles: embedded track #2 (stream 3,", logs)
 
+    def test_track_messages_name_the_track_number_and_the_stream_index(self):
+        # Epic 17 T2: the second subtitle stream, at ffprobe index 4, is track #2 with index 4
+        self.probe_subtitle_streams.return_value = [
+            {"index": 2, "codec_name": "hdmv_pgs_subtitle", "tags": {"language": "fr"}},
+            {"index": 4, "codec_name": "subrip", "tags": {"language": "fr"}},
+        ]
+        cues = self.track_cues(lambda n: f"api:parakeet clip{n}")
+        with mock.patch.object(video_subtitles, "extract_subtitle_track", return_value=cues):
+            _, logs = self.run_json()
+        self.assertIn(
+            "recommend: embedded track #1 (counting subtitle streams from 1; ffprobe stream index 2) "
+            "is not a usable text track (hdmv_pgs_subtitle)",
+            logs,
+        )
+        self.assertIn(
+            "recommend: reference subtitles: embedded track #2 (counting subtitle streams from 1; "
+            "ffprobe stream index 4), subrip,",
+            logs,
+        )
+
     def test_a_sidecar_comes_before_an_embedded_track(self):
         sidecar = write_srt(self.root / "ep.fr.srt", self.reference_cues(lambda n: f"api:parakeet clip{n}"))
         self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "fr"}}]
