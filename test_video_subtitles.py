@@ -1122,11 +1122,13 @@ class SlowDripSTTServer:
                     self.rfile.read(int(self.headers["Content-Length"]))
                     if server.behavior == "upload":
                         time.sleep(2)
+                    if server.behavior == "late-headers":
+                        time.sleep(1.5)
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Content-Length", "5")
                     self.end_headers()
-                    if server.behavior == "headers":
+                    if server.behavior in ("headers", "late-headers"):
                         time.sleep(4)
                         return
                     for index, byte in enumerate(b"{}   "):
@@ -1154,6 +1156,19 @@ class SlowDripSTTServer:
         self.httpd.shutdown()
         self.httpd.server_close()
         self.thread.join()
+
+
+class WrappedTransport(httpx.BaseTransport):
+    """A transport with none of httpx's private pool attributes, as after an httpx rename."""
+
+    def __init__(self):
+        self.inner = httpx.HTTPTransport()
+
+    def handle_request(self, request):
+        return self.inner.handle_request(request)
+
+    def close(self):
+        self.inner.close()
 
 
 class SlowUpload:
@@ -1302,6 +1317,14 @@ class TestRemoteAPIClient(unittest.TestCase):
     def test_empty_response_body_obeys_overall_deadline(self):
         with SlowDripSTTServer("headers") as server:
             self.assert_overall_deadline(server)
+
+    def test_no_byte_stall_obeys_overall_deadline_without_httpx_internals(self):
+        real_client = httpx.Client
+        with SlowDripSTTServer("late-headers") as server:
+            with mock.patch.object(
+                httpx, "Client", lambda: real_client(transport=WrappedTransport())
+            ):
+                self.assert_overall_deadline(server)
 
     def test_slow_upload_obeys_overall_deadline(self):
         self.wav_path.write_bytes(b"R" * (2 * 65536))
