@@ -8,7 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- The embedded-track guard and the `--recommend` reference check now match a subtitle track tagged `chi` for a `yue` run as well as a `zh` run, and a track tagged `jv` now matches a `jw` run, where before a `--language yue` run silently missed the Cantonese-tagged track and a `jv` track read as unknown. (epic 17)
 - Remote transcription now applies `--api-timeout` as one overall deadline across upload, response headers, and streamed body reads, so slow-drip servers fail within the requested budget. (epic 17)
+
+### Changed
+
+- Messages that name a subtitle track now say what the number counts: the existing-subtitles refusal, the `--from-subs` and `--recommend` track notes and the image-track line give the 1-based number among the subtitle streams and the ffprobe stream index, so `track #2 (counting subtitle streams from 1; ffprobe stream index 3)` maps to `ffmpeg -map 0:3`. (epic 17)
 
 ## [0.5.0] - 2026-12-18
 
