@@ -2109,12 +2109,17 @@ def request_remote_inference(
     deadline = time.monotonic() + timeout
     client = httpx.Client()
     expired = threading.Event()
+    network_streams = []
+
+    def record_network_stream(event_name, info):
+        # httpx's public trace extension hands over each new connection's network stream
+        if event_name == "connection.connect_tcp.complete":
+            network_streams.append(info["return_value"])
 
     def abort_expired_request():
         expired.set()
-        for connection in list(client._transport._pool._connections):
-            stream = getattr(getattr(connection, "_connection", None), "_network_stream", None)
-            sock = getattr(stream, "_sock", None)
+        for stream in list(network_streams):
+            sock = stream.get_extra_info("socket")
             if sock is not None:
                 try:
                     sock.shutdown(socket.SHUT_RDWR)
@@ -2131,6 +2136,7 @@ def request_remote_inference(
             with client.stream(
                 "POST", endpoint, data=data, files=files, headers=headers,
                 timeout=httpx.Timeout(remaining),
+                extensions={"trace": record_network_stream},
             ) as resp:
                 chunks = []
                 for chunk in resp.iter_bytes():
