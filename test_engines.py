@@ -583,7 +583,7 @@ class TestEngineRouting(unittest.TestCase):
             500, text="remote server echoed env-secret", request=request
         )
         with mock.patch.object(
-            video_subtitles.httpx, "stream", return_value=contextlib.nullcontext(response)
+            video_subtitles.httpx.Client, "stream", autospec=True, return_value=contextlib.nullcontext(response)
         ):
             with self.assertRaises(RuntimeError) as raised:
                 video_subtitles.request_remote_inference(
@@ -595,7 +595,7 @@ class TestEngineRouting(unittest.TestCase):
     def test_timeout_redaction_preserves_the_httpx_cause(self):
         self.wav.write_bytes(b"wav")
         with mock.patch.object(
-            video_subtitles.httpx, "stream", side_effect=video_subtitles.httpx.ReadTimeout("slow env-secret")
+            video_subtitles.httpx.Client, "stream", autospec=True, side_effect=video_subtitles.httpx.ReadTimeout("slow env-secret")
         ):
             with self.assertRaises(RuntimeError) as raised:
                 video_subtitles.request_remote_inference(

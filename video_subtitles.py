@@ -20,10 +20,12 @@ import random
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
@@ -2102,35 +2104,52 @@ def request_remote_inference(
         f"Submitting '{wav_path.name}' to remote server: {endpoint} (task={task}, model={model})..."
     )
     deadline = time.monotonic() + timeout
+    client = httpx.Client()
+    expired = threading.Event()
+
+    def abort_expired_request():
+        expired.set()
+        for connection in list(client._transport._pool._connections):
+            stream = getattr(getattr(connection, "_connection", None), "_network_stream", None)
+            sock = getattr(stream, "_sock", None)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+        client.close()
+
+    watchdog = threading.Timer(max(deadline - time.monotonic(), 0), abort_expired_request)
+    watchdog.start()
     try:
         with open(wav_path, "rb") as f:
             files = {"file": (wav_path.name, f, content_type)}
-            with httpx.stream(
-                "POST", endpoint, data=data, files=files, headers=headers, timeout=timeout
+            remaining = max(deadline - time.monotonic(), 0)
+            with client.stream(
+                "POST", endpoint, data=data, files=files, headers=headers,
+                timeout=httpx.Timeout(remaining),
             ) as resp:
                 chunks = []
-                stream = resp.iter_bytes()
-                while True:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise httpx.ReadTimeout("overall request deadline exceeded", request=resp.request)
-                    resp.request.extensions["timeout"]["read"] = remaining
-                    try:
-                        chunk = next(stream)
-                    except StopIteration:
-                        break
+                for chunk in resp.iter_bytes():
                     chunks.append(chunk)
                     if time.monotonic() >= deadline:
                         raise httpx.ReadTimeout("overall request deadline exceeded", request=resp.request)
                 content = b"".join(chunks)
-    except httpx.TimeoutException as e:
-        raise RuntimeError(
-            f"Remote Whisper API request timed out after {timeout}s: {_redact_api_key(e, api_key)}"
-        ) from _redacted_api_key_cause(e, api_key)
-    except httpx.RequestError as e:
-        raise RuntimeError(
-            f"Remote Whisper API network error connecting to {endpoint}: {_redact_api_key(e, api_key)}"
-        ) from _redacted_api_key_cause(e, api_key)
+    except (httpx.RequestError, RuntimeError) as e:
+        if expired.is_set() and not isinstance(e, httpx.TimeoutException):
+            e = httpx.ReadTimeout(str(e))
+        if isinstance(e, httpx.TimeoutException):
+            raise RuntimeError(
+                f"Remote Whisper API request timed out after {timeout}s: {_redact_api_key(e, api_key)}"
+            ) from _redacted_api_key_cause(e, api_key)
+        if isinstance(e, httpx.RequestError):
+            raise RuntimeError(
+                f"Remote Whisper API network error connecting to {endpoint}: {_redact_api_key(e, api_key)}"
+            ) from _redacted_api_key_cause(e, api_key)
+        raise
+    finally:
+        watchdog.cancel()
+        client.close()
 
     if resp.status_code != 200:
         text = content.decode(resp.encoding or "utf-8", errors="replace")
