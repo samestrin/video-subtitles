@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - The release tag check moved into `scripts/check_release_tag.sh`, called from the release workflow's verify step, with behaviour tests for a mismatching (`v9.9.9`) and a matching tag; the demo page's credential field uses `autocomplete="new-password"`, and Clear and a preset change now abort a run in flight through the silent `run.reset()`, leaving the page idle with no error. (epic 16)
 - Messages that name a subtitle track now say what the number counts: the existing-subtitles refusal, the `--from-subs` and `--recommend` track notes and the image-track line give the 1-based number among the subtitle streams and the ffprobe stream index, so `track #2 (counting subtitle streams from 1; ffprobe stream index 3)` maps to `ffmpeg -map 0:3`. (epic 17)
+- Internal: `option_actions(parser)` is now the only place in `video_subtitles.py` outside `_ArgumentParser` that reads argparse's private `parser._actions`, and `PUBLIC_FLAG_TABLE`, `supplied_options` and `recommend_usage_error` all go through it, so an argparse change in how actions are stored can no longer break them silently. No behaviour change: the flags, defaults, messages and exit codes are unchanged, and tests pin the option sets and the table keys. (epic 18)
 
 ## [0.5.0] - 2026-12-18
 
