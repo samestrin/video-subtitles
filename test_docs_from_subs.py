@@ -17,6 +17,7 @@ from video_subtitles import (
     from_subs_warning,
     image_track_message,
     no_usable_subtitles_message,
+    subtitle_track_label,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent
@@ -37,7 +38,7 @@ def required_messages() -> dict:
             "ko", "sv", "/videos/ep.sv.srt"
         ),
         "the translation-of-a-translation warning for a track": from_subs_warning(
-            "ko", "sv", "track #2"
+            "ko", "sv", subtitle_track_label(2, 3)
         ),
         "the not-in-the-list warning": from_subs_warning(
             "ko", "sv", "/videos/ep.sv.srt", listed=False
@@ -48,7 +49,7 @@ def required_messages() -> dict:
         "the no-usable-subtitles failure message": no_usable_subtitles_message(
             Path("/videos/ep.mkv"), ["ko", "sv"], [Path("/videos"), Path("/videos/out")]
         ),
-        "the image-track line": image_track_message("sv", 2, "hdmv_pgs_subtitle"),
+        "the image-track line": image_track_message("sv", 2, 3, "hdmv_pgs_subtitle"),
     }
 
 

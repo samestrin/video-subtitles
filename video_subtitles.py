@@ -217,6 +217,9 @@ EXIT_SUBTITLES_EXIST = 3
 # Upper bound in seconds for one ffprobe call (the same value as video_subtitles_service/limits.py FFPROBE_TIMEOUT)
 FFPROBE_TIMEOUT = 30.0
 
+# Upper bound in seconds for one ffmpeg extraction of an embedded subtitle track (extract_subtitle_track)
+SUBTITLE_EXTRACT_TIMEOUT = 600.0
+
 OUTPUT_ENV = "VIDEO_SUBTITLES_OUTPUT"
 OUTPUT_MODES = ("auto", "human", "axi")
 
@@ -3154,10 +3157,19 @@ def existing_subtitles_message(lang: str, path: Path) -> str:
     )
 
 
-def embedded_track_message(lang: str, number: int, video_path: Path) -> str:
+def subtitle_track_label(number: int, index: Any) -> str:
+    """
+    How messages name an embedded subtitle track: number counts the input's subtitle streams from 1
+    (as players do), index is ffprobe's stream index (what `ffmpeg -map 0:<index>` takes).
+    """
+    where = f"ffprobe stream index {index}" if isinstance(index, int) else "no ffprobe stream index"
+    return f"track #{number} (counting subtitle streams from 1; {where})"
+
+
+def embedded_track_message(lang: str, number: int, index: Any, video_path: Path) -> str:
     """The exact refusal line printed when the input already has a subtitle track in lang (review follow-up)."""
     return (
-        f'subtitles for "{lang}" already exist: embedded track #{number} in {video_path} '
+        f'subtitles for "{lang}" already exist: embedded {subtitle_track_label(number, index)} in {video_path} '
         f"— use --overwrite to recreate subtitles in {lang}"
     )
 
@@ -3218,12 +3230,17 @@ TEXT_SUBTITLE_CODECS = {"subrip", "ass", "ssa", "mov_text", "webvtt", "text"}
 IMAGE_SUBTITLE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
 
 
-def image_track_message(lang: str, number: int, codec: str) -> str:
+def image_track_message(lang: str, number: int, index: Any, codec: str) -> str:
     """The info line for a --from-subs candidate track that holds images, not text."""
-    return f'the "{lang}" subtitle track #{number} is an image track ({codec}); it cannot be translated as text'
+    return (
+        f'the "{lang}" subtitle {subtitle_track_label(number, index)} is an image track ({codec}); '
+        "it cannot be translated as text"
+    )
 
 
-def extract_subtitle_track(video_path: Path, stream_index: int, timeout: float = 600.0) -> List[SubtitleCue]:
+def extract_subtitle_track(
+    video_path: Path, stream_index: int, timeout: float = SUBTITLE_EXTRACT_TIMEOUT
+) -> List[SubtitleCue]:
     """
     --from-subs: the cues of the input's text subtitle stream stream_index (ffprobe's absolute index),
     written by ffmpeg to a temporary .srt and read with read_source_subtitles. The command is an
@@ -3441,11 +3458,11 @@ def _probe_streams(video_path: Path, select: str, entries: str, timeout: float) 
     return [stream for stream in streams if isinstance(stream, dict)]
 
 
-def embedded_tracks_in_language(video_path: Path, language: Optional[str]) -> List[int]:
+def embedded_tracks_in_language(video_path: Path, language: Optional[str]) -> List[Tuple[int, Any]]:
     """
-    Embedded-track guard (review follow-up): the numbers (1-based, in subtitle-track order, as players
-    count them) of the input's subtitle tracks in language. Never blocks on doubt: an untagged
-    track, an unknown language or a failed probe only logs a warning.
+    Embedded-track guard (review follow-up): (number, ffprobe stream index) of each of the input's
+    subtitle tracks in language; the number counts subtitle tracks from 1, as players do. Never
+    blocks on doubt: an untagged track, an unknown language or a failed probe only logs a warning.
     """
     try:
         streams = probe_subtitle_streams(video_path)
@@ -3454,14 +3471,15 @@ def embedded_tracks_in_language(video_path: Path, language: Optional[str]) -> Li
             f"Could not read the subtitle tracks of '{video_path.name}' ({e}); checking subtitle files only."
         )
         return []
-    matches: List[int] = []
+    matches: List[Tuple[int, Any]] = []
     for number, stream in enumerate(streams, start=1):
         tags = stream.get("tags")
         track_language = subtitle_track_language(tags if isinstance(tags, dict) else {})
+        label = subtitle_track_label(number, stream.get("index"))
         if track_language is None:
-            logger.warning(f"'{video_path.name}': untagged subtitle track #{number}; cannot tell its language.")
+            logger.warning(f"'{video_path.name}': untagged subtitle {label}; cannot tell its language.")
         elif subtitle_track_matches_language(tags if isinstance(tags, dict) else {}, language):
-            matches.append(number)
+            matches.append((number, stream.get("index")))
     if streams and language is None:
         logger.warning(
             f"'{video_path.name}' has {len(streams)} embedded subtitle track(s). Without --language, "
@@ -6379,21 +6397,19 @@ def recommend_reference(video: Path, language: Optional[str]) -> Optional[List[S
         if not subtitle_track_matches_language(tags if isinstance(tags, dict) else {}, language):
             continue
         codec = str(stream.get("codec_name") or "unknown")
+        label = subtitle_track_label(number, stream.get("index"))
         if codec not in TEXT_SUBTITLE_CODECS or not isinstance(stream.get("index"), int):
-            logger.info(f"recommend: embedded track #{number} is not a usable text track ({codec}); not used as the reference")
+            logger.info(f"recommend: embedded {label} is not a usable text track ({codec}); not used as the reference")
             continue
         try:
             cues = extract_subtitle_track(video, stream["index"])
         except (RuntimeError, ValueError, OSError) as e:
-            logger.warning(f"recommend: could not extract embedded track #{number} ({e}); not used as the reference")
+            logger.warning(f"recommend: could not extract embedded {label} ({e}); not used as the reference")
             continue
         if has_text(cues):
-            logger.info(
-                f"recommend: reference subtitles: embedded track #{number} (stream {stream['index']}, "
-                f"{codec}, {len(cues)} cues)"
-            )
+            logger.info(f"recommend: reference subtitles: embedded {label}, {codec}, {len(cues)} cues")
             return cues
-        logger.info(f"recommend: embedded track #{number} has no text; not used as the reference")
+        logger.info(f"recommend: embedded {label} has no text; not used as the reference")
     logger.info(f"recommend: no \"{language}\" reference subtitles next to or inside {video.name}")
     return None
 
@@ -7358,12 +7374,14 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             continue
         tracks = [] if args.overwrite or args.repair_only else embedded_tracks_in_language(video_path, known_lang)
         if tracks:
-            for number in tracks:
-                message = embedded_track_message(known_lang, number, video_path)
+            for number, index in tracks:
+                message = embedded_track_message(known_lang, number, index, video_path)
                 refusal_messages.append(message)
                 if not args.axi:
                     print(message)
-            refused.append((video_path, [f"embedded track #{number}" for number in tracks]))
+            refused.append(
+                (video_path, [f"embedded {subtitle_track_label(number, index)}" for number, index in tracks])
+            )
             continue
         pending_videos.append(video_path)
     video_files = pending_videos
@@ -7636,7 +7654,10 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
             tags = stream.get("tags")
             lang = subtitle_track_language(tags if isinstance(tags, dict) else {})
             if lang is None:
-                logger.info(f"'{video_path.name}': untagged subtitle track #{number}; not used as a source.")
+                logger.info(
+                    f"'{video_path.name}': untagged subtitle {subtitle_track_label(number, stream.get('index'))}; "
+                    "not used as a source."
+                )
             elif lang != target_lang:  # target-language subtitles are never a source
                 tracks.append((lang, number, stream))
         return tracks
@@ -7644,24 +7665,25 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
     def track_cues(video_path: Path, lang: str, number: int, stream: Dict[str, Any]) -> Optional[List[SubtitleCue]]:
         """The cues of one candidate track, or None (logged) when it cannot be used as a text source."""
         codec = str(stream.get("codec_name") or "unknown")
+        label = subtitle_track_label(number, stream.get("index"))
         if codec in IMAGE_SUBTITLE_CODECS:
-            logger.info(image_track_message(lang, number, codec))
+            logger.info(image_track_message(lang, number, stream.get("index"), codec))
             return None
         if codec not in TEXT_SUBTITLE_CODECS:
             logger.info(
-                f'the "{lang}" subtitle track #{number} has codec {codec}, which is not a text subtitle codec; '
+                f'the "{lang}" subtitle {label} has codec {codec}, which is not a text subtitle codec; '
                 "not used as a source."
             )
             return None
         if not isinstance(stream.get("index"), int):
-            logger.info(f'the "{lang}" subtitle track #{number} has no stream index; not used as a source.')
+            logger.info(f'the "{lang}" subtitle {label}; not used as a source.')
             return None
         try:
             return extract_subtitle_track(video_path, stream["index"])
         except (RuntimeError, ValueError, OSError) as e:
             # ffmpeg failing, an extracted file that cannot be parsed or read: never fails the video
             logger.warning(
-                f"Could not extract the \"{lang}\" subtitle track #{number} from '{video_path.name}' ({e}); "
+                f"Could not extract the \"{lang}\" subtitle {label} from '{video_path.name}' ({e}); "
                 "trying the next candidate."
             )
             return None
@@ -7714,15 +7736,14 @@ def main(argv: Optional[Sequence[str]] = None, prog: Optional[str] = None) -> in
                 track_cues_found = track_cues(video_path, lang, number, stream)
                 if track_cues_found is None:
                     continue
+                label = subtitle_track_label(number, stream.get("index"))
                 if not any(cue.lines for cue in track_cues_found):
-                    logger.info(f'the "{lang}" subtitle track #{number} has no subtitle text; not used as a source.')
+                    logger.info(f'the "{lang}" subtitle {label} has no subtitle text; not used as a source.')
                     continue
-                warning = from_subs_warning(spoken, lang, f"track #{number}", listed)
+                warning = from_subs_warning(spoken, lang, label, listed)
                 if warning:
                     logger.warning(warning)
-                logger.info(
-                    f"Translating from existing subtitles: track #{number} of '{video_path.name}' (no transcription)."
-                )
+                logger.info(f"Translating from existing subtitles: {label} of '{video_path.name}' (no transcription).")
                 return lang, track_cues_found
         raise RuntimeError(no_usable_subtitles_message(video_path, candidates, folders))
 

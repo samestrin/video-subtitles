@@ -66,7 +66,7 @@ spoken language unknown; translating from "sv" subtitles '/videos/ep.sv.srt', wh
 For an embedded track, `track #2` names the source in place of the file name:
 
 ```text
-no "ko" subtitles; translating from "sv" subtitles 'track #2' (a translation of a translation can lose meaning)
+no "ko" subtitles; translating from "sv" subtitles 'track #2 (counting subtitle streams from 1; ffprobe stream index 3)' (a translation of a translation can lose meaning)
 ```
 
 When a `--from-subs` list leaves out the spoken language, its subtitles are not looked for, and the warning says so:
@@ -90,7 +90,7 @@ no usable subtitles for /videos/ep.mkv: looked for ko, sv in /videos, /videos/ou
 Image-only subtitle tracks (PGS, VobSub, DVB) are not supported; there is no OCR. The track is skipped with an info line and the next candidate is tried:
 
 ```text
-the "sv" subtitle track #2 is an image track (hdmv_pgs_subtitle); it cannot be translated as text
+the "sv" subtitle track #2 (counting subtitle streams from 1; ffprobe stream index 3) is an image track (hdmv_pgs_subtitle); it cannot be translated as text
 ```
 
 In [AXI mode](axi.md), files written from existing subtitles are reported with `engine: "from-subs"`: no engine ran.

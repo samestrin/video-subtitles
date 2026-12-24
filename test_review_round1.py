@@ -83,11 +83,11 @@ class TestGenerationRegressions(ReviewCase):
 
     def test_finished_embedded_track_refuses_before_engine_setup(self):
         code, out, err, mocks = self.generate(
-            ["--language", "en"], embedded_tracks_in_language=[2],
+            ["--language", "en"], embedded_tracks_in_language=[(2, 3)],
             load_whisper_model=AssertionError("model loaded"),
         )
         self.assertEqual(code, 3)
-        self.assertIn("embedded track #2", out)
+        self.assertIn("embedded track #2 (counting subtitle streams from 1; ffprobe stream index 3)", out)
         mocks["load_whisper_model"].assert_not_called()
         mocks["transcribe_video_file"].assert_not_called()
 
@@ -107,7 +107,7 @@ class TestGenerationRegressions(ReviewCase):
     def test_min_noop_has_definitive_empty_state(self):
         (self.root / "clip.srt").write_text("done", encoding="utf-8")
         (self.root / "clip_subtitled.mp4").write_bytes(b"done")
-        code, out, err, mocks = self.generate(["--embed", "--min"], embedded_tracks_in_language=[2])
+        code, out, err, mocks = self.generate(["--embed", "--min"], embedded_tracks_in_language=[(2, 3)])
         self.assertEqual(code, 0)
         self.assertTrue(out.strip())
         self.assertIn("No output files", out)

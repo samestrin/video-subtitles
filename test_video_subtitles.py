@@ -4,6 +4,7 @@ Uses Python standard library unittest.
 """
 
 import contextlib
+import inspect
 import io
 import json
 import os
@@ -1570,8 +1571,10 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         )
 
     def message(self, lang, number, video):
+        """The refusal line for track number of ffprobe_json's streams, whose indexes start at 2."""
         return (
-            f'subtitles for "{lang}" already exist: embedded track #{number} in {video} '
+            f'subtitles for "{lang}" already exist: embedded track #{number} '
+            f"(counting subtitle streams from 1; ffprobe stream index {number + 1}) in {video} "
             f"— use --overwrite to recreate subtitles in {lang}"
         )
 
@@ -1613,6 +1616,21 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         self.fake_transcribe.assert_not_called()
         self.assertEqual(self.stdout.getvalue(), self.message("en", 2, self.video) + "\n")
         self.assertFalse((self.temp_dir / "a.srt").exists())
+
+    def test_message_names_the_track_number_and_the_stream_index(self):
+        # Epic 17 T2: the second subtitle stream, at ffprobe index 4, is track #2 with index 4
+        probe = json.dumps({"streams": [
+            {"index": 2, "tags": {"language": "fre"}}, {"index": 4, "tags": {"language": "eng"}}]})
+        code = self.run_main([str(self.video), "--language", "en"], probe=probe)
+        self.assertEqual(code, 3)
+        self.assertEqual(
+            self.stdout.getvalue(),
+            f'subtitles for "en" already exist: embedded track #2 (counting subtitle streams from 1; '
+            f"ffprobe stream index 4) in {self.video} — use --overwrite to recreate subtitles in en\n",
+        )
+        with mock.patch.object(video_subtitles, "probe_subtitle_streams",
+                               return_value=json.loads(probe)["streams"]):
+            self.assertEqual(video_subtitles.embedded_tracks_in_language(self.video, "en"), [(2, 4)])
 
     def test_chi_track_matches_yue(self):
         code = self.run_main([str(self.video), "--language", "yue"], probe=ffprobe_json({"language": "chi"}))
@@ -1683,8 +1701,8 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         self.fake_transcribe.assert_called_once()
         self.assertEqual(self.stdout.getvalue(), "")
         warnings = "\n".join(logs.output)
-        self.assertIn("untagged subtitle track #1; cannot tell its language", warnings)
-        self.assertIn("untagged subtitle track #2; cannot tell its language", warnings)
+        self.assertIn("untagged subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2); cannot tell its language", warnings)
+        self.assertIn("untagged subtitle track #2 (counting subtitle streams from 1; ffprobe stream index 3); cannot tell its language", warnings)
 
     def test_no_known_language_only_warns(self):
         with self.assertLogs("video_subtitles", level="WARNING") as logs:
@@ -1728,7 +1746,7 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
             self.stdout.getvalue(),
             self.message("en", 1, self.video) + "\n"
             + "Refused 1 video(s) with existing subtitles (use --overwrite to recreate):\n"
-            + f"  {self.video}: embedded track #1\n",
+            + f"  {self.video}: embedded track #1 (counting subtitle streams from 1; ffprobe stream index 2)\n",
         )
 
     def test_probe_failures_warn_and_fall_back_to_the_sidecar_check(self):
@@ -3800,12 +3818,41 @@ class TestFromSubs(unittest.TestCase):
         self.assertEqual(code, 0, logs)
         self.assertEqual(self.translated_sources(), SWEDISH_LINES)
         self.assertIn(
-            "WARNING:video_subtitles:no \"ko\" subtitles; translating from \"sv\" subtitles 'track #1' "
+            "WARNING:video_subtitles:no \"ko\" subtitles; translating from \"sv\" subtitles 'track #1 (counting subtitle streams from 1; ffprobe stream index 2)' "
             "(a translation of a translation can lose meaning)",
             logs,
         )
         self.assertEqual(len(calls), 1)
         self.assertEqual(list(self.temp_files.iterdir()), [])
+
+    def test_track_messages_name_the_track_number_and_the_stream_index(self):
+        # Epic 17 T2: the second subtitle stream, at ffprobe index 4, is track #2 with index 4
+        self.tracks = [self.track(2, "kor", "hdmv_pgs_subtitle"), self.track(4, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertIn(
+            "no \"ko\" subtitles; translating from \"sv\" subtitles "
+            "'track #2 (counting subtitle streams from 1; ffprobe stream index 4)'",
+            logs,
+        )
+        self.assertIn(
+            "Translating from existing subtitles: track #2 (counting subtitle streams from 1; "
+            "ffprobe stream index 4) of 'ep.mkv' (no transcription).",
+            logs,
+        )
+        self.assertIn(["-map", "0:4"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
+
+    def test_extraction_timeout_is_the_named_constant(self):
+        self.assertEqual(video_subtitles.SUBTITLE_EXTRACT_TIMEOUT, 600)
+        default = inspect.signature(video_subtitles.extract_subtitle_track).parameters["timeout"].default
+        self.assertIs(default, video_subtitles.SUBTITLE_EXTRACT_TIMEOUT)
+        self.assertNotRegex(inspect.getsource(video_subtitles.extract_subtitle_track), r"\b600\b")
+        self.tracks = [self.track(2, "swe")]
+        run, calls = self.fake_ffmpeg()
+        code, logs = self.run_with_tracks(run)
+        self.assertEqual(code, 0, logs)
+        self.assertEqual(calls[0][1]["timeout"], video_subtitles.SUBTITLE_EXTRACT_TIMEOUT)
 
     def test_extraction_command_is_an_argument_list_on_the_resolved_path(self):
         self.tracks = [self.track(3, "swe", "ass")]
@@ -3865,7 +3912,7 @@ class TestFromSubs(unittest.TestCase):
         code, logs = self.run_with_tracks(run)
         self.assertEqual(code, 0, logs)
         self.assertIn(
-            'INFO:video_subtitles:the "ko" subtitle track #1 is an image track (hdmv_pgs_subtitle); '
+            'INFO:video_subtitles:the "ko" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) is an image track (hdmv_pgs_subtitle); '
             "it cannot be translated as text",
             logs,
         )
@@ -3877,8 +3924,8 @@ class TestFromSubs(unittest.TestCase):
         run, calls = self.fake_ffmpeg()
         code, logs = self.run_with_tracks(run, from_subs="sv,ko")
         self.assertEqual(code, 1)
-        self.assertIn('the "ko" subtitle track #1 is an image track (dvd_subtitle)', logs)
-        self.assertIn('the "sv" subtitle track #2 is an image track (dvb_subtitle)', logs)
+        self.assertIn('the "ko" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) is an image track (dvd_subtitle)', logs)
+        self.assertIn('the "sv" subtitle track #2 (counting subtitle streams from 1; ffprobe stream index 3) is an image track (dvb_subtitle)', logs)
         self.assertIn(f"no usable subtitles for {self.video}: looked for ko, sv in {self.temp_dir}", logs)
         self.assertEqual(calls, [])
         self.mocks.llm.assert_not_called()
@@ -3895,8 +3942,8 @@ class TestFromSubs(unittest.TestCase):
         run, calls = self.fake_ffmpeg()
         code, logs = self.run_with_tracks(run)
         self.assertEqual(code, 1)
-        self.assertIn("untagged subtitle track #1; not used as a source", logs)
-        self.assertIn("untagged subtitle track #2; not used as a source", logs)
+        self.assertIn("untagged subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2); not used as a source", logs)
+        self.assertIn("untagged subtitle track #2 (counting subtitle streams from 1; ffprobe stream index 3); not used as a source", logs)
         self.assertEqual(calls, [])
 
     def test_track_with_an_unknown_codec_is_not_extracted(self):
@@ -3904,7 +3951,7 @@ class TestFromSubs(unittest.TestCase):
         run, calls = self.fake_ffmpeg()
         code, logs = self.run_with_tracks(run)
         self.assertEqual(code, 0, logs)
-        self.assertIn('the "sv" subtitle track #1 has codec eia_608, which is not a text subtitle codec', logs)
+        self.assertIn('the "sv" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) has codec eia_608, which is not a text subtitle codec', logs)
         self.assertEqual(len(calls), 1)
 
     def test_track_with_no_stream_index_is_not_extracted(self):
@@ -3914,7 +3961,7 @@ class TestFromSubs(unittest.TestCase):
         run, calls = self.fake_ffmpeg()
         code, logs = self.run_with_tracks(run)
         self.assertEqual(code, 0, logs)
-        self.assertIn('the "sv" subtitle track #1 has no stream index; not used as a source.', logs)
+        self.assertIn('the "sv" subtitle track #1 (counting subtitle streams from 1; no ffprobe stream index); not used as a source.', logs)
         self.assertEqual(len(calls), 1)
         self.assertIn(["-map", "0:3"], [calls[0][0][i:i + 2] for i in range(len(calls[0][0]))])
 
@@ -3948,7 +3995,7 @@ class TestFromSubs(unittest.TestCase):
         runs = iter([bad, ok])
         code, logs = self.run_with_tracks(lambda cmd, **kwargs: next(runs)(cmd, **kwargs))
         self.assertEqual(code, 0, logs)
-        self.assertIn("WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (", logs)
+        self.assertIn("WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) from 'ep.mkv' (", logs)
         self.assertEqual(self.translated_sources(), SWEDISH_LINES)
         self.assertEqual(list(self.temp_files.iterdir()), [])
 
@@ -3965,7 +4012,7 @@ class TestFromSubs(unittest.TestCase):
         with mock.patch.object(video_subtitles, "read_source_subtitles", side_effect=read):
             code, logs = self.run_with_tracks(self.fake_ffmpeg()[0])
         self.assertEqual(code, 0, logs)
-        self.assertIn("Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (", logs)
+        self.assertIn("Could not extract the \"ko\" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) from 'ep.mkv' (", logs)
         self.assertIn("disk gone", logs)
         self.assertEqual(self.translated_sources(), SWEDISH_LINES)
         self.assertEqual(list(self.temp_files.iterdir()), [])
@@ -3977,7 +4024,7 @@ class TestFromSubs(unittest.TestCase):
         code, logs = self.run_with_tracks(lambda cmd, **kwargs: next(runs)(cmd, **kwargs))
         self.assertEqual(code, 0, logs)
         self.assertIn(
-            "WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 from 'ep.mkv' (Invalid data); "
+            "WARNING:video_subtitles:Could not extract the \"ko\" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) from 'ep.mkv' (Invalid data); "
             "trying the next candidate.",
             logs,
         )
@@ -3989,7 +4036,7 @@ class TestFromSubs(unittest.TestCase):
         code, logs = self.run_with_tracks(self.fake_ffmpeg(timeout=True)[0])
         self.assertEqual(code, 1)
         self.assertIn("ffmpeg timed out after", logs)
-        self.assertIn('Could not extract the "sv" subtitle track #1', logs)
+        self.assertIn('Could not extract the "sv" subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2)', logs)
         self.assertEqual(list(self.temp_files.iterdir()), [])
 
     def test_missing_ffmpeg_warns_and_removes_the_temp_file(self):
@@ -4008,7 +4055,7 @@ class TestFromSubs(unittest.TestCase):
         self.tracks = [self.track(2, "swe")]
         code, logs = self.run_with_tracks(self.fake_ffmpeg(texts=[])[0])
         self.assertEqual(code, 1)
-        self.assertIn("subtitle track #1 has no subtitle text; not used as a source.", logs)
+        self.assertIn("subtitle track #1 (counting subtitle streams from 1; ffprobe stream index 2) has no subtitle text; not used as a source.", logs)
         self.assertEqual(list(self.temp_files.iterdir()), [])
 
     def test_failed_subtitle_probe_warns_and_tries_the_next_candidate(self):
@@ -4054,7 +4101,7 @@ class TestFromSubs(unittest.TestCase):
         self.assertEqual(code, 0, logs)
         self.assertEqual(self.translated_sources(), SWEDISH_LINES)
         self.assertIn(
-            "no \"ko\" subtitles; translating from \"sv\" subtitles 'track #1' "
+            "no \"ko\" subtitles; translating from \"sv\" subtitles 'track #1 (counting subtitle streams from 1; ffprobe stream index 2)' "
             "(a translation of a translation can lose meaning)",
             logs,
         )
