@@ -70,7 +70,7 @@ def existing_subtitles_message() -> str:
 
 def embedded_track_message() -> str:
     """The exact refusal line for an embedded track, as the page's example shows it."""
-    return video_subtitles.embedded_track_message("en", 2, Path("video.mkv"))
+    return video_subtitles.embedded_track_message("en", 2, 3, Path("video.mkv"))
 
 
 def required_items() -> dict:

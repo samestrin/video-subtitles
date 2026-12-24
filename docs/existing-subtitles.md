@@ -11,7 +11,7 @@ By default the tool never overwrites subtitles that are already there. Before it
 - **Embedded tracks.** If the input video already carries a subtitle track in the language the run makes, the video is refused the same way, and the line names the track:
 
   ```text
-  subtitles for "en" already exist: embedded track #2 in video.mkv — use --overwrite to recreate subtitles in en
+  subtitles for "en" already exist: embedded track #2 (counting subtitle streams from 1; ffprobe stream index 3) in video.mkv — use --overwrite to recreate subtitles in en
   ```
 
   Tracks count from 1, and the check never blocks on doubt: an untagged track, a run with no known language, or an `ffprobe` that is missing, fails or times out only logs a warning, and the subtitle-file check still applies.

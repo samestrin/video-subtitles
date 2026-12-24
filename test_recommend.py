@@ -1106,7 +1106,7 @@ class TestRecommendReferenceLookup(RecommendCase):
         self.assertIs(report["reference"], True)
         self.assertEqual(report["engines"][0]["name"], "remote")
         self.assertEqual(report["engines"][0]["reference_wer"], 0.0)
-        self.assertIn("recommend: reference subtitles: embedded track #2 (stream 3,", logs)
+        self.assertIn("recommend: reference subtitles: embedded track #2 (counting subtitle streams from 1; ffprobe stream index 3), subrip,", logs)
 
     def test_track_messages_name_the_track_number_and_the_stream_index(self):
         # Epic 17 T2: the second subtitle stream, at ffprobe index 4, is track #2 with index 4
@@ -1147,7 +1147,7 @@ class TestRecommendReferenceLookup(RecommendCase):
             report, logs = self.run_json()
         extract.assert_called_once_with(self.video, 3)
         self.assertIs(report["reference"], True)
-        self.assertIn("embedded track #1 is not a usable text track (hdmv_pgs_subtitle)", logs)
+        self.assertIn("embedded track #1 (counting subtitle streams from 1; ffprobe stream index 2) is not a usable text track (hdmv_pgs_subtitle)", logs)
 
     def test_an_image_track_alone_gives_no_reference(self):
         self.probe_subtitle_streams.return_value = [
@@ -1166,8 +1166,8 @@ class TestRecommendReferenceLookup(RecommendCase):
         with mock.patch.object(video_subtitles, "extract_subtitle_track", side_effect=[[], cues]):
             report, logs = self.run_json()
         self.assertIs(report["reference"], True)
-        self.assertIn("embedded track #1 has no text", logs)
-        self.assertIn("recommend: reference subtitles: embedded track #2", logs)
+        self.assertIn("embedded track #1 (counting subtitle streams from 1; ffprobe stream index 2) has no text", logs)
+        self.assertIn("recommend: reference subtitles: embedded track #2 (counting subtitle streams from 1; ffprobe stream index 3)", logs)
 
     def test_an_extraction_failure_falls_back_to_no_reference(self):
         self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "fr"}}]
@@ -1199,7 +1199,7 @@ class TestRecommendReferenceLookup(RecommendCase):
                     report, logs = self.run_json()
                 extract.assert_not_called()
                 self.assertIs(report["reference"], False)
-                self.assertIn("embedded track #1 is not a usable text track (subrip)", logs)
+                self.assertIn("embedded track #1 (counting subtitle streams from 1; no ffprobe stream index) is not a usable text track (subrip)", logs)
 
     def test_an_embedded_track_in_another_language_is_not_used(self):
         self.probe_subtitle_streams.return_value = [{"index": 2, "codec_name": "subrip", "tags": {"language": "en"}}]

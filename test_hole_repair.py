@@ -642,7 +642,7 @@ class TestRepairMain(unittest.TestCase):
 
     def test_repair_only_ignores_an_embedded_target_track(self):
         self.write_pair()
-        with mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[2]):
+        with mock.patch.object(video_subtitles, "embedded_tracks_in_language", return_value=[(2, 3)]):
             run = self.run_main(["--language", "es", "--repair-only"], regions=[])
         self.assertEqual(run.code, 0)
         run.transcribe.assert_not_called()
