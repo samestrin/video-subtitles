@@ -468,6 +468,23 @@ class TestCheckDocs(unittest.TestCase):
             problems,
         )
 
+    def test_the_path_input_dropped_from_the_allowed_options_paragraph_fails(self):
+        # PATH is the input dest, not a flag, so the set comparison skips it and only the
+        # separate PATH check can report it missing.
+        real_page = CHECK_PAGE.read_text(encoding="utf-8")
+        changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertEqual(check_check_docs(real_page, changelog), [])
+        paragraph = allowed_options_paragraph(check_section(real_page))
+        bad_paragraph = paragraph.replace("the input PATH itself, ", "", 1)
+        self.assertNotEqual(bad_paragraph, paragraph)
+        self.assertNotIn("PATH", bad_paragraph)
+        problems = check_check_docs(real_page.replace(paragraph, bad_paragraph, 1), changelog)
+        self.assertIn(
+            "the allowed-options list of the Check your subtitles section is missing the "
+            "PATH input",
+            problems,
+        )
+
     def test_a_check_option_with_no_parser_flag_fails_loudly(self):
         # A CHECK_OPTIONS entry the parser cannot give a flag for is a bug, not a silent pass.
         with mock.patch.object(
