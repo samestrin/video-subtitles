@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
+import wave
 
 import video_subtitles
 from video_subtitles import SubtitleCue
@@ -299,22 +300,6 @@ class TestCliRegressions(ReviewCase):
             f"python video_subtitles.py {self.video} --beam-size 1 --overwrite",
         )
 
-    def test_check_does_not_toggle_huggingface_offline_mode(self):
-        subtitle = self.root / "clip.srt"
-        subtitle.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
-        observed = []
-        original = video_subtitles.run_check
-        def watching_check(*args, **kwargs):
-            observed.append(os.environ.get("HF_HUB_OFFLINE"))
-            return original(*args, **kwargs)
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("HF_HUB_OFFLINE", None)
-            with mock.patch.object(video_subtitles, "run_check", side_effect=watching_check):
-                code, out, err = run_cli([str(subtitle), "--check", "--axi"], terminal=True)
-            self.assertNotIn("HF_HUB_OFFLINE", os.environ)
-        self.assertEqual(code, 0, out + err)
-        self.assertEqual(observed, [None])
-
     def test_unreadable_directory_reports_permission_error(self):
         with mock.patch.object(video_subtitles, "discover_video_files", side_effect=PermissionError("Permission denied")):
             code, out, err, _ = self.generate(video=self.root)
@@ -348,6 +333,40 @@ class TestCliRegressions(ReviewCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"files": [], "summary": {"videos": 0}})
+
+
+class TestCheckOfflineToggle(ReviewCase):
+    # conftest.py replaces load_music_tagger in every other test
+    real_tagger_loader = True
+
+    def test_check_does_not_toggle_huggingface_offline_mode(self):
+        from huggingface_hub.utils import LocalEntryNotFoundError
+
+        (self.root / "clip.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n", encoding="utf-8")
+        wav = self.root / "audio.wav"
+        with wave.open(str(wav), "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(b"\0\0" * 16000)
+        observed = []
+
+        def cache_lookup(*args, **kwargs):
+            observed.append((os.environ.get("HF_HUB_OFFLINE"), kwargs["local_files_only"]))
+            raise LocalEntryNotFoundError("not in the cache")
+
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch.dict(video_subtitles._MUSIC_TAGGERS, clear=True), \
+                mock.patch.object(video_subtitles, "probe_media_duration", return_value=1.0), \
+                mock.patch.object(video_subtitles, "extract_audio_track", return_value=contextlib.nullcontext(wav)), \
+                mock.patch.object(video_subtitles, "detect_speech_regions", return_value=[]), \
+                mock.patch("huggingface_hub.hf_hub_download", side_effect=cache_lookup):
+            os.environ.pop("HF_HUB_OFFLINE", None)
+            code, out, err = run_cli([str(self.video), "--check", "--json"], terminal=True)
+            self.assertNotIn("HF_HUB_OFFLINE", os.environ)
+        self.assertEqual(code, 0, out + err)
+        # Read at the model-cache lookup: a toggle restored before run_check returns is seen too
+        self.assertEqual(observed, [(None, True)])
 
 
 if __name__ == "__main__":

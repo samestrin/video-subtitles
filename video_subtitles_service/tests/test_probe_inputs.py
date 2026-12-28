@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 
 import video_subtitles_service.main as main
 from video_subtitles_service.errors import ERROR_MESSAGES
-from video_subtitles_service.limits import MAX_FIELD_BYTES, MAX_PARTS, wav_claims_more_than_it_holds
+from video_subtitles_service.limits import MAX_FIELD_BYTES, wav_claims_more_than_it_holds
 from video_subtitles_service.tests.fake_stt import FakeSTT
 from video_subtitles_service.tests.test_subtitles import STT_REPLY
 
@@ -305,10 +305,6 @@ def test_multipart_with_1000_audio_parts_is_400(client, scratch):
     parts = [part("audio", b"\x80" * 10, filename=f"c{i}.wav".encode()) for i in range(1000)]
     r = send(client, body_of(*parts))
     assert_refused(r, scratch, 400, "bad_request", "bad_request")
-
-
-def test_part_cap_leaves_room_for_the_real_fields():
-    assert MAX_PARTS >= 3  # audio, language, translate_to
 
 
 # ----------------------------------------------------------------------

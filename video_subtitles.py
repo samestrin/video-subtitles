@@ -1844,6 +1844,12 @@ def parse_engines_config(data: Any, source: str) -> EnginesConfig:
 
     languages: Dict[str, List[str]] = {}
     for code, engine_names in raw_languages.items():
+        if isinstance(code, bool):
+            # YAML 1.1 reads an unquoted no (Norwegian), off, yes or on as a boolean
+            raise EnginesError(
+                f"engines config '{source}' has a 'languages' key that YAML reads as the boolean "
+                f"{str(code).lower()}; quote the language code, for example \"no\": [...] for Norwegian"
+            )
         normalized = normalize_language_code(str(code)) or str(code)
         if not isinstance(engine_names, list) or not all(isinstance(n, str) for n in engine_names):
             raise EnginesError(f"languages['{code}'] must be a list of engine names")
@@ -6300,8 +6306,9 @@ def recommend_report(
 ) -> Dict[str, Any]:
     """
     The --recommend report as one JSON-compatible object with the keys of RECOMMEND_JSON_KEYS. The
-    copy line is the engines.yaml line '<lang>: [<1st>, <2nd>, ...]' of the passing engines in rank
-    order ('default:' for an unknown language), or None when no engine passes.
+    copy line is the engines.yaml line '"<lang>": [<1st>, <2nd>, ...]' of the passing engines in rank
+    order ('default:' for an unknown language), or None when no engine passes. The language is quoted
+    because YAML reads a bare no (Norwegian) as False.
     """
     engines = [
         {
@@ -6318,7 +6325,8 @@ def recommend_report(
         for s in scores
     ]
     passing = [s.engine for s in scores if s.passed]
-    copy_line = f"{language or 'default'}: [{', '.join(passing)}]" if passing else None
+    key = f'"{language}"' if language else "default"
+    copy_line = f"{key}: [{', '.join(passing)}]" if passing else None
     return {
         "version": RECOMMEND_JSON_VERSION,
         "video": str(video),

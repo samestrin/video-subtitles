@@ -104,6 +104,22 @@ class TestEnginesLoader(unittest.TestCase):
                 EnginesError, r"languages\['Spanish'\] normalizes to 'es', which is already configured"):
             parse_engines_config(data, "test")
 
+    def test_an_unquoted_yaml_boolean_language_key_is_refused(self):
+        # YAML 1.1 reads the Norwegian code no as False, which would never match a video
+        text = "engines:\n  whisper: {{type: local}}\nlanguages:\n  {key}: [whisper]\n"
+        for key, value in (("no", "false"), ("No", "false"), ("off", "false"), ("yes", "true")):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(
+                        EnginesError, rf"YAML reads as the boolean {value}.*quote.*\"no\": \[\.\.\.\]"):
+                    load_engines_file(self.write("engines.yaml", text.format(key=key)))
+
+    def test_a_quoted_norwegian_key_is_accepted(self):
+        text = "engines:\n  whisper: {{type: local}}\nlanguages:\n  {key}: [whisper]\n"
+        for key in ('"no"', "'no'", "norwegian"):
+            with self.subTest(key=key):
+                config = load_engines_file(self.write("engines.yaml", text.format(key=key)))
+                self.assertEqual(config.languages, {"no": ["whisper"]})
+
     def test_top_level_must_be_a_mapping(self):
         with self.assertRaisesRegex(EnginesError, r"engines config 'test' must be a mapping"):
             parse_engines_config([], "test")

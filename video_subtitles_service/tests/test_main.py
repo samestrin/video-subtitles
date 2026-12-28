@@ -35,9 +35,16 @@ VISITOR_RAW = {k.lower(): v for k, v in VISITOR.items()}
 GENERIC_500 = "Something went wrong on our side. Please try again."
 
 
-def test_limit_errors_use_the_service_error_handler():
-    assert issubclass(limits.LimitError, limits.ServiceError)
-    assert main.app.exception_handlers[limits.ServiceError] is main.limit_error_handler
+def test_limit_error_in_a_route_is_its_fixed_code_and_body(client, job_root):
+    """No audio part: the LimitError raised inside the route is the documented JSON, not a 500."""
+    r = client.post("/v1/subtitles", files={"other": ("x.txt", b"x")}, headers=VISITOR)
+    assert r.status_code == 422
+    assert r.headers["content-type"] == "application/json"
+    assert r.json() == {
+        "error": "missing_audio",
+        "message": "Send the audio as a multipart file field named audio.",
+    }
+    assert all_files(job_root) == []
 
 
 # ----------------------------------------------------------------------

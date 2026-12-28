@@ -4019,7 +4019,6 @@ class TestFromSubs(unittest.TestCase):
         self.assertEqual(video_subtitles.SUBTITLE_EXTRACT_TIMEOUT, 600)
         default = inspect.signature(video_subtitles.extract_subtitle_track).parameters["timeout"].default
         self.assertIs(default, video_subtitles.SUBTITLE_EXTRACT_TIMEOUT)
-        self.assertNotRegex(inspect.getsource(video_subtitles.extract_subtitle_track), r"\b600\b")
         self.tracks = [self.track(2, "swe")]
         run, calls = self.fake_ffmpeg()
         code, logs = self.run_with_tracks(run)

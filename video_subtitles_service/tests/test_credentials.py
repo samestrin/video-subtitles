@@ -177,6 +177,12 @@ def test_demo_code_without_gateway_fails_closed(client, fake_job, monkeypatch):
     "https://gateway.example:99999/v1",
     "http://gateway.example/v1",
     "http://8.8.8.8/v1",
+    "http://134744072/v1",      # legacy numeric forms of 8.8.8.8: getaddrinfo resolves them
+    "http://0x08080808/v1",
+    "http://8.8.2056/v1",
+    "http://010.0.0.1/v1",      # octal: 8.0.0.1, not 10.0.0.1
+    "http://0xzz/v1",           # numeric form that cannot be decoded: not proof of a LAN host
+    "http://99999999999/v1",
     "http://[::1",
 ])
 def test_invalid_gateway_fails_closed_without_echoing_it(client, fake_job, monkeypatch, caplog, url):
@@ -202,6 +208,11 @@ def test_invalid_gateway_warning_names_the_rule():
     "https://gateway.example/v1",
     "http://127.0.0.1:8000/v1",
     "http://nas.lan/v1",
+    "http://2130706433/v1",     # legacy numeric forms of private addresses
+    "http://0x7f000001/v1",
+    "http://127.1:4000/v1",
+    "http://192.168.258/v1",
+    "http://0xa9fe0101/v1",
 ])
 def test_valid_gateway_still_resolves(monkeypatch, caplog, url):
     caplog.set_level(logging.WARNING)
@@ -311,6 +322,10 @@ LAN_URLS = [
     "https://2130706433/v1",           # legacy numeric forms of 127.0.0.1
     "https://127.1/v1",
     "https://0x7f000001/v1",
+    "https://134744072/v1",            # legacy numeric forms stay refused, public or undecodable too
+    "https://0x08080808/v1",
+    "https://8.8.2056/v1",
+    "https://0xzz/v1",
     "https:///v1",                     # no host at all: fail closed
     "https://user@nas.lan:8443/v1",    # userinfo and port do not hide the host
 ]

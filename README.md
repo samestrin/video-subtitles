@@ -227,7 +227,7 @@ video-subtitles lecture.srt --check --axi                # TOON check report
 
 A generation result lists every subtitle or embedded-video file written with its language, cue count, duration and engine, followed by totals for succeeded, skipped, refused and failed videos. Progress is short and goes to stderr, with no per-segment transcript chatter. Errors are structured on stdout with a code, message and next-step hint, and keep the exit codes above. `--check --axi` is TOON of the same version-1 report as `--check --json`.
 
-Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with an explicit `--axi`. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
+Flags that do not apply are usage errors rather than being ignored: `--min` cannot be used for a check or combined with `--json`, and the human-only `--show-engines` view cannot be combined with an explicit `--axi`, `--json` or `--min`. [AXI output mode](docs/axi.md) documents the schemas, automatic selection, errors and exit codes.
 
 ## Use with agents
 

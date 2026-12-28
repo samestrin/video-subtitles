@@ -17,7 +17,7 @@ AXI (Agent eXperience Interface) mode gives agents one structured result on stdo
 
 The default `VIDEO_SUBTITLES_OUTPUT=auto` keeps the original text output for a person at a terminal and selects AXI off a terminal. Set `VIDEO_SUBTITLES_OUTPUT=human` to preserve the old output when scripts call the CLI. Set it to `axi` to force AXI even on a terminal. The setting can come from the shell, or from `.env` in a source checkout; the shell wins. Explicit `--axi`, `--json` and `--min` flags always force AXI. Any other setting value is a usage error with exit 2. `--help` remains ordinary help text.
 
-`--show-engines` always prints its human-readable table unless `--axi` is explicit. Automatic AXI selection does not block it.
+`--show-engines` prints its human-readable table even off a terminal: automatic AXI selection does not block it. An explicit `--axi`, `--json` or `--min` with it is refused (exit 2).
 
 ## Generation result
 
@@ -128,7 +128,7 @@ Progress is a short per-video line on stderr. The interactive per-segment progre
 
 Flags are never silently ignored: inapplicable combinations are usage errors and an engines file overridden by `--model`/`--api-url` or `--task translate` produces a warning. These combinations are usage errors:
 
-- `--axi --show-engines`: the engine-description view has no AXI schema; remove `--axi`. Automatic AXI selection alone prints the normal table.
+- `--show-engines` with `--axi`, `--json` or `--min`: the engine-description view has no AXI schema; remove the flag. Automatic AXI selection alone prints the normal table.
 - `--json --min`: choose one output format.
 - `--check --show-engines`: choose either the read-only check or engine-description view.
 - `--full` outside a TOON check report (without `--check`, with `--json`, or with the human report, which already lists every finding): `--full` only lifts the TOON finding cap.

@@ -19,6 +19,7 @@ import ipaddress
 import json
 import logging
 import os
+import socket
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -88,14 +89,26 @@ class Credentials:
         return duration_cap_for(self.kind)
 
 
+def _is_legacy_numeric_host(host: Optional[str]) -> bool:
+    """True for a numeric host that is not an IP literal: `2130706433`, `0x7f000001`, `127.1`.
+
+    getaddrinfo resolves these to an IPv4 address even though they are not dotted-quad literals.
+    """
+    host = (host or "").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return all(p.isdigit() or p.startswith("0x") for p in host.split("."))
+    return False
+
+
 def _is_lan_host(host: Optional[str]) -> bool:
     """True for a host that only resolves inside a private network.
 
-    Loopback, private and link-local IP literals, `localhost`, and names ending
+    Loopback, private and link-local IP addresses, `localhost`, and names ending
     `.lan`, `.local` or `.internal`. Host names are case-insensitive and a
-    trailing dot names the same host. Legacy numeric forms (`2130706433`,
-    `0x7f000001`, `127.1`) are refused too: getaddrinfo resolves them to
-    127.0.0.1 even though they are not dotted-quad literals.
+    trailing dot names the same host. A legacy numeric form counts as the
+    address it resolves to; one that cannot be decoded is not a LAN host.
     """
     host = (host or "").rstrip(".").lower()
     if not host:
@@ -103,9 +116,12 @@ def _is_lan_host(host: Optional[str]) -> bool:
     if host == "localhost" or host.endswith((".lan", ".local", ".internal", ".localhost")):
         return True
     try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        return all(p.isdigit() or p.startswith("0x") for p in host.split("."))
+        if _is_legacy_numeric_host(host):
+            addr = ipaddress.ip_address(socket.inet_aton(host))
+        else:
+            addr = ipaddress.ip_address(host)
+    except (ValueError, OSError):
+        return False
     mapped = getattr(addr, "ipv4_mapped", None)
     if mapped is not None:
         addr = mapped
@@ -128,7 +144,8 @@ def load_presets(path: Path = PRESETS_PATH) -> Dict[str, Preset]:
         elif credential == MODEL_KEY:
             if not isinstance(base_url, str) or not base_url.startswith("https://"):
                 raise ValueError(f"preset {pid!r} needs an https base_url")
-            if _is_lan_host(urlsplit(base_url).hostname):
+            host = urlsplit(base_url).hostname
+            if _is_lan_host(host) or _is_legacy_numeric_host(host):
                 raise ValueError(f"preset {pid!r} needs a public base_url, not a LAN address")
         else:
             raise ValueError(f"preset {pid!r} has an unknown credential {credential!r}")
