@@ -1794,6 +1794,19 @@ class TestEmbeddedTrackGuard(unittest.TestCase):
         self.fake_transcribe.assert_not_called()
         self.assertEqual(self.stdout.getvalue(), self.message("jw", 1, self.video) + "\n")
 
+    def test_track_language_tag_is_normalised(self):
+        cases = [
+            ({"language": "chi"}, "chi"),
+            ({"LANGUAGE": " CHI-HK "}, "chi"),
+            ({"language": "pt_BR"}, "pt"),
+            ({"title": "English"}, ""),
+        ]
+        for tags, tag in cases:
+            with self.subTest(tags=tags):
+                self.assertEqual(video_subtitles._track_language_tag(tags), tag)
+        self.assertTrue(video_subtitles.subtitle_track_matches_language({"LANGUAGE": " CHI-HK "}, "yue"))
+        self.assertFalse(video_subtitles.subtitle_track_matches_language({"language": "zho"}, "yue"))
+
     def test_probe_is_an_argument_list_on_the_resolved_path(self):
         self.run_main([str(self.video), "--language", "en"], probe=ffprobe_json())
         (cmd, kwargs), = self.probe_calls

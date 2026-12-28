@@ -3226,13 +3226,19 @@ _TRACK_LANGUAGE_TAGS.update({
 _TRACK_LANGUAGE_NAMES = {name: code for code, (name, _) in WHISPER_LANGUAGES.items()}
 
 
+def _track_language_tag(tags: Dict[str, Any]) -> str:
+    """The track's language tag in lower case without its region ('pt-BR' -> 'pt'), "" when it has none."""
+    tags = {str(key).lower(): str(value) for key, value in tags.items()}
+    return re.split(r"[-_]", tags.get("language", "").strip().lower())[0]
+
+
 def subtitle_track_language(tags: Dict[str, Any]) -> Optional[str]:
     """
     Whisper code of an embedded subtitle track, from its language tag (ISO 639-1/2/3, e.g. 'en',
     'eng', 'pt-BR') or a title such as 'English' or 'English (SDH)'. None when it cannot tell.
     """
     tags = {str(key).lower(): str(value) for key, value in tags.items()}
-    tag = re.split(r"[-_]", tags.get("language", "").strip().lower())[0]
+    tag = _track_language_tag(tags)
     if tag in WHISPER_LANGUAGES:
         return tag
     if tag in _TRACK_LANGUAGE_TAGS:
@@ -3251,9 +3257,7 @@ def subtitle_track_matches_language(tags: Dict[str, Any], language: Optional[str
         return False
     if track_language == language:
         return True
-    normalized_tags = {str(key).lower(): str(value) for key, value in tags.items()}
-    tag = re.split(r"[-_]", normalized_tags.get("language", "").strip().lower())[0]
-    return track_language == "zh" and language == "yue" and tag == "chi"
+    return track_language == "zh" and language == "yue" and _track_language_tag(tags) == "chi"
 
 
 def probe_subtitle_streams(video_path: Path, timeout: float = FFPROBE_TIMEOUT) -> List[Dict[str, Any]]:
