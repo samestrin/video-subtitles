@@ -1540,7 +1540,7 @@ class TestRecommendReport(RecommendCase):
         self.assertRegex(out, r"clip 1: \d\d:\d\d:\d\d\.\d{3}-\d\d:\d\d:\d\d\.\d{3}")
         self.assertIn("spoken language: it (from --language)", out)
         self.assertIn("reference: none; ranked by agreement between the engines", out)
-        self.assertRegex(lines[-1], r"^it: \[\w+, \w+, \w+\]$")
+        self.assertRegex(lines[-1], r'^"it": \[\w+, \w+, \w+\]$')
 
     def test_the_copy_line_has_only_passing_engines_in_rank_order(self):
         self.failing["large-v3"] = RuntimeError("boom")
@@ -1550,7 +1550,7 @@ class TestRecommendReport(RecommendCase):
         self.assertEqual(rows[-1][1:4], ["large", "large-v3", "fails"])
         passing = [row[1] for row in rows if row[3] == "passes"]
         self.assertEqual(passing, [name for name in ("small", "remote") if name in passing])
-        self.assertEqual(out.splitlines()[-1], f"fr: [{', '.join(passing)}]")
+        self.assertEqual(out.splitlines()[-1], f"\"fr\": [{', '.join(passing)}]")
         self.assertNotIn("large", out.splitlines()[-1])
 
     def test_an_unknown_language_gives_a_default_copy_line(self):
@@ -1563,6 +1563,22 @@ class TestRecommendReport(RecommendCase):
         self.assertIsNone(report["language"])
         self.assertEqual(report["language_source"], "unknown")
         self.assertTrue(report["copy_line"].startswith("default: ["))
+
+    def test_the_norwegian_copy_line_works_when_pasted_into_engines_yaml(self):
+        # YAML 1.1 reads an unquoted no as False, so the pasted line would never match a video
+        self.spoken_language.return_value = ("no", "audio track")
+        code, report, err = self.run_json()
+        self.assertEqual(code, 0, err)
+        names = [e["name"] for e in report["engines"]]
+        self.assertEqual(report["copy_line"], f'"no": [{", ".join(names)}]')
+        code, out, err = self.run_output([])
+        self.assertEqual(code, 0, err)
+        pasted = self.video.parent / "pasted.yaml"
+        for line in (report["copy_line"], out.splitlines()[-1]):
+            with self.subTest(line=line):
+                engines = "".join(f"  {name}: {{type: local}}\n" for name in names)
+                pasted.write_text(f"engines:\n{engines}languages:\n  {line}\n", encoding="utf-8")
+                self.assertEqual(video_subtitles.load_engines_file(pasted).languages, {"no": names})
 
     def test_json_parses_and_has_the_documented_keys(self):
         code, report, err = self.run_json()
@@ -1587,7 +1603,7 @@ class TestRecommendReport(RecommendCase):
         self.assertIsInstance(first["seconds_per_clip"], float)
         self.assertIsNone(first["reason"])
         names = ", ".join(e["name"] for e in report["engines"])
-        self.assertEqual(report["copy_line"], f"fr: [{names}]")
+        self.assertEqual(report["copy_line"], f'"fr": [{names}]')
 
     def test_the_documented_keys_are_one_constant(self):
         self.assertEqual(list(video_subtitles.RECOMMEND_JSON_KEYS), [
