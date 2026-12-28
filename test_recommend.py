@@ -1691,14 +1691,14 @@ class TestRecommendReport(RecommendCase):
         lines = video_subtitles.recommend_report_lines(report)
         self.assertIn("reference: spoken-language subtitles; ranked by WER against them", lines)
         self.assertIn("clip 1: 00:01:00.000-00:02:00.000", lines)
-        self.assertEqual(lines[-1], "fr: [large, small]")
+        self.assertEqual(lines[-1], '"fr": [large, small]')
 
     def test_exit_0_when_one_engine_passes(self):
         for label in ("small", "large-v3"):
             self.failing[label] = RuntimeError("boom")
         code, out, err = self.run_output([])
         self.assertEqual(code, 0, err)
-        self.assertEqual(out.splitlines()[-1], "fr: [remote]")
+        self.assertEqual(out.splitlines()[-1], '"fr": [remote]')
 
 
 if __name__ == "__main__":

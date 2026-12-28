@@ -47,7 +47,7 @@ The engines table is `engines.yaml` or `engines.json` (the same schema). With no
 
 An explicit `--model` or `--api-url` on the command line always wins for that run, overriding the file (a warning says the file is ignored). Direct `--task translate` ignores the file with a warning, while `--translate-to` is not affected and still uses it. Per video, the language is `--language` when given; otherwise, when the first `default` engine is local, one 30-second local Whisper probe on the extracted audio detects it (no full transcription, no network call). An unknown or unlisted language uses `default`, and the log says the source language is unknown.
 
-A file that cannot be read or does not validate stops the run with a plain message and exit code 2: an unknown engine name in `languages` or `default`, an unknown `type` (only `local` or `api`), a missing `url` on an `api` engine, an `api` engine whose `api_key_env` variable is not set, or two language keys that normalise to the same code (`Spanish` and `es`).
+A file that cannot be read or does not validate stops the run with a plain message and exit code 2: an unknown engine name in `languages` or `default`, an unknown `type` (only `local` or `api`), a missing `url` on an `api` engine, an `api` engine whose `api_key_env` variable is not set, two language keys that normalise to the same code (`Spanish` and `es`), or a `languages` key that YAML reads as a boolean (write Norwegian as `"no"`, with the quotes).
 
 ## `--show-engines`
 
@@ -125,8 +125,10 @@ Passing engines rank by **agreement**: each engine's mean symmetric word error r
 The report is a table (rank, engine, model, checks, agreement WER, reference WER or `-`, time per clip, LLM reason or `-`), then the clips used, the spoken language and its source, and whether a reference was used. It ends with the line to copy into your engines file — the passing engines in rank order:
 
 ```yaml
-fr: [parakeet, whisper]
+"fr": [parakeet, whisper]
 ```
+
+The language code is quoted because YAML reads a bare `no` (Norwegian) as false.
 
 For an unknown language the copy line uses `default:` instead. `--json` prints the same data as one JSON object (TOON in AXI mode); the keys are:
 

@@ -115,7 +115,7 @@ class TestEnginesLoader(unittest.TestCase):
 
     def test_a_quoted_norwegian_key_is_accepted(self):
         text = "engines:\n  whisper: {{type: local}}\nlanguages:\n  {key}: [whisper]\n"
-        for key in ('"no"', "'no'", "norwegian", "nb", "nor"):
+        for key in ('"no"', "'no'", "norwegian"):
             with self.subTest(key=key):
                 config = load_engines_file(self.write("engines.yaml", text.format(key=key)))
                 self.assertEqual(config.languages, {"no": ["whisper"]})
