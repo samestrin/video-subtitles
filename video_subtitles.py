@@ -5338,6 +5338,7 @@ def check_suggestions(
         in_force["translate_to"] = target
     in_force["fill_gaps_url"] = fill_gaps_url
     suggestions: Dict[str, List[Dict[str, Any]]] = {}
+    sub_lang_tag = file_language_tag(report.path) if report.path is not None else None
     for finding in report.findings:
         commands: List[Dict[str, Any]] = []
         seen = set()
@@ -5345,7 +5346,10 @@ def check_suggestions(
             finding["check"], language, target, min_hole, fill_gaps_url, translated,
             in_force=in_force,
         ):
-            record = retry_command(settings, args, supplied, media)
+            retry_settings = settings
+            if sub_lang_tag and "translate_to" not in supplied and "translate_to" not in settings:
+                retry_settings = {**settings, "sub_lang_tag": sub_lang_tag}
+            record = retry_command(retry_settings, args, supplied, media)
             if record["command"] not in seen:
                 seen.add(record["command"])
                 commands.append(record)
