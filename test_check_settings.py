@@ -32,6 +32,7 @@ from video_subtitles import (
     check_translation_pair,
     drop_drift_reported_by_pair,
     parse_subtitle_file,
+    planned_subtitle_paths,
     retry_command,
     suggestions_for,
     supplied_options,
@@ -515,6 +516,55 @@ class TestRetryCommand(unittest.TestCase):
 
 
 class TestReportSuggestions(unittest.TestCase):
+    def test_tagged_file_retry_writes_the_same_tagged_output_name(self):
+        args, supplied = command_args()
+        finding = check_finding("repeated_cues", "error", [_cue(1)], "loop")
+        report = CheckReport(Path("clip.es.srt"), [finding], {})
+        commands = check_suggestions(report, args, supplied, MEDIA, language="es")[finding["id"]]
+        self.assertTrue(commands)
+        for record in commands:
+            with self.subTest(command=record["command"]):
+                self.assertIn("--sub-lang-tag es", record["command"])
+                parsed = build_parser().parse_args(shlex.split(record["command"])[1:])
+                output = planned_subtitle_paths(
+                    parsed.input, parsed.output_format, parsed.output_dir, parsed.sub_lang_tag
+                )["srt"]
+                self.assertEqual(output, report.path)
+
+    def test_translation_retries_do_not_carry_the_checked_file_tag(self):
+        finding = check_finding("repeated_cues", "error", [_cue(1)], "loop")
+        report = CheckReport(Path("clip.es.srt"), [finding], {})
+        args, supplied = command_args("--translate-to", "en")
+        supplied_commands = check_suggestions(report, args, supplied, MEDIA, language="es")[finding["id"]]
+        self.assertTrue(supplied_commands)
+        for record in supplied_commands:
+            self.assertIn("--translate-to en", record["command"])
+            self.assertNotIn("--sub-lang-tag", record["command"])
+
+        finding = check_finding("untranslated", "warn", [_cue(1)], "untranslated")
+        report = CheckReport(Path("clip.es.srt"), [finding], {})
+        args, supplied = command_args()
+        suggested_commands = check_suggestions(
+            report, args, supplied, MEDIA, language="es", target="en", translated=True
+        )[finding["id"]]
+        self.assertTrue(suggested_commands)
+        for record in suggested_commands:
+            self.assertIn("--translate-to en", record["command"])
+            self.assertNotIn("--sub-lang-tag", record["command"])
+
+    def test_untagged_file_retry_commands_are_unchanged(self):
+        args, supplied = command_args()
+        finding = check_finding("repeated_cues", "error", [_cue(1)], "loop")
+        report = CheckReport(Path("clip.srt"), [finding], {})
+        commands = check_suggestions(report, args, supplied, MEDIA, language="es")[finding["id"]]
+        expected = [
+            retry_command(settings, args, supplied, MEDIA)
+            for settings in suggestions_for("repeated_cues", language="es")
+        ]
+        self.assertEqual(commands, expected)
+        for record in commands:
+            self.assertNotIn("--sub-lang-tag", record["command"])
+
     def reports(self):
         reports = []
         for name in EXPECTED:
