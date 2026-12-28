@@ -436,11 +436,30 @@ test('a new run after a stopped one completes normally', async ({ page }) => {
 
 // Clear and a preset change drop the credential the run was sent with, so the
 // run is dropped too, silently: the status goes back to the length check, not
-// to an error or "Stopped waiting.".
+// to an error or "Stopped waiting.". A finished run's results stay.
 for (const [what, act] of [
   ['Clear', (page) => page.click('#clear')],
   ['a preset change', (page) => page.selectOption('#preset', 'openai')],
 ]) {
+  test(`${what} after a finished run keeps its downloads, steps and captions`, async ({ page }) => {
+    await mockService(page);
+    await openPage(page);
+    await chooseVideo(page);
+    await start(page).click();
+    await expect(page.locator('#status')).toHaveText(READY);
+    await act(page);
+    await expect(page.locator('#secret')).toHaveValue('');
+    await expect(page.locator('#downloads')).toBeVisible();
+    await expect(downloadButtons(page)).toHaveCount(4);
+    await expect(page.locator('#steps details')).toBeVisible();
+    await expect(page.getByRole('group', { name: 'Captions' })).toBeVisible();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('button', { name: 'Download French SRT' }).click(),
+    ]);
+    expect(parseSrt(readFileSync(await download.path(), 'utf8'))).toEqual(OK.cues);
+  });
+
   test(`${what} during a run aborts it and leaves the page idle with no error`, async ({ page }) => {
     await mockService(page);
     const held = await holdSubtitles(page);

@@ -170,8 +170,9 @@ function button(text, id) {
  * @param options.steps the step view from src/steps.js, given each answer's
  *   `stages`
  * @param options.onResult called with each answer that reaches the page
- * @returns {{deadlineMs: number, reset(): void}} reset drops the results and
- *   any run in flight, silently (a new video was chosen)
+ * @returns {{deadlineMs: number, abort(): void, reset(): void}} both drop any
+ *   run in flight, silently; abort keeps a finished run's results (the
+ *   credential changed), reset drops them too (a new video was chosen)
  */
 export function createRun({
   container,
@@ -204,7 +205,7 @@ export function createRun({
   // Extractions not yet ended, a stopped one included: Start waits for them.
   let extracting = 0;
 
-  const api = { deadlineMs: DEADLINE_MS, reset };
+  const api = { deadlineMs: DEADLINE_MS, abort: stop, reset };
 
   function idle() {
     cancel = null;
