@@ -44,6 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Release gate 10: on the demo page, Clear and a preset change after a finished run keep its download buttons and step view; they only abort a run in flight (`run.abort()` instead of `run.reset()`). Choosing a new video still drops the old results.
 - `--version` answers without importing the speech-to-text libraries (about 0.2 s instead of 0.26 s).
 - Release gate 8 and 9: a subfolder that cannot be read is no longer skipped silently. Folder `--check` lists it as a `not checked` entry (exit 1), and an input folder that cannot be read is `Cannot read '<path>'` instead of `no_videos_found`. Generation warns, still processes every readable video, lists the skipped folders at the end (`skipped_folders` in AXI, `Skipped N folder(s) that cannot be read` in human mode) and exits 1 (`folders_unreadable`); an input folder that cannot be read still stops with `input_unreadable` (exit 2). The system folders `lost+found`, `System Volume Information` and `$RECYCLE.BIN` (the last two in any letter case) are not walked and never count.
 - Release gate 8: in AXI mode, `--embed` reusing an existing sidecar no longer fails the video when the sidecar has short-form WebVTT timings; its row reports `cues: 0` and the run exits 0, as in human mode.
