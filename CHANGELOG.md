@@ -6,18 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Fixed
-
-- The embedded-track guard and the `--recommend` reference check now match a subtitle track tagged `chi` for a `yue` run as well as a `zh` run, and a track tagged `jv` now matches a `jw` run, where before a `--language yue` run silently missed the Cantonese-tagged track and a `jv` track read as unknown. (epic 17)
-- Remote transcription now applies `--api-timeout` as one overall deadline across upload, response headers, and streamed body reads, so slow-drip servers fail within the requested budget. (epic 17)
-
-### Changed
-
-- The release tag check moved into `scripts/check_release_tag.sh`, called from the release workflow's verify step, with behaviour tests for a mismatching (`v9.9.9`) and a matching tag; the demo page's credential field uses `autocomplete="new-password"`, and Clear and a preset change now abort a run in flight through the silent `run.reset()`, leaving the page idle with no error. (epic 16)
-- Messages that name a subtitle track now say what the number counts: the existing-subtitles refusal, the `--from-subs` and `--recommend` track notes and the image-track line give the 1-based number among the subtitle streams and the ffprobe stream index, so `track #2 (counting subtitle streams from 1; ffprobe stream index 3)` maps to `ffmpeg -map 0:3`. (epic 17)
-- Internal: `option_actions(parser)` is now the only place in `video_subtitles.py` outside `_ArgumentParser` that reads argparse's private `parser._actions`, and `PUBLIC_FLAG_TABLE`, `supplied_options` and `recommend_usage_error` all go through it, so an argparse change in how actions are stored can no longer break them silently. No behaviour change: the flags, defaults, messages and exit codes are unchanged, and tests pin the option sets and the table keys. (epic 18)
-
-## [0.5.0] - 2026-12-18
+## [0.5.0] - 2026-12-28
 
 ### Added
 
@@ -99,6 +88,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - The opt-in real-key browser test compares the sent key as a boolean, so a failure never prints it, records no Playwright trace, and closes the page before Playwright writes `error-context.md`, whose page snapshot would show the key field's value. A unit test makes the test fail after a dummy key is typed and checks that no output file and no console output holds it; it replaces a check that read the spec's source text.
 - `--recommend` decides whether to rank by the reference once, from its normalized words: reference cues with no words in the clips (only `...` or `-`) now give `reference: none` and a ranking by agreement, instead of a report that claims the reference was used.
 - A chat API error (translation, the `--recommend` tie-break) no longer shows the API key when the server echoes it in its error body.
+- The embedded-track guard and the `--recommend` reference check now match a subtitle track tagged `chi` for a `yue` run as well as a `zh` run, and a track tagged `jv` now matches a `jw` run, where before a `--language yue` run silently missed the Cantonese-tagged track and a `jv` track read as unknown. (epic 17)
+- Remote transcription now applies `--api-timeout` as one overall deadline across upload, response headers, and streamed body reads, so slow-drip servers fail within the requested budget. (epic 17)
 
 ### Changed
 
@@ -108,6 +99,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Docs: the speed row of the Parakeet/Whisper table in `docs/choosing-a-setup.md` now compares both engines on the same GPU and the same clip (an RTX 3090, the 3-minute "Ada & Zangemann" clip): about 0.75 s for Parakeet and about 8 s for Whisper `large-v3`. The old row gave Whisper's time with no GPU and on a different file. In `docs/translation.md`, the model table notes say times compare only on the same machine, Hy-MT3 is called the slower of the two Mac runs (not the slowest of all four), and the thinking-on score is explained.
 - Docs: `docs/translation.md` has a new section, "Choosing a translation model": Qwen4-35B-A3B (thinking on and off), Qwen3.6-35B-A3B and Tencent's Hy-MT3-30B-A3B, scored on the FSFE's German subtitles of "Ada & Zangemann" against its English subtitles, with times and failed replies. It notes that `mlx_lm.server` cuts replies at 512 tokens unless it is started with `--max-tokens 4096`, and that Hy-MT3 works best as Tencent's official GGUF on llama.cpp.
 - Docs: the real show titles in `docs/choosing-a-setup.md`, this changelog, `test_hallucinations.py` and a code comment are replaced with plain descriptions (a French TV drama, a Mexican TV drama, an Italian TV drama). The results and numbers stay the same.
+- The release tag check moved into `scripts/check_release_tag.sh`, called from the release workflow's verify step, with behaviour tests for a mismatching (`v9.9.9`) and a matching tag; the demo page's credential field uses `autocomplete="new-password"`, and Clear and a preset change now abort a run in flight through the silent `run.reset()`, leaving the page idle with no error. (epic 16)
+- Messages that name a subtitle track now say what the number counts: the existing-subtitles refusal, the `--from-subs` and `--recommend` track notes and the image-track line give the 1-based number among the subtitle streams and the ffprobe stream index, so `track #2 (counting subtitle streams from 1; ffprobe stream index 3)` maps to `ffmpeg -map 0:3`. (epic 17)
+- Internal: `option_actions(parser)` is now the only place in `video_subtitles.py` outside `_ArgumentParser` that reads argparse's private `parser._actions`, and `PUBLIC_FLAG_TABLE`, `supplied_options` and `recommend_usage_error` all go through it, so an argparse change in how actions are stored can no longer break them silently. No behaviour change: the flags, defaults, messages and exit codes are unchanged, and tests pin the option sets and the table keys. (epic 18)
 
 ## [0.4.0] - 2026-12-08
 
