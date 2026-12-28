@@ -61,7 +61,7 @@ engines (engines.example.yaml)
   default: whisper
 ```
 
-With no file at all, `--show-engines` reports the built-in defaults instead. It prints the same human-readable table when stdout is piped; an explicit `--axi` is refused because this view has no AXI schema.
+With no file at all, `--show-engines` reports the built-in defaults instead. It prints the same human-readable table when stdout is piped; an explicit `--axi`, `--json` or `--min` is refused because this view has no AXI schema.
 
 ## Fallback on loops
 
