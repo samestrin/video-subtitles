@@ -17,7 +17,7 @@ AXI (Agent eXperience Interface) mode gives agents one structured result on stdo
 
 The default `VIDEO_SUBTITLES_OUTPUT=auto` keeps the original text output for a person at a terminal and selects AXI off a terminal. Set `VIDEO_SUBTITLES_OUTPUT=human` to preserve the old output when scripts call the CLI. Set it to `axi` to force AXI even on a terminal. The setting can come from the shell, or from `.env` in a source checkout; the shell wins. Explicit `--axi`, `--json` and `--min` flags always force AXI. Any other setting value is a usage error with exit 2. `--help` remains ordinary help text.
 
-`--show-engines` always prints its human-readable table; an explicit `--axi`, `--json` or `--min` with it is refused (exit 2). Automatic AXI selection does not block it.
+`--show-engines` prints its human-readable table even off a terminal: automatic AXI selection does not block it. An explicit `--axi`, `--json` or `--min` with it is refused (exit 2).
 
 ## Generation result
 
