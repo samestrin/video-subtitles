@@ -16,7 +16,7 @@ python video_subtitles.py episode.es.srt --check --against episode.en.srt --lang
 python video_subtitles.py season1 --check --language es
 ```
 
-For a video, `--check` checks `<name>.srt`/`.vtt` and `<name>.<lang>.srt`/`.vtt` for each known language tag (found among the files, or given with `--language` and `--translate-to`), in `--output-dir` when one is set, else next to the video. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not used, because it names one transcript rather than a source and a translation.
+For a video, `--check` checks `<name>.srt`/`.vtt` and `<name>.<lang>.srt`/`.vtt` for each known language tag (found among the files, or given with `--language` and `--translate-to`), in `--output-dir` when one is set, else next to the video. `--output-format` picks the format to read; without it the SRT is checked, and the VTT only where there is no SRT. `--sub-lang-tag` is not a `--check` option: a transcript retry takes the tag from the checked file's name, while a translation retry uses `--translate-to` to tag its output.
 
 A folder argument (`--check DIR`) walks the folder the way batch generation does: the same video extensions, subfolders included, hidden folders, the system folders `lost+found`, `System Volume Information` and `$RECYCLE.BIN`, and `<name>_subtitled` copies skipped, videos in path order, one result per video so one unreadable video does not stop the rest. A subfolder that cannot be read is reported as a `not checked` entry (so the run exits 1), and an input folder that cannot be read is a usage error (`Cannot read '<path>'`), not "no videos". With `--output-dir`, each video's subtitle files are looked up in `--output-dir/<its folder relative to the input>`, the mirroring batch generation uses. A folder with no videos, and `--against` with a folder, are usage errors. The folder report groups the findings per video and ends with one totals line; [check-report.md](check-report.md) documents its shape.
 
@@ -96,7 +96,3 @@ The suggestions come from a fixed table in code, not from a model, and they were
 The exit code is **0** when checking completes with no `error` or `warn` finding (a report with only `info` findings counts as clean), **1** when it completes with at least one — for a folder, also when any video was not checked — and **2** for a usage error, a path that is missing, unreadable or unsupported, or a folder with no videos (`no_videos_found`). A folder otherwise exits 0 or 1 like a single file: every video in it is checked. For a single video, a video that exists but cannot be read is a usage error too, reported as `Cannot read '<path>'`; in a folder run, that video becomes a `not checked` entry and the others are still checked.
 
 `--json` prints the same report as one JSON object with a stable schema, for scripts. [docs/check-report.md](check-report.md) has the text layout, the JSON schema (version 1, field by field) and the exit-code table.
-
-## Known limits
-
-- **A tagged file's retry drops its tag.** When `--check` reads a tagged file `<name>.<lang>.srt` (written by `--sub-lang-tag`), the suggested retry writes `<name>.srt`, because `--check` does not take `--sub-lang-tag`. Add `--sub-lang-tag <lang>` to the retry command by hand before you run it. A fix is planned for 0.6.0.
