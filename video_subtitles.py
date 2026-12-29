@@ -5338,7 +5338,9 @@ def check_suggestions(
         in_force["translate_to"] = target
     in_force["fill_gaps_url"] = fill_gaps_url
     suggestions: Dict[str, List[Dict[str, Any]]] = {}
-    sub_lang_tag = file_language_tag(report.path) if report.path is not None else None
+    sub_lang_tag = None
+    if report.path is not None and not translated and (media is None or report.path.stem != media.stem):
+        sub_lang_tag = file_language_tag(report.path)
     for finding in report.findings:
         commands: List[Dict[str, Any]] = []
         seen = set()
