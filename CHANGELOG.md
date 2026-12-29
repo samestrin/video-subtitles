@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- `--check` retry commands for language-tagged transcripts now carry `--sub-lang-tag <lang>`, so they keep writing `<name>.<lang>.srt` instead of dropping the tag. Translation retries continue to use `--translate-to` for their output tags.
+
 ## [0.5.0] - 2026-12-28
 
 ### Added

@@ -117,7 +117,7 @@ python video_subtitles.py [options] [input]
 | `python video_subtitles.py VIDEO --translate-to en --llm-url URL --llm-model NAME` | Transcribes in the original language, then translates the text with a chat LLM. |
 | `python video_subtitles.py VIDEO --from-subs auto --translate-to en --llm-url URL --llm-model NAME` | Translates existing `<name>.<lang>.srt`/`.vtt` subtitles, or the video's text subtitle tracks, instead of transcribing. |
 | `python video_subtitles.py VIDEO --embed` | Also writes a copy of the video with the subtitles as a soft track. |
-| `python video_subtitles.py FILE --check` | Reports problems in subtitles you already have. Takes a single file or a folder of videos. Writes nothing. |
+| `python video_subtitles.py FILE --check` | Reports problems in subtitles you already have. Takes a single file or a folder of videos. Writes nothing. Retry suggestions keep a transcript's language tag; translation retries use `--translate-to` for their output tags. |
 | `python video_subtitles.py --recommend VIDEO` | Ranks every engine in the engines file on a few sample clips of VIDEO for its spoken language, and prints the `engines.yaml` line to copy. Writes nothing. |
 | `python video_subtitles.py --show-engines` | Prints which engine each language uses as a human-readable table, including in a pipe, then exits. |
 
