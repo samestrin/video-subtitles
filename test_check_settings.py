@@ -565,6 +565,33 @@ class TestReportSuggestions(unittest.TestCase):
         for record in commands:
             self.assertNotIn("--sub-lang-tag", record["command"])
 
+    def test_language_like_video_stem_does_not_tag_an_untagged_retry(self):
+        args, supplied = command_args()
+        media = Path("clip.es.mp4")
+        finding = check_finding("repeated_cues", "error", [_cue(1)], "loop")
+        untagged = CheckReport(Path("clip.es.srt"), [finding], {})
+        commands = check_suggestions(untagged, args, supplied, media, language="es")[finding["id"]]
+        self.assertTrue(commands)
+        for record in commands:
+            self.assertNotIn("--sub-lang-tag", record["command"])
+
+        tagged = CheckReport(Path("clip.es.es.srt"), [finding], {})
+        commands = check_suggestions(tagged, args, supplied, media, language="es")[finding["id"]]
+        self.assertTrue(commands)
+        for record in commands:
+            self.assertIn("--sub-lang-tag es", record["command"])
+
+    def test_transcription_retry_for_a_translation_does_not_carry_its_tag(self):
+        args, supplied = command_args()
+        finding = check_finding("repeated_cues", "error", [_cue(1)], "loop")
+        report = CheckReport(Path("clip.es.srt"), [finding], {})
+        commands = check_suggestions(
+            report, args, supplied, MEDIA, language="es", translated=True
+        )[finding["id"]]
+        self.assertTrue(commands)
+        for record in commands:
+            self.assertNotIn("--sub-lang-tag", record["command"])
+
     def reports(self):
         reports = []
         for name in EXPECTED:
